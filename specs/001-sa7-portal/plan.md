@@ -37,20 +37,22 @@
 
 **لذلك التنفيذ على مرحلتين:**
 
-1. **مسارات العودة على السيرفر أولاً**: مسار ثابت دائم لكل نطاق من نطاقات المشتركين، بوابته عنوان المايكروتيك على شبكة `192.168.76.x`. هذه الخطوة لا تؤثر على شيء ما دام الـ NAT قائماً.
+1. **مسارات العودة على السيرفر أولاً.** عنوان المايكروتيك على `ether12` هو `192.168.76.3`، و`192.168.50.1` جهاز آخر غير المايكروتيك. المشتركون موزعون على ثلاث واجهات هوتسبوت (`sa7` و`Gaza` و`Hospital`) وكل شبكاتهم داخل `10.0.0.0/12`، مع ثلاث شبكات أساسية للواجهات وشبكة الإدارة. هذه الخطوة لا تؤثر على شيء ما دام الـ NAT قائماً.
 
 ```powershell
-New-NetRoute -DestinationPrefix "<نطاق المشتركين>" -InterfaceAlias "Embedded LOM 1 Port 1" -NextHop <عنوان المايكروتيك على ether12>
+$gw = "192.168.76.3"; $if = "Embedded LOM 1 Port 1"
+"10.0.0.0/12","192.168.20.0/24","192.168.10.0/24","192.168.30.0/24","192.168.11.0/24" |
+  ForEach-Object { New-NetRoute -DestinationPrefix $_ -InterfaceAlias $if -NextHop $gw }
 ```
 
 2. **ثم قاعدة الاستثناء** قبل قاعدة ether12 مباشرة، وتبقي الإنترنت وبقية الشبكات كما هي:
 
 ```routeros
 /ip firewall nat add chain=srcnat dst-address=192.168.76.66 action=accept \
-    place-before=[find comment~"estraha"] comment="sa7: no NAT to media server"
+    place-before=[/ip firewall nat find comment~"estraha"] comment="sa7: no NAT to media server"
 ```
 
-**التراجع**: حذف القاعدة (`/ip firewall nat remove [find comment~"sa7: no NAT"]`)، ثم حذف المسارات (`Remove-NetRoute`).
+**التراجع**: حذف القاعدة (`/ip firewall nat remove [find comment~"sa7: no NAT"]`)، ثم حذف المسارات (`Get-NetRoute -NextHop 192.168.76.3 | Remove-NetRoute`).
 
 **التحقق** (على السيرفر، ومشتركان على الأقل يتصفحان):
 
