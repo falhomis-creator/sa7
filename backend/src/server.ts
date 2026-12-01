@@ -1,86 +1,106 @@
-// Sa7 backend entry point.
-// Starts Fastify on 127.0.0.1 with a minimal GET /api/health so the build, the service and nginx
-// can be checked end to end. Settings and secrets come from config.ts (T021): the backend refuses
-// to start if one is missing. T026 adds the full health check, logging, errors and routes.
+// Sa7 backend entry point (T026). Started by the Sa7Backend service:
+//   node --env-file="C:\Sa7Portal\.env" "C:\Sa7Portal\backend\dist\server.js"
+//
+// Start-up order, each step stopping the start if it fails:
+//   1. settings and secrets from .env (config.ts; names of missing values are printed)
+//   2. database opened and brought up to date (a copy is taken before any migration)
+//   3. Jellyfin client and catalogue sync; runs interrupted by the last stop are marked
+//   4. HTTP app on 127.0.0.1 only (subscribers come through nginx)
+//   5. sync scheduler: at start-up, every 15 minutes, nightly
+// Logs are JSON lines on stdout; WinSW writes them to C:\Sa7Portal\logs\services (rolled by size).
 
-import Fastify, { type FastifyInstance } from 'fastify';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readBuildInfo, type BuildInfo } from './buildInfo.js';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from './app.js';
+import { readBuildInfo } from './buildInfo.js';
 import { ConfigError, configNotices, loadConfig } from './config.js';
 import { openDatabase } from './db/db.js';
-import { migrate } from './db/migrate.js';
+import { migrate, MigrationError } from './db/migrate.js';
 import { JellyfinClient } from './jellyfin/client.js';
 import { SyncScheduler } from './jellyfin/schedule.js';
 import { CatalogSync } from './jellyfin/sync.js';
 
-export function buildServer(info: BuildInfo = readBuildInfo()): FastifyInstance {
-  const app = Fastify({ logger: false });
-
-  app.addHook('onSend', async (_req, reply) => {
-    reply.header('X-Sa7-Build', info.build);
-  });
-
-  app.get('/api/health', async () => ({
-    status: 'ok',
-    build: info.build,
-    time: new Date().toISOString(),
-  }));
-
-  return app;
-}
-
-async function main(): Promise<void> {
+export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
-  for (const n of configNotices(config)) process.stdout.write(`notice: ${n}\n`);
-
-  // Bring the database up to date before taking requests (deploy.ps1 normally did it already).
-  const db = openDatabase(config.paths.db);
-  const m = migrate(db, { backupDir: path.join(config.paths.data, 'backups') });
-  if (m.backupFile) process.stdout.write(`database backup: ${m.backupFile}\n`);
-  process.stdout.write(`database ${config.paths.db} at version ${m.current}${m.applied.length ? ` (${m.applied.length} applied)` : ''}\n`);
-
-  // Catalogue sync (T025): Jellyfin -> SQLite at start-up, every 15 minutes and every night.
   const build = readBuildInfo().build;
-  const jf = new JellyfinClient({
-    url: config.jellyfin.url,
-    token: config.secrets.jellyfinToken,
-    userId: config.jellyfin.userId,
-    adminKey: config.secrets.jellyfinAdminKey,
-    version: build,
-  });
-  const log = { info: (m: string) => process.stdout.write(`${m}\n`), warn: (m: string) => process.stdout.write(`warning: ${m}\n`) };
-  const sync = new CatalogSync(db, jf, { log });
-  const interrupted = sync.recoverInterrupted();
-  if (interrupted) log.warn(`${interrupted} catalogue sync(s) were interrupted by the last stop`);
-  const scheduler = new SyncScheduler(sync, db);
 
-  const app = buildServer();
-  app.addHook('onClose', async () => {
-    scheduler.stop();
-    db.close();
-  });
-  // 127.0.0.1 only: subscribers reach the backend through nginx, never directly (plan, contract §1.2).
-  await app.listen({ host: '127.0.0.1', port: config.port });
-  process.stdout.write(`sa7-backend ${build} listening on 127.0.0.1:${config.port}\n`);
-  scheduler.start();
+  const db = openDatabase(config.paths.db);
+  let app: FastifyInstance | null = null;
+  try {
+    const m = migrate(db, { backupDir: path.join(config.paths.data, 'backups') });
 
-  const stop = (): void => {
-    app.close().then(
-      () => process.exit(0),
-      () => process.exit(1),
-    );
-  };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
+    const jf = new JellyfinClient({
+      url: config.jellyfin.url,
+      token: config.secrets.jellyfinToken,
+      userId: config.jellyfin.userId,
+      adminKey: config.secrets.jellyfinAdminKey,
+      version: build,
+    });
+
+    app = buildApp({
+      db,
+      build,
+      jellyfinUp: () => jf.ping(1500).then(() => true, () => false),
+      syncRunning: () => sync.running !== null,
+      logger: {
+        level: config.logLevel,
+        base: { svc: 'sa7-backend', build },
+        timestamp: () => `,"time":"${new Date().toISOString()}"`,
+        redact: ['req.headers.authorization', 'req.headers.cookie', 'headers.authorization', 'headers.cookie'],
+      },
+    });
+    const log = app.log;
+    for (const n of configNotices(config)) log.warn(n);
+    if (m.backupFile) log.info({ file: m.backupFile }, 'database copied before migrating');
+    log.info({ db: config.paths.db, version: m.current, applied: m.applied.map((x) => x.name) }, 'database ready');
+
+    const sync = new CatalogSync(db, jf, { log: { info: (s) => log.info(s), warn: (s) => log.warn(s) } });
+    const interrupted = sync.recoverInterrupted();
+    if (interrupted) log.warn(`${interrupted} catalogue sync(s) were interrupted by the last stop`);
+    const scheduler = new SyncScheduler(sync, db);
+
+    app.addHook('onClose', async () => {
+      scheduler.stop();
+      db.close();
+    });
+
+    // 127.0.0.1 only: subscribers reach the backend through nginx, never directly (contract §1.2).
+    await app.listen({ host: '127.0.0.1', port: config.port });
+    log.info({ port: config.port }, `sa7-backend ${build} listening on 127.0.0.1:${config.port}`);
+    scheduler.start();
+    return app;
+  } catch (err) {
+    if (app) await app.close().catch(() => undefined);
+    else db.close();
+    throw err;
+  }
 }
 
 const isEntry = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isEntry) {
-  main().catch((err: unknown) => {
-    // ConfigError lists variable names only, never values.
-    const msg = err instanceof ConfigError || err instanceof Error ? err.message : String(err);
-    process.stderr.write(`sa7-backend failed to start: ${msg}\n`);
-    process.exit(1);
-  });
+  main().then(
+    (app) => {
+      let stopping = false;
+      const stop = (signal: string): void => {
+        if (stopping) return;
+        stopping = true;
+        app.log.info(`stopping (${signal})`);
+        // A stuck close must not keep the service from stopping (WinSW waits 15 s).
+        setTimeout(() => process.exit(1), 10_000).unref();
+        app.close().then(
+          () => process.exit(0),
+          () => process.exit(1),
+        );
+      };
+      // SIGBREAK: Windows Ctrl+Break, which service managers may send on stop.
+      for (const s of ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const) process.on(s, () => stop(s));
+    },
+    (err: unknown) => {
+      // ConfigError lists variable names only; MigrationError says which file and why.
+      const msg = err instanceof ConfigError || err instanceof MigrationError || err instanceof Error ? err.message : String(err);
+      process.stderr.write(`sa7-backend failed to start: ${msg}\n`);
+      process.exit(1);
+    },
+  );
 }
