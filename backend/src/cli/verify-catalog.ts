@@ -4,12 +4,14 @@
 // same query the sync uses, and compares with the titles in the database. Read-only on both sides.
 // Exit code 0 = every library matches, 1 = a difference or an error. A small difference right after
 // adding films only means the next sync (every 15 minutes) has not run yet.
+// Series the sync added with the admin key (T058d: a series in two folders that Jellyfin shows the
+// portal account as one) are counted apart: catalogue = Jellyfin + those series.
 
 import { existsSync } from 'node:fs';
 import { ConfigError, loadJellyfinSettings, resolvePaths } from '../config.js';
 import { openDatabase } from '../db/db.js';
 import { JellyfinClient } from '../jellyfin/client.js';
-import { TITLE_TYPES } from '../jellyfin/mapping.js';
+import { TITLE_TYPES, id } from '../jellyfin/mapping.js';
 import { buildServerVersion } from './shared.js';
 
 async function main(): Promise<number> {
@@ -47,11 +49,19 @@ async function main(): Promise<number> {
     for (const sec of sections) {
       const r = await jf.items({ parentId: sec.jf_id, recursive: true, includeItemTypes: TITLE_TYPES, limit: 0 });
       const n = r?.TotalRecordCount ?? 0;
+      // series in the catalogue that the portal account does not see: added by the sync with the admin key
+      const series = db.prepare("SELECT jf_id FROM titles WHERE section_id = ? AND kind = 'series'").all(sec.id) as { jf_id: string }[];
+      let added = 0;
+      if (series.length) {
+        const seen = new Set(((await jf.items({ parentId: sec.jf_id, recursive: true, includeItemTypes: ['Series'], limit: 20_000 }))?.Items ?? []).map((x) => id(x.Id)));
+        added = series.filter((x) => !seen.has(x.jf_id)).length;
+      }
       catalogue += sec.titles;
-      jellyfin += n;
-      const same = n === sec.titles;
+      jellyfin += n + added;
+      const same = n + added === sec.titles;
       if (!same) diff++;
-      console.log(`${same ? 'same' : 'DIFF'}  #${sec.id} ${sec.name} (${sec.status}): catalogue ${sec.titles}, Jellyfin ${n}`);
+      const extra = added ? ` + ${added} series added with the admin key (T058d)` : '';
+      console.log(`${same ? 'same' : 'DIFF'}  #${sec.id} ${sec.name} (${sec.status}): catalogue ${sec.titles}, Jellyfin ${n}${extra}`);
     }
     console.log(`total: catalogue ${catalogue}, Jellyfin ${jellyfin}`);
     if (diff) {
