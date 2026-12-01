@@ -322,9 +322,28 @@ heading('Test B: HLS with the video copied, audio converted (path B)');
             }
           } catch {}
         }
+        if (verdict === null) {
+          // Same server: read the newest FFmpeg log straight from Jellyfin's log folder.
+          for (const dir of [path.join(process.env.ProgramData || 'C:\\ProgramData', 'Jellyfin', 'Server', 'log'), path.join(process.env.LOCALAPPDATA || '', 'jellyfin', 'log')]) {
+            try {
+              const f = fs
+                .readdirSync(dir)
+                .filter((n) => /^FFmpeg/i.test(n))
+                .map((n) => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
+                .filter((x) => Date.now() - x.t < 10 * 60 * 1000)
+                .sort((a, b) => b.t - a.t)[0];
+              if (f) {
+                const txt = fs.readFileSync(path.join(dir, f.n), 'utf8').slice(0, 20000);
+                verdict = /-(?:codec|c):v(?::0)?\s+copy\b/.test(txt);
+                info('FFmpeg log checked', path.join(dir, f.n));
+                break;
+              }
+            } catch {}
+          }
+        }
         if (verdict === true) pass('Video copied, not re-encoded');
         else if (verdict === false) fail('Video copied, not re-encoded', 'the server is re-encoding the video - path B would overload the CPU');
-        else warn('Video copied, not re-encoded', 'could not confirm (no session details and no admin key)');
+        else warn('Video copied, not re-encoded', 'could not confirm (no session details, no recent FFmpeg log found)');
         probe.tests.hlsVideoCopied = verdict;
       }
     } catch (e) {
