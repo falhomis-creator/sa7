@@ -8,6 +8,7 @@ import { JellyfinError } from './jellyfin/client.js';
 import { AppError, errorBody } from './lib/errors.js';
 import { cached, healthRoutes, nasProbe, type ProbeState } from './routes/health.js';
 import { probeRoutes } from './routes/probe.js';
+import { streamRoutes, type StreamDeps } from './stream/authorize.js';
 
 export interface AppDeps {
   db: Db;
@@ -19,6 +20,10 @@ export interface AppDeps {
   nas?: () => Promise<ProbeState>;
   /** NAS_HOST from .env, for turning catalogued paths into /_nas/ paths. */
   nasHost?: string;
+  /** SA7_GRANT_SECRET. Without it the /s/ routes are not registered (tests of other routes). */
+  grantSecret?: string;
+  /** Test hooks for /s/ (clock, settings, burst memory, refusal log). */
+  stream?: Omit<StreamDeps, 'db' | 'grantSecret' | 'nasHost'>;
   logger?: FastifyServerOptions['logger'];
 }
 
@@ -84,6 +89,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
     syncRunning: d.syncRunning,
   });
   probeRoutes(app, { db: d.db, nasHost: d.nasHost ?? '192.168.50.233' });
+  if (d.grantSecret) streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost: d.nasHost ?? '192.168.50.233' });
 
   return app;
 }

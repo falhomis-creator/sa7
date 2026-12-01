@@ -44,6 +44,7 @@ export async function main(): Promise<FastifyInstance> {
       jellyfinUp: () => jf.ping(1500).then(() => true, () => false),
       syncRunning: () => sync.running !== null,
       nasHost: config.nasHost,
+      grantSecret: config.secrets.grantSecret,
       logger: {
         level: config.logLevel,
         base: { svc: 'sa7-backend', build },

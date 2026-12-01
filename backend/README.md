@@ -63,6 +63,8 @@ src/
   playback/decide.ts  قرار التشغيل لملف على جهاز: المسار أ أو ب أو ج وأسبابه (FR-101 إلى FR-107)
   playback/grants.ts  الأذونات الموقّعة في روابط /s/ و/dl/: إصدارها وفحصها ومدد صلاحيتها (العقد §4)
   playback/rate.ts    سقف السرعة من البتريت، تنبيه البتريت العالي، والدفعة الأولى لكل إذن (العقد §5.4)
+  stream/authorize.ts GET /s/{grant}/... : فحوص العقد §5.2 بالترتيب ثم X-Accel-Redirect والسرعة والدفعة (الملف، الترجمة، الصوت المحوَّل إلى MP3)
+  stream/blocked.ts   المحاولات المرفوضة في blocked_log: عدّاد لكل يوم وعنوان وسبب، يُكتب كل 5 ثوانٍ بلا الإذن
   cli/sync.ts         مزامنة واحدة الآن مع ملخص الفهرس
   cli/catalog.ts      قائمة الأعمال حسب الشارة أو التوافق ولماذا أخذتها (للقراءة فقط)
   cli/jf-check.ts     فحص الاتصال بـ Jellyfin على السيرفر، للقراءة فقط
@@ -71,6 +73,7 @@ src/
 scripts/           أدوات البناء (نسخ ملفات SQL إلى dist)
 tests/unit/        اختبارات الوحدة (Vitest)
 tests/contract/    مطابقة عميل Jellyfin بملف العقد jellyfin-openapi.json
+tests/integration/ Nginx حقيقي (إن وُجد): nginx.test.ts بخلفية وهمية، وstream.test.ts بالخلفية الحقيقية أمامها Nginx
 ```
 
 بقية المجلدات (`db/`، `jellyfin/`، `playback/`، …) تُضاف مع مهامها كما في `plan.md`.
