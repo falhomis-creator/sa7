@@ -1,0 +1,11 @@
+{
+  "about": "The owner's approved plan of Jellyfin libraries (portal sections), 2026-12-01. Paths are relative to \\\\<host>\\ and resolved on the server (tatweel and extra spaces in folder names do not matter). Run by deploy/verify/jf-libraries.mjs, one batch at a time.",
+  "host": "192.168.50.233",
+  "batches": {
+    "1": [
+      { "name": "الشيلات", "type": "music", "paths": ["sa7-05/SA7/قسم الشيلات"] },
+      { "name": "قصائد وزوامل", "type": "music", "paths": ["sa7-05/SA7/sa7/قصائد و زوامل"] },
+      { "name": "جديد المسلسلات", "type": "tvshows", "paths": ["sa7-02/كل جديد"] }
+    ]
+  }
+}

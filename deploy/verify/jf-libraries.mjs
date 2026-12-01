@@ -1,0 +1,370 @@
+// T058 — creates the Jellyfin libraries of the owner's approved plan (libraries-plan.json), one
+// batch at a time, and takes them all the way to active portal sections.
+//   node deploy\verify\jf-libraries.mjs --batch=1            what it would do (reads only)
+//   node deploy\verify\jf-libraries.mjs --batch=1 --apply    does it
+//
+// With --apply, in this order, stopping at the first step that fails:
+//   0. Checks, before anything is changed: every folder exists and Jellyfin can read it; no folder
+//      is in, inside or around a folder of another library; a library that already exists has the
+//      planned kind (a library's kind cannot be changed later).
+//   1. Creates the libraries through Jellyfin's API with refreshLibrary=false, so that Jellyfin does
+//      not start reading the NAS before the portal's options are on them. A library that is already
+//      there only gets its missing folders. Nothing is ever deleted.
+//   2. Runs jf-configure.mjs (nothing written to the NAS, no folder watching, Arabic metadata
+//      first), then checks those options on the new libraries.
+//   3. Starts the library scan and waits for it, showing its progress; then counts what each new
+//      library holds.
+//   4. Runs the catalogue sync (backend\dist\cli\sync.js), lists the sections and activates the
+//      new ones. A section with no titles is not activated (the others still are).
+//   5. Runs verify-us1.ps1 and reports its result.
+// Options: --stop-after=create|configure|scan|sync   --scan-timeout=<minutes> (default 240)
+//          --no-verify   --plan=<file> and --nas-root=<folder> (tests: another plan, a local folder instead of \\<host>)
+//
+// Safe to run again: it goes on from where things are. Results also in logs\verify\jf-libraries.txt.
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ROOT, fail, finish, heading, info, jfFetch, jfJson, pass, readEnv, sleep, warn } from './lib/common.mjs';
+import { LIBRARY_OPTIONS } from './lib/library-options.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const flag = (n) => args.includes(`--${n}`);
+const opt = (n, d = null) => args.find((a) => a.startsWith(`--${n}=`))?.slice(n.length + 3) ?? d;
+const APPLY = flag('apply');
+const BATCH = opt('batch');
+const STOP_AFTER = opt('stop-after');
+const SCAN_TIMEOUT_MS = Number(opt('scan-timeout', 240)) * 60_000;
+const POLL_MS = Number(process.env.SA7_LIBS_POLL_MS || 5000);
+const OUT = path.join(ROOT, 'logs', 'verify');
+const env = readEnv();
+const key = env.JELLYFIN_ADMIN_API_KEY;
+
+const plan = JSON.parse(fs.readFileSync(opt('plan') ?? path.join(here, 'libraries-plan.json'), 'utf8'));
+const HOST = plan.host;
+const NAS = opt('nas-root') ?? `\\\\${HOST}`;
+const SEP = NAS.startsWith('\\\\') ? '\\' : path.sep;
+
+const KINDS = { movies: 'movies', tvshows: 'series', music: 'audio', homevideos: 'clips', musicvideos: 'clips' };
+/** What a library of each kind should hold after its scan (the first type must not be zero). */
+const HOLDS = { movies: ['Movie'], tvshows: ['Series', 'Episode'], music: ['Audio'], homevideos: ['Video'], musicvideos: ['MusicVideo'] };
+const SKIP = /^(\.|@|\$|#recycle|lost\+found$|System Volume Information$)/i;
+
+/** Folder names as people read them: tatweel, direction marks, case and extra spaces do not count. */
+const norm = (s) => s.normalize('NFC').replace(/[\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const samePath = (p) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+const related = (a, b) => {
+  const [x, y] = [samePath(a), samePath(b)];
+  return x === y || x.startsWith(y + '\\') || y.startsWith(x + '\\');
+};
+
+class Stop extends Error {}
+const stop = (name, detail) => {
+  fail(name, detail);
+  throw new Stop();
+};
+
+// ---------------------------------------------------------------- the plan, as real folders
+
+function folders(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !SKIP.test(e.name)).map((e) => e.name);
+}
+
+/** "share/folder/folder" -> the real path, each folder found by its name as people read it. */
+function resolve(rel) {
+  const [share, ...rest] = rel.split('/').filter(Boolean);
+  let dir = `${NAS}${SEP}${share}`;
+  for (const seg of rest) {
+    let names;
+    try {
+      names = folders(dir);
+    } catch (e) {
+      throw new Error(`${dir} cannot be read (${e.code || e.message})`);
+    }
+    const hits = names.filter((n) => norm(n) === norm(seg));
+    if (hits.length !== 1) throw new Error(`"${seg}" in ${dir}: ${hits.length ? `${hits.length} folders match` : 'no such folder'}`);
+    dir = `${dir}${SEP}${hits[0]}`;
+  }
+  if (!fs.statSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
+  return dir;
+}
+
+/** A plan entry: "a/b" is one folder; { each: "a/b", except: [...] } is every folder inside a/b. */
+function entryPaths(entry) {
+  if (typeof entry === 'string') return [resolve(entry)];
+  const parent = resolve(entry.each);
+  const except = new Set((entry.except ?? []).map(norm));
+  return folders(parent).filter((n) => !except.has(norm(n))).sort().map((n) => `${parent}${SEP}${n}`);
+}
+
+// ---------------------------------------------------------------- Jellyfin
+
+const libraries = () => jfJson('/Library/VirtualFolders', { token: key });
+const byName = (libs, name) => libs.find((l) => l.Name === name);
+
+async function jellyfinReads(dir) {
+  const r = await jfFetch('/Environment/ValidatePath', { method: 'POST', token: key, body: { Path: dir, IsFile: false, ValidateWritable: false }, timeoutMs: 20000 });
+  return r.ok;
+}
+
+function node(script, scriptArgs = [], { cwd = ROOT, quiet = false } = {}) {
+  const r = spawnSync(process.execPath, [script, ...scriptArgs], { cwd, encoding: 'utf8', stdio: quiet ? ['ignore', 'pipe', 'pipe'] : 'inherit', windowsHide: true });
+  return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+}
+/** One of the backend's command-line tools, as the owner runs them (with .env). */
+function backendCli(name, cliArgs = [], quiet = true) {
+  const r = spawnSync(process.execPath, [`--env-file-if-exists=${path.join(ROOT, '.env')}`, path.join('dist', 'cli', name), ...cliArgs], {
+    cwd: path.join(ROOT, 'backend'), encoding: 'utf8', stdio: quiet ? ['ignore', 'pipe', 'pipe'] : 'inherit', windowsHide: true,
+  });
+  return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+}
+
+/** The portal's sections, from section.js --list. */
+function sections() {
+  const r = backendCli('section.js', ['--list']);
+  if (r.code !== 0) stop('Sections', r.out.trim().split(/\r?\n/).pop());
+  return r.out.split(/\r?\n/).map((l) => /^\s*(\d+)\s+(\S+)\s+(\S+)\s+(\d+) titles\s+(.+)$/.exec(l)).filter(Boolean)
+    .map((m) => ({ id: Number(m[1]), status: m[2], kind: m[3], titles: Number(m[4]), name: m[5].trim() }));
+}
+
+// ---------------------------------------------------------------- steps
+
+/** Step 0: the plan against the NAS and Jellyfin. Returns what has to be done; changes nothing. */
+async function check(batch) {
+  heading(`0. The plan, batch ${BATCH}: checks (nothing is changed)`);
+  const libs = await libraries();
+  info('Libraries now', libs.map((l) => `${l.Name} [${l.CollectionType ?? 'mixed'}]`).join(', ') || 'none');
+  const todo = [];
+  const planned = [];
+  let ok = true;
+  const bad = (name, detail) => {
+    fail(name, detail);
+    ok = false;
+  };
+  for (const lib of batch) {
+    const label = `"${lib.name}" [${lib.type}]`;
+    if (!HOLDS[lib.type]) {
+      bad(label, `unknown kind ${lib.type}`);
+      continue;
+    }
+    let paths;
+    try {
+      paths = lib.paths.flatMap(entryPaths);
+    } catch (e) {
+      bad(label, e.message);
+      continue;
+    }
+    if (!paths.length) {
+      bad(label, 'no folders');
+      continue;
+    }
+    const existing = byName(libs, lib.name);
+    if (existing && (existing.CollectionType ?? 'mixed') !== lib.type) {
+      bad(label, `a library with this name exists as ${existing.CollectionType ?? 'mixed'}: its kind cannot be changed`);
+      continue;
+    }
+    const have = (existing?.Locations ?? []).map(samePath);
+    const missing = [];
+    let fine = true;
+    for (const p of paths) {
+      if (have.includes(samePath(p))) continue;
+      const clash = libs.flatMap((l) => (l.Locations ?? []).map((loc) => ({ lib: l.Name, loc }))).find((x) => related(p, x.loc));
+      const twin = planned.find((x) => related(p, x.path));
+      if (clash) bad(label, `${p} is the same as, inside or around ${clash.loc} of library "${clash.lib}"`);
+      else if (twin) bad(label, `${p} is the same as, inside or around ${twin.path}, planned for "${twin.lib}"`);
+      else if (!(await jellyfinReads(p))) bad(label, `Jellyfin cannot read ${p}`);
+      else {
+        missing.push(p);
+        continue;
+      }
+      fine = false;
+    }
+    for (const p of paths) planned.push({ lib: lib.name, path: p });
+    if (!fine) continue;
+    if (!existing) {
+      todo.push({ lib, create: paths });
+      info(label, `to create, ${paths.length} folder(s):`);
+    } else if (missing.length) {
+      todo.push({ lib, add: missing });
+      info(label, `already there; ${missing.length} folder(s) to add:`);
+    } else pass(label, `already there with its ${paths.length} folder(s)`);
+    for (const p of existing ? missing : paths) info('     +', p);
+  }
+  if (!ok) stop('Plan', 'not applied: nothing was changed');
+  pass('Plan', todo.length ? `${todo.length} library(ies) to create or extend` : 'everything is already in Jellyfin');
+  return todo;
+}
+
+async function create(todo) {
+  heading('1. Libraries (created without a scan)');
+  for (const t of todo) {
+    if (t.create) {
+      const q = new URLSearchParams({ name: t.lib.name, collectionType: t.lib.type, refreshLibrary: 'false' });
+      for (const p of t.create) q.append('paths', p);
+      const r = await jfFetch(`/Library/VirtualFolders?${q}`, { method: 'POST', token: key, body: { LibraryOptions: LIBRARY_OPTIONS } });
+      if (!r.ok) stop(`"${t.lib.name}" created`, `HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+    } else {
+      for (const p of t.add) {
+        const r = await jfFetch('/Library/VirtualFolders/Paths?refreshLibrary=false', { method: 'POST', token: key, body: { Name: t.lib.name, PathInfo: { Path: p } } });
+        if (!r.ok) stop(`"${t.lib.name}" folder added`, `${p}: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+      }
+    }
+    const now = byName(await libraries(), t.lib.name);
+    const want = t.create ?? t.add;
+    const lost = want.filter((p) => !(now?.Locations ?? []).map(samePath).includes(samePath(p)));
+    if (!now || (now.CollectionType ?? 'mixed') !== t.lib.type || lost.length) stop(`"${t.lib.name}"`, `Jellyfin does not show it as planned (kind ${now?.CollectionType ?? 'none'}, missing ${lost.join(', ') || 'nothing'})`);
+    pass(`"${t.lib.name}" ${t.create ? 'created' : 'extended'}`, `${t.lib.type}, ${want.length} folder(s), no scan started`);
+  }
+  if (!todo.length) info('Libraries', 'nothing to create');
+}
+
+async function configure(batch) {
+  heading('2. The portal options on every library (jf-configure.mjs)');
+  const r = node(path.join(here, 'jf-configure.mjs'));
+  if (r.code !== 0) stop('jf-configure.mjs', 'failed (above): no scan was started');
+  const libs = await libraries();
+  for (const lib of batch) {
+    const o = byName(libs, lib.name)?.LibraryOptions ?? {};
+    const wrong = Object.keys(LIBRARY_OPTIONS).filter((k) => JSON.stringify(o[k]) !== JSON.stringify(LIBRARY_OPTIONS[k]));
+    if (wrong.length) stop(`Options "${lib.name}"`, `not as wanted: ${wrong.join(', ')}; no scan was started`);
+    pass(`Options "${lib.name}"`, 'nothing written to the NAS, no folder watching, no trickplay or chapter images');
+  }
+}
+
+const scanTask = async () => (await jfJson('/ScheduledTasks', { token: key })).find((t) => t.Key === 'RefreshLibrary');
+
+/** Waits until the scan task is idle. since: only a run that ended after this time counts as ours. */
+async function waitForScan(since, deadline) {
+  let shown = -100;
+  let last = Date.now();
+  for (;;) {
+    const t = await scanTask();
+    const ended = Date.parse(t.LastExecutionResult?.EndTimeUtc ?? '') || 0;
+    if (t.State === 'Idle' && (since === null || ended >= since)) return t.LastExecutionResult ?? null;
+    const pct = Math.floor(t.CurrentProgressPercentage ?? 0);
+    if (t.State !== 'Idle' && (pct >= shown + 5 || Date.now() - last >= 60_000)) {
+      info('  scanning', `${pct}%`);
+      shown = pct;
+      last = Date.now();
+    }
+    if (Date.now() > deadline) stop('Library scan', `still running after ${Math.round(SCAN_TIMEOUT_MS / 60000)} minutes. It goes on in Jellyfin; run this same command again later and it will wait for it, then go on`);
+    await sleep(POLL_MS);
+  }
+}
+
+async function scan(batch) {
+  heading('3. Library scan');
+  const deadline = Date.now() + SCAN_TIMEOUT_MS;
+  const first = await scanTask();
+  if (!first) stop('Library scan', 'Jellyfin has no "RefreshLibrary" task');
+  if (first.State !== 'Idle') {
+    info('Library scan', 'one is already running: waiting for it first');
+    await waitForScan(null, deadline);
+  }
+  const t0 = Date.now() - 2000;
+  const r = await jfFetch('/Library/Refresh', { method: 'POST', token: key });
+  if (!r.ok) stop('Library scan', `could not start: HTTP ${r.status}`);
+  info('Library scan', 'started; the first scan of a new folder reads every file once');
+  const res = await waitForScan(t0, deadline);
+  if (res?.Status !== 'Completed') stop('Library scan', `ended as ${res?.Status ?? 'unknown'}${res?.ErrorMessage ? `: ${res.ErrorMessage}` : ''}`);
+  pass('Library scan', `completed in ${Math.round((Date.now() - t0) / 1000)} s`);
+  const libs = await libraries();
+  for (const lib of batch) {
+    const id = byName(libs, lib.name)?.ItemId;
+    const counts = [];
+    try {
+      for (const type of HOLDS[lib.type]) {
+        const q = new URLSearchParams({ parentId: id, recursive: 'true', includeItemTypes: type, limit: '0' });
+        counts.push([type, (await jfJson(`/Items?${q}`, { token: key })).TotalRecordCount ?? 0]);
+      }
+    } catch (e) {
+      warn(`"${lib.name}" in Jellyfin`, `could not be counted (${e.message}); the catalogue sync below counts it`);
+      continue;
+    }
+    const text = counts.map(([t, n]) => `${n} ${t}`).join(', ');
+    if (counts[0][1] === 0) fail(`"${lib.name}" in Jellyfin`, `${text}: the scan found nothing to play there`);
+    else pass(`"${lib.name}" in Jellyfin`, text);
+  }
+}
+
+async function sync() {
+  heading('4. Catalogue sync (backend\\dist\\cli\\sync.js)');
+  for (let attempt = 1; ; attempt++) {
+    const r = backendCli('sync.js');
+    const lines = r.out.trim().split(/\r?\n/);
+    const result = lines.findLast((l) => l.startsWith('RESULT sync:')) ?? lines.pop() ?? '';
+    if (r.code === 0) return pass('Catalogue sync', result.replace('RESULT sync: ', ''));
+    if (/is still running/.test(r.out) && attempt < 10) {
+      info('Catalogue sync', 'the service is syncing right now: trying again in 30 s');
+      await sleep(30_000);
+      continue;
+    }
+    stop('Catalogue sync', result);
+  }
+}
+
+function activate(batch) {
+  heading('4. Sections');
+  let list = sections();
+  // One section failing does not keep the others from being activated.
+  for (const lib of batch) {
+    const s = list.find((x) => x.name === lib.name);
+    if (!s) {
+      fail(`Section "${lib.name}"`, 'not in the catalogue: does the portal account (sa7-portal) see this library?');
+      continue;
+    }
+    if (s.kind !== KINDS[lib.type]) warn(`Section "${lib.name}"`, `kind ${s.kind}, expected ${KINDS[lib.type]}`);
+    if (s.titles === 0) {
+      fail(`Section "${lib.name}"`, 'no titles in the catalogue: not activated');
+      continue;
+    }
+    if (s.status !== 'active') {
+      const r = backendCli('section.js', ['--activate', String(s.id)]);
+      if (r.code !== 0) {
+        fail(`Section "${lib.name}"`, r.out.trim().split(/\r?\n/).pop());
+        continue;
+      }
+      list = sections();
+    }
+    const now = list.find((x) => x.id === s.id);
+    if (now?.status === 'active') pass(`Section "${lib.name}"`, `#${now.id}, ${now.kind}, ${now.titles} titles, active`);
+    else fail(`Section "${lib.name}"`, `status ${now?.status}`);
+  }
+  info('All sections', list.map((x) => `#${x.id} ${x.name} (${x.status}, ${x.titles})`).join('; '));
+}
+
+function verify() {
+  heading('5. verify-us1.ps1');
+  if (process.platform !== 'win32') return info('verify-us1.ps1', 'not run (not Windows)');
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(here, 'verify-us1.ps1')], { cwd: ROOT, stdio: 'inherit', windowsHide: true });
+  if (r.status === 0) pass('verify-us1.ps1', `passed; details above and in ${path.join(ROOT, 'logs', 'verify-us1.txt')}`);
+  else fail('verify-us1.ps1', `failed (exit ${r.status}); details above and in ${path.join(ROOT, 'logs', 'verify-us1.txt')}`);
+}
+
+// ----------------------------------------------------------------
+
+async function main() {
+  const batch = plan.batches?.[BATCH ?? ''];
+  if (!batch) stop('Batch', `--batch=<${Object.keys(plan.batches ?? {}).join('|')}> is needed`);
+  if (!key) stop('Jellyfin', 'JELLYFIN_ADMIN_API_KEY not in .env');
+  const todo = await check(batch);
+  if (!APPLY) return info('Dry run', 'nothing was changed. To do it: the same command with --apply');
+  const done = (step) => STOP_AFTER === step && (info('Stopped', `after "${step}", as asked (--stop-after)`), true);
+  await create(todo);
+  if (done('create')) return;
+  await configure(batch);
+  if (done('configure')) return;
+  await scan(batch);
+  if (done('scan')) return;
+  await sync();
+  if (done('sync')) return;
+  activate(batch);
+  if (!flag('no-verify')) verify();
+}
+
+await main().catch((e) => {
+  if (!(e instanceof Stop)) fail('Unexpected error', e.stack ?? e.message);
+});
+process.exit(finish('jf-libraries', { batch: BATCH, apply: APPLY }, OUT) ? 0 : 1);

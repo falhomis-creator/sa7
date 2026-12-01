@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pass, fail, warn, info, heading, finish, readEnv, jfJson, jfFetch, JF_URL } from './lib/common.mjs';
+import { LIBRARY_OPTIONS } from './lib/library-options.mjs';
 
 const GATE = 'jf-configure';
 const args = process.argv.slice(2);
@@ -27,24 +28,6 @@ const DRY = flag('dry-run');
 const IMPORT = flag('import');
 const OLD = opt('from', path.join(process.env.LOCALAPPDATA || '', 'jellyfin'));
 const DEFAULT_SUBNETS = ['192.168.76.0/24', '192.168.50.0/24', '10.0.0.0/12', '192.168.20.0/24', '192.168.10.0/24', '192.168.30.0/24', '192.168.11.0/24'];
-
-const LIBRARY_OPTIONS = {
-  Enabled: true,
-  EnableTrickplayImageExtraction: false,
-  ExtractTrickplayImagesDuringLibraryScan: false,
-  SaveTrickplayWithMedia: false,
-  EnableChapterImageExtraction: false,
-  ExtractChapterImagesDuringLibraryScan: false,
-  EnableRealtimeMonitor: false,
-  EnableLUFSScan: false,
-  SaveLocalMetadata: false,
-  SaveSubtitlesWithMedia: false,
-  SaveLyricsWithMedia: false,
-  MetadataSavers: [],
-  EnableInternetProviders: true,
-  PreferredMetadataLanguage: 'ar',
-  AllowEmbeddedSubtitles: 'AllowAll',
-};
 
 const env = readEnv();
 const key = env.JELLYFIN_ADMIN_API_KEY;
