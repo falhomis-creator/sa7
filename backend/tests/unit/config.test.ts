@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, configNotices, loadConfig, normalizeJellyfinId } from '../../src/config.js';
@@ -33,11 +34,14 @@ describe('loadConfig', () => {
     const c = loadConfig(valid());
     expect(c.port).toBe(8787);
     expect(c.logLevel).toBe('info');
-    expect(c.jellyfin).toEqual({ url: 'http://127.0.0.1:8096', userId: 'a1b2c3d4e5f64789 8abcdef012345678'.replace(' ', '') });
+    expect(c.jellyfin).toEqual({ url: 'http://127.0.0.1:8096', userId: 'a1b2c3d4e5f647898abcdef012345678' });
     expect(c.nasHost).toBe('192.168.50.233');
-    expect(c.paths.root).toBe('/srv/sa7');
-    expect(c.paths.db).toBe('/srv/sa7/data/sa7.db');
-    expect(c.paths.nginxDir).toBe('/srv/sa7/nginx');
+    // Same path rules as the code: on Windows "/srv/sa7" becomes "C:\srv\sa7".
+    const p = process.platform === 'win32' ? path.win32 : path;
+    const root = p.resolve('/srv/sa7');
+    expect(c.paths.root).toBe(root);
+    expect(c.paths.db).toBe(p.join(root, 'data', 'sa7.db'));
+    expect(c.paths.nginxDir).toBe(p.join(root, 'nginx'));
     expect(c.paths.liveDirInitial).toBe('C:\\media\\30-11-2025\\live');
     expect(c.secrets.grantSecret).toBe(GRANT);
     expect(c.secrets.jellyfinAdminKey).toBe(ADMIN);
