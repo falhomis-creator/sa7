@@ -6,7 +6,8 @@
 //   - every template renders into a configuration nginx accepts
 //   - the X-Accel-Redirect paths of contract 5.3, including an Arabic file name with spaces
 //   - X-Accel-Limit-Rate and X-Sa7-Burst take effect after the internal redirect, in /_nas/ and /_jf/
-//   - limit_conn counts in the internal locations (3 per address) and answers 429
+//   - limit_conn counts in the internal locations (3 per address) and answers 429; pages, the API,
+//     posters, live channels and the VLC app are not counted (FR-205, T061)
 //   - Jellyfin cannot redirect or change the speed, gets the token, never the subscriber's details
 //   - images: only the allowed sizes reach Jellyfin, and the second request is from the cache
 //   - maintenance flags, live channels, admin from the server only, hidden files
@@ -249,6 +250,22 @@ describe.skipIf(!NGINX)('nginx.conf with a real nginx', () => {
     // Another address is counted on its own.
     expect((await get(port, '/s/g/nas?rate=0', { from: '127.0.0.2', headers: { Range: 'bytes=0-99' } })).status).toBe(206);
   }, 15_000);
+
+  it('the limit is for video only (FR-205, T061): with 3 videos open, pages, the API, posters and live channels still answer', async () => {
+    // three slow videos stay open (~2 s each at 100 KB/s), one through each internal route kind
+    const slow = (p: string) => get(port, `${p}?rate=102400&burst=0`, { headers: { Range: 'bytes=0-307199' } });
+    const open = [slow('/s/g/nas'), slow('/s/g/jf'), slow('/s/g/nas')];
+    await new Promise((r) => setTimeout(r, 300));
+    const fourth = await get(port, '/s/g/jf?rate=0', { headers: { Range: 'bytes=0-99' } });
+    expect(fourth.status).toBe(429);
+    const others = await Promise.all(['/', '/title/x', '/api/home', `/img/${'c'.repeat(32)}/Primary/240?t=t061`, '/live/live1.m3u8', '/live/live1-5.ts', '/assets/app-1234.js', '/apps/vlc.apk']
+      .flatMap((u) => [u, u]) // twice each, at the same time as the videos
+      .map((u) => get(port, u).then((r) => [u, r.status] as const)));
+    for (const [u, status] of others) expect(status, u).toBe(200);
+    expect((await Promise.all(open)).map((r) => r.status)).toEqual([206, 206, 206]);
+    // once they are done, video is allowed again
+    expect((await get(port, '/s/g/nas?rate=0', { headers: { Range: 'bytes=0-99' } })).status).toBe(206);
+  }, 20_000);
 
   it('images: allowed sizes only, Jellyfin asked for WebP once, then the cache answers', async () => {
     jfSeen.length = 0;
