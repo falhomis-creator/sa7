@@ -3,23 +3,12 @@
 // lines, then the year and either the rating or the number of seasons.
 
 import { Link } from 'react-router';
+import { counted, num, rating, SEASONS } from '../lib/format';
 import type { TitleCard } from '../lib/types';
 import { BadgeChips, badgeText } from './BadgeChips';
 import { Poster } from './Poster';
 
-// Every number on the cards goes through these two, so the choice of digits is made in one place.
-// Western digits (1963, 7.9), as on the quality badges (1080p) and the clock times of the contract.
-const whole = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 0 });
-const oneDecimal = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 1 });
-export const num = (n: number): string => whole.format(n);
-export const rating = (n: number): string => oneDecimal.format(n);
-
-export function seasonsText(n: number): string {
-  if (n === 1) return 'موسم واحد';
-  if (n === 2) return 'موسمان';
-  if (n >= 3 && n <= 10) return `${num(n)} مواسم`;
-  return `${num(n)} موسماً`;
-}
+export const seasonsText = (n: number): string => counted(n, SEASONS);
 
 /** What the line under the name says: year · rating, or year · seasons for a series. */
 export function metaText(t: TitleCard): string {

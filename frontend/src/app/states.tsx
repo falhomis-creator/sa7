@@ -22,6 +22,25 @@ export function PosterRowSkeleton({ count = 12 }: { count?: number }) {
   );
 }
 
+/** A grid of poster placeholders, as on a section page or search results. */
+export function PosterGridSkeleton({ count = 12 }: { count?: number }) {
+  return (
+    <div className={POSTER_GRID} aria-hidden="true">
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className="space-y-1.5">
+          <Skeleton className="aspect-[2/3] w-full" />
+          <Skeleton className="h-3.5 w-3/4" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The grid used by section pages and search results: 3 posters across on a phone, up to 7 on a computer. */
+export const POSTER_GRID = 'grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7';
+/** The width of one grid cell, for the poster srcset. */
+export const POSTER_GRID_SIZES = '(min-width: 1280px) 170px, (min-width: 1024px) 15vw, (min-width: 768px) 19vw, (min-width: 640px) 24vw, 31vw';
+
 export function Spinner({ label = 'جارٍ التحميل…' }: { label?: string }) {
   return (
     <div role="status" className="flex items-center justify-center gap-3 py-10 text-muted">

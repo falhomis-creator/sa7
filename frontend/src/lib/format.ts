@@ -1,0 +1,45 @@
+// Numbers and counted words for the whole interface. Owner decision with T047: Western digits
+// everywhere (1963, 7.9, 21:45), as on the quality badges. Every page formats numbers through
+// these functions, never with an Arabic locale of its own.
+
+const whole = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 0 });
+const grouped = new Intl.NumberFormat('en-US', { useGrouping: true, maximumFractionDigits: 0 });
+const oneDecimal = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 1 });
+
+/** Years, episode numbers: 1963. */
+export const num = (n: number): string => whole.format(n);
+/** Counts that can run into thousands: 1,244. */
+export const count = (n: number): string => grouped.format(n);
+/** Ratings: 7.9. */
+export const rating = (n: number): string => oneDecimal.format(n);
+
+/**
+ * A number with its counted word, by the rules of Arabic (the last two digits decide):
+ *   0 -> "لا أعمال", 1 -> "عمل واحد", 2 -> "عملان"
+ *   x03-x10 -> "5 أعمال", "105 أعمال"          (plural)
+ *   x11-x99 -> "11 عملاً", "1,244 عملاً"       (singular, accusative)
+ *   x00-x02 from 100 -> "100 عمل", "1,000 عمل", "102 عمل" (singular)
+ */
+export interface CountForms {
+  one: string;
+  two: string;
+  /** 3-10 */
+  few: string;
+  /** 11-99 */
+  many: string;
+  /** hundreds and thousands */
+  unit: string;
+  none: string;
+}
+export function counted(n: number, forms: CountForms): string {
+  if (n === 0) return forms.none;
+  if (n === 1) return forms.one;
+  if (n === 2) return forms.two;
+  const r = n % 100;
+  if (r >= 3 && r <= 10) return `${count(n)} ${forms.few}`;
+  if (r <= 2) return `${count(n)} ${forms.unit}`;
+  return `${count(n)} ${forms.many}`;
+}
+
+export const SEASONS: CountForms = { one: 'موسم واحد', two: 'موسمان', few: 'مواسم', many: 'موسماً', unit: 'موسم', none: 'لا مواسم' };
+export const TITLES: CountForms = { one: 'عمل واحد', two: 'عملان', few: 'أعمال', many: 'عملاً', unit: 'عمل', none: 'لا أعمال' };

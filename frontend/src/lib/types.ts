@@ -61,3 +61,9 @@ export interface HomeResponse {
   suggestEnabled: boolean;
   rows: { section: SectionRef; items: TitleCard[] }[];
 }
+
+/** §3.4 GET /api/sections/{id}/items */
+export type SectionSort = 'added' | 'name' | 'year' | 'rating';
+export interface SectionPage extends Page<TitleCard> {
+  section: SectionRef & { icon: string | null };
+}
