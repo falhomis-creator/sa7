@@ -1,0 +1,961 @@
+# Data Model: بوابة «استراحة نت صح»
+
+**المهمة**: T018 · **التاريخ**: 2026-12-01 · **الحالة**: مسودة للمراجعة
+
+**المدخلات**: `spec.md` (الكيانات والمتطلبات)، `plan.md` (ملخص الجداول)، `research.md` (نتائج المرحلة 0)، وعقد Jellyfin 12.4.0 في `contracts/jellyfin-openapi.json`.
+
+هذا الملف هو المرجع الوحيد لشكل القاعدة. ملف الترحيل `001_init.sql` (T022) يُنسخ من كتل SQL أدناه كما هي، وكل تعديل لاحق على جدول يبدأ هنا ثم ينزل إلى ترحيل جديد.
+
+---
+
+## قرارات تحتاج موافقتك
+
+| # | القرار | السبب |
+|---|---|---|
+| د1 | **المعرّف العام لكل عمل هو معرّف Jellyfin** (32 حرفاً). للجداول رقم داخلي للربط والبحث فقط. | «أكمل المشاهدة» والمفضلة محفوظة على جوال المشترك بالمعرّف. لو أعدنا بناء الفهرس بأرقام جديدة لضاعت على كل الجوالات. معرّف Jellyfin ثابت ما دام الملف في مكانه. |
+| د2 | **مسار الملف على الـ NAS يُخزَّن في القاعدة** (عمود `nas_path`)، ولا يخرج منها أبداً. | قرار R11 في `research.md`: Nginx يقرأ ملفات الـ NAS مباشرة بـ `alias`. هذا يُخرج Jellyfin من مسار البايتات للمسارين أ وج، فيستمر التشغيل حتى لو توقف Jellyfin، ويبقى Jellyfin مساراً احتياطياً عند غياب المسار. |
+| د3 | **بحث عربي بجذع خفيف**: يُفهرس كل كلمة بصيغتها المطبَّعة وبجذعها (بلا «ال» ولا اللواحق الشائعة). | معيار القبول في US1 يطلب أن «كوميديا» تجد «كوميدية». التطبيع وحده لا يكفي لأن الكلمتين تختلفان في آخرهما. |
+| د4 | **ترحيل لكل قصة**: `001_init` للأساس فقط، ثم ترحيل مع كل قصة تحتاج جداول جديدة. | كل نشر يضيف ما يحتاجه فقط، والتراجع عن قصة لا يمس جداول غيرها. |
+| د5 | **مرجعان مختلفان بين الجداول**: الجداول البنيوية (المواسم، الحلقات، الملفات، التصنيفات) مربوطة برقم داخلي وتُحذف مع العمل. الجداول التي يكتبها البشر (التصحيحات، المختارات، البلاغات، الطلبات، أحداث المشاهدة) مربوطة بمعرّف Jellyfin نصاً وبلا قيد. | لو اختفى عمل من Jellyfin مؤقتاً (نقل مجلد، فحص ناقص) ثم عاد، تعود معه تصحيحاتك وبلاغاته وإحصاءاته بدل أن تُحذف معه. |
+
+---
+
+## الأعراف العامة
+
+- **المحرك**: ملف واحد `C:\Sa7Portal\data\sa7.db` عبر `node:sqlite` (Node 26).
+- **عند كل فتح للاتصال**: `journal_mode=WAL`، `synchronous=NORMAL`، `foreign_keys=ON`، `busy_timeout=5000`، `temp_store=MEMORY`.
+- **الجداول `STRICT`**: SQLite يرفض أي قيمة من نوع خاطئ بدل أن يخزنها بصمت.
+- **الوقت**: عدد صحيح بالثواني منذ 1970 بتوقيت UTC (`unixepoch()`). العرض للمشترك بتوقيت اليمن (UTC+3) يتم في الخلفية أو الواجهة، لا في القاعدة.
+- **المدد**: بالثواني. Jellyfin يعطيها بوحدة 100 نانوثانية (`RunTimeTicks`)، فتُقسم على 10,000,000.
+- **الأحجام**: بالبايت. **معدلات البت**: بت في الثانية كما يعطيها Jellyfin. **السرعات في الإعدادات**: كيلوبايت في الثانية (×1024).
+- **القيم المنطقية**: `INTEGER` بقيمة 0 أو 1 مع `CHECK`.
+- **القوائم الصغيرة** (مسارات الصوت والترجمة، قوائم الإعدادات): نص JSON مع `CHECK (json_valid(...))`.
+- **معرّفات Jellyfin**: 32 حرفاً ستعشرياً صغيراً بلا شرطات. تُوحَّد بهذا الشكل عند الكتابة (Jellyfin يقبل الشكلين).
+- **لا حذف للأقسام**: القسم الذي يختفي من Jellyfin تصير حالته `gone` حتى تبقى إعداداته إن عاد.
+
+---
+
+## خريطة الجداول
+
+```text
+                    ┌──────────┐
+                    │   tabs   │ تبويبات الواجهة (أفلام، مسلسلات...)
+                    └────┬─────┘
+                         │ 1:n
+┌──────────────┐    ┌────▼─────┐ 1:n ┌──────────┐ 1:n ┌──────────┐
+│ title_genres ├───▶│ sections ├────▶│  titles  ├────▶│ seasons  │
+└──────┬───────┘    └──────────┘     └─┬──┬──┬──┘     └────┬─────┘
+       │ n:1                   FTS5 ◀──┘  │  │ 1:n        │ 1:n
+  ┌────▼───┐                              │  └──────┐ ┌───▼──────┐
+  │ genres │                              │         │ │ episodes │
+  └────────┘                              │ 1:n     │ └───┬──────┘
+                                     ┌────▼────────┐│     │ 1:n
+                                     │ media_files │◀─────┘
+                                     └─────────────┘
+   مرتبطة بمعرّف Jellyfin نصاً (د5):
+   title_overrides · picks · view_events · reports · requests.linked_title_jf_id
+
+   مستقلة: settings · settings_audit · sync_runs · admin_users · admin_sessions · blocked_log
+           channel_groups · channels · channel_health · announcements · requests · request_votes
+           competitions · matches · name_map · match_rules · provider_state
+           download_roots · download_dirs · download_files
+```
+
+## توزيع الجداول على الترحيلات
+
+| الترحيل | المهمة | الجداول |
+|---|---|---|
+| `001_init.sql` | T022 (الأساس) | `settings`، `settings_audit`، `sync_runs`، `tabs`، `sections`، `titles`، `titles_fts`، `genres`، `title_genres`، `seasons`، `episodes`، `media_files`، `title_overrides`، `admin_users`، `admin_sessions`، `blocked_log` |
+| `002_live.sql` | T079 (US4) | `channel_groups`، `channels`، `channel_health` |
+| `003_community.sql` | T094–T096 (US7) | `announcements`، `requests`، `request_votes`، `reports` |
+| `004_matches.sql` | T100 (US8) | `competitions`، `matches`، `name_map`، `match_rules`، `provider_state` |
+| `005_stats.sql` | T104 (US9) | `view_events`، `picks` |
+| `006_downloads.sql` | T109 (US10) | `download_roots`، `download_dirs`، `download_files`، `download_files_fts` |
+
+`admin_users` و`admin_sessions` و`blocked_log` في الأساس رغم أن مهامها في US2 وUS3، لأن الإدارة والحماية من أولوية P1 وتُنشر قبل الانتقال للمنفذ 80.
+
+جدول `schema_migrations` ينشئه `migrate.ts` نفسه قبل أي ترحيل:
+
+```sql
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version    INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL,
+  checksum   TEXT    NOT NULL,          -- sha256 للملف؛ تغيّره بعد التطبيق يوقف الإقلاع
+  applied_at INTEGER NOT NULL
+) STRICT;
+```
+
+---
+
+# 001_init — الأساس
+
+## الإعدادات
+
+### `settings`
+
+قيم «الحماية والسرعة» وبقية ما يعدّله المدير. **القيم الافتراضية ونطاقاتها معرّفة في الكود** (`backend/src/settings/registry.ts`)، والجدول يحفظ ما غيّره المدير فقط. مفتاح غير موجود يعني القيمة الافتراضية.
+
+```sql
+CREATE TABLE settings (
+  key        TEXT    PRIMARY KEY,
+  value      TEXT    NOT NULL CHECK (json_valid(value)),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT, WITHOUT ROWID;
+```
+
+**سجل الإعدادات** (المصدر الوحيد للأسماء والحدود؛ تفحصه الخلفية قبل أي حفظ، FR-303):
+
+| المفتاح | الافتراضي | النطاق | يُطبَّق في | يحتاج `nginx -s reload`؟ | المتطلب |
+|---|---|---|---|---|---|
+| `stream.rate_factor` | `1.5` | 1.0–4.0 | الخلفية (`X-Accel-Limit-Rate`) | لا | FR-204 |
+| `stream.rate_min_kbps` | `256` | 64–4096 | الخلفية | لا | FR-204 |
+| `stream.rate_max_kbps` | `2048` | 256–20480 | الخلفية | لا | FR-204 |
+| `stream.burst_kb` | `4096` | 0–65536 | الخلفية (رأس `X-Sa7-Burst`، انظر العقد §5.4) | لا | FR-204 |
+| `stream.conn_per_client` | `3` | 1–10 | Nginx (`limit_conn`) | **نعم** | FR-205 |
+| `stream.remux_max_sessions` | `10` | 0–40 (0 يعطّل المسار ب) | الخلفية | لا | FR-103 |
+| `stream.blocked_agents` | القائمة أدناه | 0–200 عنصر، كل عنصر 2–60 حرفاً | الخلفية | لا | FR-206 |
+| `dl.rate_kbps` | `1024` | 64–10240 | الخلفية (`X-Accel-Limit-Rate`) | لا | FR-1504 |
+| `dl.conn_per_client` | `2` | 1–6 | Nginx (`limit_conn`) | **نعم** | FR-1504 |
+| `dl.allowed_exts` | `[".exe",".zip",".rar",".apk"]` | امتدادات بنقطة، حتى 30 | الخلفية (الفهرسة) | لا | FR-1501 |
+| `maintenance.enabled` | `false` | — | ملف علامة يقرؤه Nginx + الخلفية | لا | FR-304 |
+| `maintenance.message` | `"الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً."` | 1–300 حرف | صفحة الصيانة المولَّدة | لا | FR-304 |
+| `maintenance.live_exempt` | `true` | — | Nginx (ملف علامة ثانٍ) + الخلفية | لا | FR-304 |
+| `live.dir` | قيمة `SA7_LIVE_DIR` من `.env` | مجلد موجود على السيرفر | Nginx (`sa7-dynamic-live.conf`) | **نعم** | FR-1403 |
+| `badges.new_days` | `14` | 1–90 | الخلفية | لا | FR-1003 |
+| `suggest.min_rating` | `7.0` | 0–10 | الخلفية | لا | FR-901 |
+| `trending.min_devices` | `3` | 1–50 | الخلفية | لا | FR-802 |
+| `community.requests_per_day` | `5` | 1–50 | الخلفية | لا | FR-1102 |
+| `community.reports_per_day` | `10` | 1–50 | الخلفية | لا | FR-1203 |
+| `matches.enabled` | `false` | — | الخلفية | لا | FR-405 |
+| `sync.interval_min` | `15` | 5–120 | الخلفية | لا | FR-005 |
+| `sync.nightly_at` | `"04:00"` | `HH:MM` بتوقيت اليمن | الخلفية | لا | FR-005 |
+| `remux.temp_max_gb` | `50` | 5–500 | الخلفية (منظِّف المؤقت) | لا | FR-103 |
+
+**قائمة الحظر الأولية** (`stream.blocked_agents`): نصوص تُطابق جزءاً من User-Agent بلا حساسية للأحرف.
+`["internet download manager", "idm/", "1dm", "advanced download manager", "adm/", "wget", "curl/", "aria2", "axel", "free download manager", "fdm/", "download accelerator", "xtreme download", "python-requests", "httrack"]`.
+لا تُدرج فيها `okhttp` ولا `Dalvik` لأن مشغلات أندرويد الشرعية تستخدمها. القائمة تُراجَع في T060 من سجل الطلبات الفعلي.
+
+**ملاحظتان على الخطة**:
+1. سقف سرعة التنزيلات كان في `plan.md` ضمن ما يحتاج إعادة تحميل. بإرساله في رأس `X-Accel-Limit-Rate` (كما في الفيديو) صار يسري فوراً. يبقى عدد الاتصالات فقط بحاجة لإعادة تحميل.
+2. «الدفعة الأولى السريعة» نُقلت من رقم ثابت في Nginx إلى رأس ترسله الخلفية لكل طلب. السبب في العقد (§5.4): الرقم الثابت يعطي كل طلب جزئي دفعة جديدة، فيستطيع برنامج تحميل أن يقسّم الملف لطلبات صغيرة متتالية ويتجاوز السقف.
+
+### `settings_audit`
+
+كل محاولة حفظ، ناجحة أو مرفوضة (FR-303).
+
+```sql
+CREATE TABLE settings_audit (
+  id            INTEGER PRIMARY KEY,
+  changed_at    INTEGER NOT NULL DEFAULT (unixepoch()),
+  admin_user_id INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+  key           TEXT    NOT NULL,
+  old_value     TEXT,                    -- JSON؛ NULL = كانت القيمة الافتراضية
+  new_value     TEXT    NOT NULL,        -- JSON كما طلبها المدير
+  result        TEXT    NOT NULL CHECK (result IN ('applied', 'rejected', 'rolled_back')),
+  message       TEXT                     -- سبب الرفض أو مخرجات nginx -t
+) STRICT;
+CREATE INDEX settings_audit_time ON settings_audit (changed_at DESC);
+```
+
+- `rejected`: القيمة خارج النطاق، لم يُكتب شيء.
+- `rolled_back`: كُتب ملف Nginx وفشل `nginx -t`، فأُعيد السابق دون إعادة تحميل.
+- لا يُحذف من هذا الجدول شيء (صغير جداً).
+
+## المزامنة
+
+### `sync_runs`
+
+كل مزامنة وكل فحص مكتبة. منه تقرأ لوحة الإدارة التقدم ووقت آخر فحص (FR-1603)، ومنه يقرأ `/api/health` حالة الفهرس.
+
+```sql
+CREATE TABLE sync_runs (
+  id            INTEGER PRIMARY KEY,
+  kind          TEXT    NOT NULL CHECK (kind IN ('full', 'incremental', 'section', 'jf_scan')),
+  section_id    INTEGER REFERENCES sections(id) ON DELETE SET NULL,   -- لـ section وjf_scan لقسم واحد
+  source        TEXT    NOT NULL CHECK (source IN ('boot', 'timer', 'nightly', 'admin')),
+  started_at    INTEGER NOT NULL DEFAULT (unixepoch()),
+  finished_at   INTEGER,
+  status        TEXT    NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'ok', 'partial', 'failed')),
+  progress      REAL,                    -- 0..100 أثناء التشغيل
+  items_seen    INTEGER NOT NULL DEFAULT 0,
+  items_changed INTEGER NOT NULL DEFAULT 0,
+  items_removed INTEGER NOT NULL DEFAULT 0,
+  message       TEXT
+) STRICT;
+CREATE INDEX sync_runs_time ON sync_runs (started_at DESC);
+CREATE INDEX sync_runs_kind ON sync_runs (kind, status, finished_at DESC);
+```
+
+- `incremental` (كل `sync.interval_min` دقيقة): يطلب من Jellyfin ما تغيّر منذ آخر مزامنة ناجحة (`minDateLastSaved`). لا يكتشف المحذوف.
+- `full` (ليلاً في `sync.nightly_at`، وعند الإقلاع إن مرّ على آخر واحدة أكثر من 24 ساعة): يمر على كل شيء، ويضع رقمه في عمود `seen_run` لكل صف يراه، ثم يحذف ما لم يُرَ.
+- **حماية من المسح الخاطئ**: إن رجع قسمٌ بأقل من نصف عدد أعماله السابق، لا يُحذف منه شيء، وتُسجَّل المزامنة `partial` مع رسالة. هذا يحمي الفهرس لو انقطع الـ NAS أثناء فحص Jellyfin فرأى المكتبة فارغة.
+- `jf_scan`: تشغيل فحص المكتبة في Jellyfin بالمفتاح الإداري (زر «تحديث المكتبة الآن»)، ويتبعه تلقائياً `section` أو `full`.
+- يُبقى آخر 500 صف، والأقدم يُحذف في المهمة الليلية.
+
+## الفهرس
+
+### `tabs`
+
+التبويبات الرئيسية التي تُجمَّع فيها الأقسام (FR-1602).
+
+```sql
+CREATE TABLE tabs (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL UNIQUE,
+  icon       TEXT,                       -- اسم أيقونة من مجموعة الواجهة الثابتة
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  visible    INTEGER NOT NULL DEFAULT 1 CHECK (visible IN (0, 1)),
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+
+INSERT INTO tabs (name, icon, sort_order) VALUES
+  ('أفلام', 'film', 1), ('مسلسلات', 'tv', 2), ('منوعات', 'sparkles', 3), ('صوتيات', 'music', 4);
+```
+
+حذف تبويب لا يُسمح به إلا وهو فارغ (تفرضه الخلفية). أقسامه لو حُذف بالقاعدة مباشرة تصير بلا تبويب (`SET NULL`) ولا تُحذف.
+
+### `sections`
+
+مكتبة واحدة من Jellyfin كما يراها المشترك (FR-1601، FR-1602، FR-1605).
+
+```sql
+CREATE TABLE sections (
+  id                 INTEGER PRIMARY KEY,
+  jf_id              TEXT    NOT NULL UNIQUE,     -- معرّف المكتبة (CollectionFolder)
+  jf_name            TEXT    NOT NULL,            -- الاسم في Jellyfin
+  jf_collection_type TEXT,                        -- movies | tvshows | music | homevideos | mixed | ...
+  display_name       TEXT,                        -- NULL = jf_name
+  icon               TEXT,
+  kind               TEXT    NOT NULL CHECK (kind IN ('movies', 'series', 'clips', 'audio')),
+  tab_id             INTEGER REFERENCES tabs(id) ON DELETE SET NULL,
+  sort_order         INTEGER NOT NULL DEFAULT 0,
+  status             TEXT    NOT NULL DEFAULT 'pending'
+                             CHECK (status IN ('pending', 'active', 'hidden', 'gone')),
+  lang_badge         TEXT    CHECK (lang_badge IN ('subbed', 'dubbed', 'none')),  -- NULL = يُستنتج من الملف
+  home_row           INTEGER NOT NULL DEFAULT 1 CHECK (home_row IN (0, 1)),
+  trending_excluded  INTEGER NOT NULL DEFAULT 0 CHECK (trending_excluded IN (0, 1)),
+  item_count         INTEGER NOT NULL DEFAULT 0,
+  first_seen_at      INTEGER NOT NULL DEFAULT (unixepoch()),
+  last_synced_at     INTEGER,
+  updated_at         INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE INDEX sections_tab ON sections (tab_id, sort_order);
+```
+
+| الحالة | للمشترك | من يضعها |
+|---|---|---|
+| `pending` | مخفي | المزامنة عند اكتشاف مكتبة جديدة (FR-1601) |
+| `active` | ظاهر | المدير |
+| `hidden` | مخفي | المدير |
+| `gone` | مخفي | المزامنة إن اختفت المكتبة من Jellyfin؛ تعود لحالتها السابقة إن رجعت |
+
+`kind` يُقترح تلقائياً من `jf_collection_type` (`movies`←أفلام، `tvshows`←مسلسلات، `music`←صوتيات، غيرها←مقاطع) والمدير يغيّره. التبويب المقترح للمكتبة الجديدة يتبع `kind`.
+
+### `titles`
+
+الوحدة التي يتصفحها المشترك: فيلم، مسلسل، مقطع، أو مقطع صوتي.
+
+```sql
+CREATE TABLE titles (
+  id             INTEGER PRIMARY KEY,
+  jf_id          TEXT    NOT NULL UNIQUE,
+  section_id     INTEGER NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+  kind           TEXT    NOT NULL CHECK (kind IN ('movie', 'series', 'video', 'audio')),
+  name           TEXT    NOT NULL,
+  original_title TEXT,
+  sort_name      TEXT    NOT NULL,
+  year           INTEGER,
+  overview       TEXT,
+  rating         REAL,                    -- CommunityRating من 10
+  official_rating TEXT,
+  runtime_s      INTEGER,                 -- للفيلم والمقطع والصوت
+  album          TEXT,                    -- للصوت
+  artist         TEXT,                    -- للصوت
+  poster_tag     TEXT,                    -- ImageTags.Primary (لكسر التخزين المؤقت للصورة)
+  backdrop_tag   TEXT,                    -- BackdropImageTags[0]
+  poster_ratio   REAL,                    -- PrimaryImageAspectRatio
+  added_at       INTEGER NOT NULL,        -- DateCreated؛ للمسلسل DateLastMediaAdded
+  premiere_date  TEXT,                    -- YYYY-MM-DD
+  season_count   INTEGER NOT NULL DEFAULT 0,
+  episode_count  INTEGER NOT NULL DEFAULT 0,
+  quality        TEXT    CHECK (quality IN ('4K', '1080p', '720p', 'SD')),
+  lang_derived   TEXT    CHECK (lang_derived IN ('subbed', 'dubbed')),
+  lang_source    TEXT    CHECK (lang_source IN ('tracks', 'filename')),
+  compat         TEXT    NOT NULL DEFAULT 'unknown'
+                         CHECK (compat IN ('web', 'remux', 'device', 'vlc', 'unknown')),
+  search_text    TEXT    NOT NULL,        -- النص المطبَّع مع الجذوع (انظر «البحث»)
+  jf_etag        TEXT,                    -- Etag من Jellyfin لتخطي ما لم يتغير
+  seen_run       INTEGER NOT NULL,        -- sync_runs.id لآخر مزامنة رأته
+  updated_at     INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE INDEX titles_section_added  ON titles (section_id, added_at DESC);
+CREATE INDEX titles_section_name   ON titles (section_id, sort_name);
+CREATE INDEX titles_section_year   ON titles (section_id, year DESC);
+CREATE INDEX titles_section_rating ON titles (section_id, rating DESC);
+CREATE INDEX titles_added          ON titles (added_at DESC);
+```
+
+**الشارات** (FR-1001 إلى FR-1003) تُحسب عند المزامنة وتُخزَّن، إلا «جديد» فيُحسب عند الطلب من `added_at` و`badges.new_days`:
+
+- **الجودة** (`quality`) من **عرض** الصورة لا ارتفاعها، لأن الأفلام المقصوصة (Letterbox) ارتفاعها أقل من فئتها: ≥3200 ← `4K`، ≥1800 ← `1080p`، ≥1200 ← `720p`، غير ذلك ← `SD`. للفيلم: أفضل نسخة. للمسلسل: الأكثر تكراراً بين حلقاته.
+- **اللغة**: الترتيب في FR-1002. الأولوية للمدير، ثم القسم، ثم الملف:
+
+  ```text
+  الشارة الظاهرة = title_overrides.lang_badge          إن وُجدت
+                 ← sections.lang_badge                إن لم تكن NULL
+                 ← titles.lang_derived                (من المسارات ثم من اسم الملف)
+  والقيمة 'none' في أي مستوى تعني «بلا شارة» وتوقف البحث.
+  ```
+
+  الاستنتاج من الملف: صوت عربي وحيد في عمل لغته الأصلية غير عربية ← `dubbed`؛ ترجمة عربية نصية أو صورية ← `subbed`. إن لم تحسم المسارات: كلمات في اسم الملف (`مدبلج`، `dubbed`، `مترجم`، `subbed`، `arabic sub`).
+- **التوافق** (`compat`)، أي ما يُتوقع من مسار التشغيل بصرف النظر عن الجهاز. يُستخدم لعلامة «يحتاج VLC» (FR-1003) وللإحصاءات (FR-009). القرار الفعلي لكل جهاز في `decide.ts` (T038):
+
+  | القيمة | الشرط (للملف الأساسي) |
+  |---|---|
+  | `web` | حاوية `mp4` أو `m4v` أو `mov`، فيديو `h264` بعمق 8 بت، وصوت افتراضي `aac` أو `mp3` |
+  | `remux` | فيديو `h264` بعمق 8 بت، والمشكلة في الحاوية أو الصوت فقط |
+  | `device` | فيديو `hevc` (يشتغل على الآيفون وبعض أجهزة أندرويد) |
+  | `vlc` | أي ترميز فيديو آخر (`mpeg4`، `msmpeg4*`، `rv*`، `wmv*`، `mpeg2video`، `vc1`، `flv1`...)، أو `h264` بعمق 10 بت |
+  | `unknown` | Jellyfin لم يقرأ مسارات الملف بعد |
+
+  للمسلسل: أسوأ قيمة بين حلقاته. علامة «يحتاج VLC» تظهر عند `vlc` فقط.
+
+### `titles_fts`
+
+فهرس البحث (FR-003، SC-010). محتواه عمود `search_text` من `titles` نفسه، والمحفزات تبقيه متزامناً.
+
+```sql
+CREATE VIRTUAL TABLE titles_fts USING fts5 (
+  search_text,
+  content = 'titles',
+  content_rowid = 'id',
+  tokenize = 'unicode61 remove_diacritics 2',
+  prefix = '2 3'
+);
+
+CREATE TRIGGER titles_fts_ai AFTER INSERT ON titles BEGIN
+  INSERT INTO titles_fts (rowid, search_text) VALUES (new.id, new.search_text);
+END;
+CREATE TRIGGER titles_fts_ad AFTER DELETE ON titles BEGIN
+  INSERT INTO titles_fts (titles_fts, rowid, search_text) VALUES ('delete', old.id, old.search_text);
+END;
+CREATE TRIGGER titles_fts_au AFTER UPDATE OF search_text ON titles BEGIN
+  INSERT INTO titles_fts (titles_fts, rowid, search_text) VALUES ('delete', old.id, old.search_text);
+  INSERT INTO titles_fts (rowid, search_text) VALUES (new.id, new.search_text);
+END;
+```
+
+### `genres` و `title_genres`
+
+التصنيفات كما يعطيها Jellyfin (غالباً بالإنجليزية من مصادر البيانات)، مع اسم عربي للعرض. يغذّي «اقترح لي سهرة» (FR-901) وفلتر القسم.
+
+```sql
+CREATE TABLE genres (
+  id      INTEGER PRIMARY KEY,
+  name    TEXT    NOT NULL UNIQUE COLLATE NOCASE,   -- كما في Jellyfin: Comedy
+  label   TEXT,                                     -- للعرض: كوميدي. NULL = name
+  suggest INTEGER NOT NULL DEFAULT 1 CHECK (suggest IN (0, 1))
+) STRICT;
+
+CREATE TABLE title_genres (
+  title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+  genre_id INTEGER NOT NULL REFERENCES genres(id) ON DELETE CASCADE,
+  PRIMARY KEY (title_id, genre_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX title_genres_genre ON title_genres (genre_id, title_id);
+```
+
+الأسماء العربية الأولية للتصنيفات الشائعة (Action، Comedy، Drama، Horror، Romance، Thriller، Animation، Family، Crime، Adventure، Documentary، History، War، Science Fiction، Fantasy، Mystery) تُكتب عند أول ظهور لكل تصنيف من جدول ثابت في الكود. تعديلها من الإدارة لاحقاً (خارج P1).
+
+### `seasons`
+
+```sql
+CREATE TABLE seasons (
+  id            INTEGER PRIMARY KEY,
+  jf_id         TEXT    NOT NULL UNIQUE,
+  title_id      INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+  number        INTEGER,                 -- IndexNumber؛ 0 للحلقات الخاصة؛ NULL غير معروف
+  name          TEXT    NOT NULL,
+  poster_tag    TEXT,
+  episode_count INTEGER NOT NULL DEFAULT 0,
+  seen_run      INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE INDEX seasons_title ON seasons (title_id, number);
+```
+
+### `episodes`
+
+```sql
+CREATE TABLE episodes (
+  id         INTEGER PRIMARY KEY,
+  jf_id      TEXT    NOT NULL UNIQUE,
+  title_id   INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+  season_id  INTEGER REFERENCES seasons(id) ON DELETE CASCADE,  -- NULL لحلقة بلا موسم في Jellyfin
+  season_no  INTEGER,                    -- ParentIndexNumber
+  number     INTEGER,                    -- IndexNumber
+  number_end INTEGER,                    -- IndexNumberEnd (حلقة مزدوجة)
+  name       TEXT    NOT NULL,
+  overview   TEXT,
+  runtime_s  INTEGER,
+  image_tag  TEXT,
+  added_at   INTEGER NOT NULL,
+  sort_key   INTEGER NOT NULL,           -- ترتيب العرض داخل المسلسل كما يعيده Jellyfin
+  seen_run   INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE INDEX episodes_season ON episodes (season_id, sort_key);
+CREATE INDEX episodes_title  ON episodes (title_id, sort_key);
+```
+
+`sort_key` يحدد «الحلقة التالية» (FR-601) و«قائمة الموسم» (FR-602): الحلقة التالية هي ذات أصغر `sort_key` أكبر من الحالية في نفس المسلسل، فتنتقل للموسم التالي وحدها.
+
+### `media_files`
+
+الخصائص التقنية لكل ملف قابل للتشغيل. منها يُحسب مسار التشغيل وسقف السرعة والشارات (FR-101، FR-204، FR-1001).
+
+```sql
+CREATE TABLE media_files (
+  id              INTEGER PRIMARY KEY,
+  jf_source_id    TEXT    NOT NULL UNIQUE,   -- MediaSourceInfo.Id
+  jf_item_id      TEXT    NOT NULL,          -- العنصر القابل للتشغيل: فيلم أو حلقة أو مقطع
+  title_id        INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+  episode_id      INTEGER REFERENCES episodes(id) ON DELETE CASCADE,
+  version_index   INTEGER NOT NULL DEFAULT 0,  -- ترتيب النسخة إن كان للعمل أكثر من ملف
+  file_name       TEXT    NOT NULL,          -- اسم الملف فقط، للشارات وللتشخيص
+  nas_path        TEXT,                      -- المسار الكامل كما يراه Jellyfin (د2)؛ لا يُرسل للمشترك أبداً
+  container       TEXT,                      -- اسم واحد موحَّد: mp4 | mkv | avi | rm | rmvb | flv | mpeg | ...
+  size            INTEGER,
+  bitrate         INTEGER,                   -- بت/ث
+  duration_s      INTEGER,
+  video_codec     TEXT,
+  video_profile   TEXT,
+  width           INTEGER,
+  height          INTEGER,
+  bit_depth       INTEGER,
+  video_range     TEXT,                      -- SDR | HDR10 | DOVI | ...
+  interlaced      INTEGER NOT NULL DEFAULT 0 CHECK (interlaced IN (0, 1)),
+  audio_tracks    TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(audio_tracks)),
+  subtitle_tracks TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(subtitle_tracks)),
+  streams_known   INTEGER NOT NULL DEFAULT 1 CHECK (streams_known IN (0, 1)),
+  quality         TEXT    CHECK (quality IN ('4K', '1080p', '720p', 'SD')),
+  compat          TEXT    NOT NULL DEFAULT 'unknown'
+                          CHECK (compat IN ('web', 'remux', 'device', 'vlc', 'unknown')),
+  seen_run        INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE INDEX media_files_item    ON media_files (jf_item_id, version_index);
+CREATE INDEX media_files_title   ON media_files (title_id);
+CREATE INDEX media_files_episode ON media_files (episode_id);
+```
+
+**شكل `audio_tracks`** (مرتبة كما في الملف):
+
+```json
+[{ "index": 1, "codec": "ac3", "channels": 6, "lang": "ara", "title": "Arabic 5.1", "default": true }]
+```
+
+**شكل `subtitle_tracks`**:
+
+```json
+[{ "index": 3, "codec": "subrip", "lang": "ara", "title": "", "text": true, "external": false, "forced": false, "default": true }]
+```
+
+`index` هو رقم المسار عند Jellyfin، ويُستخدم كما هو في روابط الترجمة واختيار الصوت.
+
+**`nas_path` وما يُبنى عليه**: Jellyfin يعطي مسار الملف في حقل `Path` بالشكل `\\192.168.50.233\sa7-02\الافلام\...\film.mkv`. الخلفية تحوله عند الطلب (لا عند التخزين) إلى مسار Nginx الداخلي `/_nas/sa7-02/الافلام/.../film.mkv` (العقد §5.3). إن كان `NULL` (Jellyfin لم يعطه، أو الملف ليس على الـ NAS) يُقدَّم الملف من Jellyfin عبر `/_jf/`. **يُتحقق في T025** أن حساب `sa7-portal` يستلم `Path`؛ إن لم يستلمه تقرأ المزامنة هذا الحقل وحده بالمفتاح الإداري.
+
+### `title_overrides`
+
+تصحيحات المدير لعمل بعينه (FR-1002، FR-1203). مرتبطة بمعرّف Jellyfin نصاً (د5).
+
+```sql
+CREATE TABLE title_overrides (
+  title_jf_id   TEXT    PRIMARY KEY,
+  lang_badge    TEXT    CHECK (lang_badge IN ('subbed', 'dubbed', 'none')),  -- NULL = لا تصحيح
+  hidden        INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+  hidden_until  INTEGER,                 -- إخفاء مؤقت من شاشة البلاغات
+  hidden_reason TEXT,
+  updated_at    INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT, WITHOUT ROWID;
+```
+
+العمل ظاهر للمشترك إذا: قسمه `active`، و`hidden = 0`، و(`hidden_until` فارغ أو مضى وقته).
+
+## الإدارة والحماية
+
+### `admin_users`
+
+```sql
+CREATE TABLE admin_users (
+  id              INTEGER PRIMARY KEY,
+  username        TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash   TEXT    NOT NULL,      -- scrypt$N$r$p$<salt base64>$<hash base64>
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until    INTEGER,
+  last_login_at   INTEGER,
+  created_at      INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at      INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+```
+
+- كلمة المرور تُعيَّن فقط بأداة سطر الأوامر `set-password` على السيرفر (T067)، لا من الويب.
+- التجزئة: `scrypt` من مكتبة Node المدمجة، N=2^15، r=8، p=1، ملح 16 بايت، ناتج 32 بايت.
+- القفل (FR-010): 5 محاولات فاشلة متتالية تقفل الحساب 15 دقيقة. الدخول الناجح يصفّر العداد.
+
+### `admin_sessions`
+
+```sql
+CREATE TABLE admin_sessions (
+  id_hash      TEXT    PRIMARY KEY,      -- sha256 للرمز؛ الرمز نفسه في الكوكي فقط
+  user_id      INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+  last_seen_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  expires_at   INTEGER NOT NULL,         -- created_at + 7 أيام
+  ip           TEXT    NOT NULL,
+  user_agent   TEXT
+) STRICT, WITHOUT ROWID;
+CREATE INDEX admin_sessions_user ON admin_sessions (user_id);
+```
+
+الجلسة تنتهي عند `expires_at` أو بعد 12 ساعة بلا نشاط. القاعدة لا تحفظ الرمز نفسه، فنسخة من القاعدة لا تكفي للدخول.
+
+### `blocked_log`
+
+المحاولات المرفوضة على مسارات البث والتنزيل (FR-208)، مجمّعة لكل يوم وعنوان وسبب حتى لا يكبر الجدول مع برنامج يكرر الطلب آلاف المرات.
+
+```sql
+CREATE TABLE blocked_log (
+  id          INTEGER PRIMARY KEY,
+  day         TEXT    NOT NULL,          -- YYYY-MM-DD بتوقيت اليمن
+  ip          TEXT    NOT NULL,          -- العنوان الحقيقي: المدير يحتاجه ليتصرف
+  reason      TEXT    NOT NULL CHECK (reason IN (
+                'blocked_agent', 'bad_grant', 'expired', 'ip_mismatch', 'maintenance', 'not_found')),
+  count       INTEGER NOT NULL DEFAULT 1,
+  first_at    INTEGER NOT NULL,
+  last_at     INTEGER NOT NULL,
+  user_agent  TEXT,                      -- آخر User-Agent، أول 200 حرف
+  sample_path TEXT,                      -- آخر مسار طُلب، بلا الإذن (أول 200 حرف)
+  UNIQUE (day, ip, reason)
+) STRICT;
+CREATE INDEX blocked_log_last ON blocked_log (last_at DESC);
+```
+
+الكتابة: `INSERT ... ON CONFLICT (day, ip, reason) DO UPDATE SET count = count + 1, last_at = ..., user_agent = ..., sample_path = ...`. الحذف بعد 30 يوماً.
+
+رفض Nginx لتجاوز حد الاتصالات (429) لا يمر على الخلفية فلا يظهر هنا؛ يظهر في سجل Nginx ويُلخَّص في لوحة الإحصاءات (T113).
+
+---
+
+# 002_live — البث المباشر (T079)
+
+```sql
+CREATE TABLE channel_groups (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL UNIQUE,
+  sort_order INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO channel_groups (name, sort_order) VALUES ('رياضة', 1), ('أخبار', 2), ('أطفال', 3), ('منوعات', 4);
+
+CREATE TABLE channels (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT    NOT NULL,
+  logo_file   TEXT,                      -- اسم ملف في data\logos\ (يرفعه المدير)
+  group_id    INTEGER REFERENCES channel_groups(id) ON DELETE SET NULL,
+  source_type TEXT    NOT NULL CHECK (source_type IN ('local', 'url')),
+  source      TEXT    NOT NULL,          -- local: اسم ملف القائمة مثل live1.m3u8 ؛ url: رابط HLS كامل
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  visible     INTEGER NOT NULL DEFAULT 1 CHECK (visible IN (0, 1)),
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+  CHECK (source_type <> 'local' OR (source GLOB '*.m3u8' AND source NOT GLOB '*[/\]*' AND source NOT GLOB '*..*'))
+) STRICT;
+CREATE INDEX channels_group ON channels (group_id, sort_order);
+
+CREATE TABLE channel_health (
+  channel_id     INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+  status         TEXT    NOT NULL DEFAULT 'unknown' CHECK (status IN ('ok', 'stalled', 'missing', 'unknown')),
+  media_sequence INTEGER,                -- آخر #EXT-X-MEDIA-SEQUENCE رآه الفاحص
+  last_change_at INTEGER,                -- متى تقدّم الرقم آخر مرة
+  checked_at     INTEGER,
+  fail_count     INTEGER NOT NULL DEFAULT 0,
+  alert_open     INTEGER NOT NULL DEFAULT 0 CHECK (alert_open IN (0, 1))   -- يظهر في عدادات /admin
+) STRICT;
+```
+
+- `source` المحلي اسم ملف فقط، والقيد يمنع أي مسار (`/` أو `\` أو `..`)، لأن المجلد نفسه إعداد `live.dir`.
+- الفاحص (FR-1404، كل 60 ثانية): `media_sequence` لم يتقدم في فحصين متتاليين ← `stalled` و`alert_open = 1`. الملف غير موجود ← `missing`. أول تقدّم بعدها ← `ok`، ويبقى التنبيه مفتوحاً حتى يراه المدير.
+
+---
+
+# 003_community — الإعلانات والطلبات والبلاغات (T094–T096)
+
+```sql
+CREATE TABLE announcements (
+  id         INTEGER PRIMARY KEY,
+  kind       TEXT    NOT NULL CHECK (kind IN ('offer', 'news', 'maintenance')),
+  text       TEXT    NOT NULL CHECK (length(text) BETWEEN 1 AND 300),
+  link_url   TEXT,                       -- مسار داخلي (/title/...) أو رابط http
+  starts_at  INTEGER NOT NULL,
+  ends_at    INTEGER,                    -- NULL = حتى يُوقف
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  active     INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE INDEX announcements_window ON announcements (active, starts_at, ends_at);
+```
+
+إغلاق المشترك للإعلان يُحفظ على جهازه بالزوج (`id`، `updated_at`)، فتعديل نص الإعلان يعيد إظهاره. إعلان `maintenance` لا يُغلق (FR-1302).
+
+```sql
+CREATE TABLE requests (
+  id                 INTEGER PRIMARY KEY,
+  title_text         TEXT    NOT NULL,   -- كما كتبه أول طالب
+  title_key          TEXT    NOT NULL,   -- النص المطبَّع بالجذوع، مرتّب الكلمات؛ مفتاح الدمج
+  kind               TEXT    NOT NULL CHECK (kind IN ('movie', 'series', 'other')),
+  status             TEXT    NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'in_progress', 'done', 'rejected')),
+  votes              INTEGER NOT NULL DEFAULT 1,       -- عدد الأجهزة المختلفة (يُحدَّث مع request_votes)
+  linked_title_jf_id TEXT,               -- العمل بعد توفيره (د5)
+  merged_into        INTEGER REFERENCES requests(id) ON DELETE SET NULL,
+  admin_note         TEXT,
+  created_at         INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at         INTEGER NOT NULL DEFAULT (unixepoch()),
+  last_vote_at       INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE UNIQUE INDEX requests_open_key ON requests (title_key, kind) WHERE status IN ('new', 'in_progress') AND merged_into IS NULL;
+CREATE INDEX requests_queue ON requests (status, votes DESC, last_vote_at DESC);
+
+CREATE TABLE request_votes (
+  id          INTEGER PRIMARY KEY,
+  request_id  INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE,
+  client_hash TEXT    NOT NULL,
+  note        TEXT,
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+  UNIQUE (request_id, client_hash)
+) STRICT;
+CREATE INDEX request_votes_client ON request_votes (client_hash, created_at);
+```
+
+- **الدمج التلقائي** (FR-1102): طلب جديد بنفس `title_key` ونوعه وحالته مفتوحة يضيف صوتاً للطلب الموجود. الطلبات المتقاربة غير المتطابقة يدمجها المدير يدوياً (`merged_into`).
+- **الحد اليومي**: عدد صفوف `request_votes` لنفس `client_hash` منذ منتصف الليل بتوقيت اليمن. الزائد يُتجاهل بصمت.
+- **«طلباتي»** (FR-1104): الجهاز يحفظ أرقام طلباته ويسأل عن حالتها. لا نعتمد على العنوان لأنه قد يتغير.
+
+```sql
+CREATE TABLE reports (
+  id              INTEGER PRIMARY KEY,
+  title_jf_id     TEXT    NOT NULL,      -- (د5)
+  episode_jf_id   TEXT,
+  jf_source_id    TEXT,                  -- الملف الذي كان يعمل
+  kind            TEXT    NOT NULL CHECK (kind IN ('no_audio', 'subtitles', 'not_playing', 'stutter', 'wrong_file', 'other')),
+  note            TEXT    CHECK (note IS NULL OR length(note) <= 500),
+  device          TEXT    NOT NULL CHECK (device IN ('android', 'ios', 'desktop', 'other')),
+  route           TEXT    CHECK (route IN ('a', 'b', 'c')),
+  tech            TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(tech)),  -- لقطة: الحاوية والترميزات ووكيل المستخدم
+  client_hash     TEXT    NOT NULL,
+  status          TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+  created_at      INTEGER NOT NULL DEFAULT (unixepoch()),
+  resolved_at     INTEGER
+) STRICT;
+CREATE INDEX reports_open   ON reports (status, title_jf_id, created_at DESC);
+CREATE INDEX reports_client ON reports (client_hash, created_at);
+```
+
+- `tech` تملؤه الخلفية من `media_files` لحظة البلاغ (FR-1202)، فيبقى صحيحاً حتى لو تغيّر الملف بعدها.
+- شاشة الإدارة تجمّع حسب `title_jf_id` (FR-1203). «تم الحل» يغلق كل البلاغات المفتوحة للعمل.
+- البلاغات المغلقة تُحذف بعد 180 يوماً.
+
+---
+
+# 004_matches — المباريات (T100)
+
+```sql
+CREATE TABLE competitions (
+  id            INTEGER PRIMARY KEY,
+  provider      TEXT    NOT NULL,        -- football-data | manual | ...
+  provider_code TEXT    NOT NULL,        -- CL، PL، PD، SA ...
+  name          TEXT    NOT NULL,        -- كما في المصدر
+  enabled       INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  sort_order    INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (provider, provider_code)
+) STRICT;
+
+CREATE TABLE matches (
+  id                  INTEGER PRIMARY KEY,
+  provider            TEXT    NOT NULL,
+  provider_match_id   TEXT    NOT NULL,  -- للمباريات اليدوية: رقم يولده النظام
+  competition_id      INTEGER NOT NULL REFERENCES competitions(id) ON DELETE CASCADE,
+  home                TEXT    NOT NULL,  -- الاسم كما في المصدر؛ يُترجم عبر name_map عند العرض
+  away                TEXT    NOT NULL,
+  kickoff_at          INTEGER NOT NULL,  -- UTC
+  status              TEXT    NOT NULL CHECK (status IN ('scheduled', 'live', 'finished', 'postponed', 'cancelled')),
+  home_score          INTEGER,
+  away_score          INTEGER,
+  channel_id          INTEGER,           -- محسوبة من match_rules
+  channel_override_id INTEGER,           -- تعديل المدير اليدوي (FR-404)
+  manual              INTEGER NOT NULL DEFAULT 0 CHECK (manual IN (0, 1)),
+  hidden              INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+  fetched_at          INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at          INTEGER NOT NULL DEFAULT (unixepoch()),
+  UNIQUE (provider, provider_match_id)
+) STRICT;
+CREATE INDEX matches_day ON matches (kickoff_at);
+
+CREATE TABLE name_map (
+  id       INTEGER PRIMARY KEY,
+  kind     TEXT NOT NULL CHECK (kind IN ('team', 'competition')),
+  source   TEXT NOT NULL COLLATE NOCASE,   -- Real Madrid CF
+  name_ar  TEXT NOT NULL,                  -- ريال مدريد
+  UNIQUE (kind, source)
+) STRICT;
+
+CREATE TABLE match_rules (
+  id             INTEGER PRIMARY KEY,
+  competition_id INTEGER NOT NULL REFERENCES competitions(id) ON DELETE CASCADE,
+  channel_id     INTEGER NOT NULL,       -- يُتحقق من وجوده في الخلفية (الجدولان في ترحيلين مختلفين)
+  priority       INTEGER NOT NULL DEFAULT 0,
+  active         INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+) STRICT;
+CREATE INDEX match_rules_comp ON match_rules (competition_id, active, priority DESC);
+
+CREATE TABLE provider_state (
+  provider       TEXT    PRIMARY KEY,
+  last_ok_at     INTEGER,                -- «آخر تحديث» الظاهر للمشترك (FR-402)
+  last_error     TEXT,
+  last_error_at  INTEGER,
+  requests_today INTEGER NOT NULL DEFAULT 0,
+  requests_day   TEXT                    -- YYYY-MM-DD الذي يخصه العداد
+) STRICT, WITHOUT ROWID;
+```
+
+القناة الظاهرة للمباراة = `channel_override_id` إن وُجد، وإلا `channel_id`. المباريات الأقدم من 7 أيام تُحذف.
+
+---
+
+# 005_stats — المشاهدات والمختارات (T104، T106)
+
+```sql
+CREATE TABLE view_events (
+  id            INTEGER PRIMARY KEY,
+  title_jf_id   TEXT    NOT NULL,        -- المسلسل لا الحلقة: يُحسب عملاً واحداً (FR-801)
+  episode_jf_id TEXT,
+  section_id    INTEGER,
+  client_hash   TEXT    NOT NULL,        -- العنوان مموّهاً (FR-803)
+  device        TEXT    NOT NULL CHECK (device IN ('android', 'ios', 'desktop', 'other')),
+  route         TEXT    NOT NULL CHECK (route IN ('a', 'b', 'c')),
+  started_at    INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE INDEX view_events_time  ON view_events (started_at);
+CREATE INDEX view_events_title ON view_events (title_jf_id, started_at);
+
+CREATE TABLE picks (
+  id          INTEGER PRIMARY KEY,
+  title_jf_id TEXT    NOT NULL UNIQUE,
+  note        TEXT,
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  active      INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+```
+
+- **متى يُسجَّل الحدث**: عند `POST /api/play` الناجح، مرة واحدة لكل (`client_hash`، `title_jf_id`) كل 30 دقيقة، حتى لا يُحسب التقديم وإعادة المحاولة مشاهدات جديدة.
+- **«الأكثر مشاهدة»**: `COUNT(DISTINCT client_hash)` لكل `title_jf_id` في آخر 24 ساعة، مع استبعاد الأقسام `trending_excluded`، ولا يظهر الصف تحت `trending.min_devices`.
+- **الحذف**: ما تجاوز 30 يوماً، في المهمة الليلية (FR-803).
+- **«المشاهدون الآن»** (FR-009) لا تُقرأ من هنا. تُحسب من الذاكرة: العملاء الذين طلبوا `/s/` خلال آخر دقيقتين.
+
+---
+
+# 006_downloads — مركز التحميل (T109)
+
+```sql
+CREATE TABLE download_roots (
+  id              INTEGER PRIMARY KEY,
+  name            TEXT    NOT NULL,      -- الاسم الظاهر: برامج الكمبيوتر
+  path            TEXT    NOT NULL UNIQUE,  -- \\192.168.50.233\sa7-02\برامج الكمبيوتر  أو  D:\Apps
+  visible         INTEGER NOT NULL DEFAULT 1 CHECK (visible IN (0, 1)),
+  sort_order      INTEGER NOT NULL DEFAULT 0,
+  status          TEXT    NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'ok', 'unreachable')),
+  last_indexed_at INTEGER,
+  file_count      INTEGER NOT NULL DEFAULT 0,
+  total_bytes     INTEGER NOT NULL DEFAULT 0,
+  created_at      INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+
+CREATE TABLE download_dirs (
+  id               INTEGER PRIMARY KEY,
+  root_id          INTEGER NOT NULL REFERENCES download_roots(id) ON DELETE CASCADE,
+  parent_id        INTEGER REFERENCES download_dirs(id) ON DELETE CASCADE,
+  rel_path         TEXT    NOT NULL,     -- '' للجذر، وإلا 'ألعاب/أكشن' بشرطة أمامية
+  name             TEXT    NOT NULL,
+  hidden           INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),            -- قرار المدير
+  effective_hidden INTEGER NOT NULL DEFAULT 0 CHECK (effective_hidden IN (0, 1)),  -- هو أو أحد آبائه مخفي
+  file_count       INTEGER NOT NULL DEFAULT 0,
+  total_bytes      INTEGER NOT NULL DEFAULT 0,
+  seen_run         INTEGER NOT NULL,
+  UNIQUE (root_id, rel_path)
+) STRICT;
+CREATE INDEX download_dirs_parent ON download_dirs (parent_id, name);
+
+CREATE TABLE download_files (
+  id          INTEGER PRIMARY KEY,
+  dir_id      INTEGER NOT NULL REFERENCES download_dirs(id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  ext         TEXT    NOT NULL,          -- بنقطة وأحرف صغيرة: .apk
+  size        INTEGER NOT NULL,
+  mtime       INTEGER NOT NULL,
+  search_text TEXT    NOT NULL,
+  seen_run    INTEGER NOT NULL,
+  UNIQUE (dir_id, name)
+) STRICT;
+
+CREATE VIRTUAL TABLE download_files_fts USING fts5 (
+  search_text, content = 'download_files', content_rowid = 'id',
+  tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
+);
+-- ثلاثة محفزات بنفس نمط titles_fts (إدراج، حذف، تعديل search_text)
+```
+
+- إخفاء مجلد (FR-1503) يضبط `hidden` له و`effective_hidden` له ولكل ما تحته في معاملة واحدة، فلا يحتاج البحث لفحص الآباء.
+- المسار نفسه لا يُرسل للمشترك. كل جذر يقابله موقع داخلي في `sa7-dynamic-dl.conf` يولّده مدير Nginx (العقد §5.3)، فإضافة جذر تحتاج إعادة تحميل Nginx وتمر بخطوات FR-303.
+- `seen_run` هنا رقم تشغيل الفهرسة الخاص بالتنزيلات (يُحفظ مع الجذر)، لا رقم من `sync_runs`.
+
+---
+
+## البحث: التطبيع والجذوع
+
+تنفيذه في `backend/src/db/normalize.ts` (T023). نفس الدالة تُطبَّق على النص عند الفهرسة وعلى ما يكتبه المشترك، وإلا لن يتطابقا.
+
+**`search_text` لكل عمل** = تطبيع (`name` + `original_title` + `year` + للصوت `artist` و`album`)، ثم تُضاف بعد الكلمات جذوعها المختلفة عنها.
+
+**خطوات التطبيع** بالترتيب:
+
+1. `NFKC` (يحوّل أشكال العرض مثل «ﻻ» إلى حروفها).
+2. أحرف لاتينية صغيرة.
+3. حذف التشكيل (`U+064B`–`U+065F`، `U+0670`، `U+06D6`–`U+06ED`) والتطويل (`U+0640`).
+4. توحيد: `أ إ آ ٱ` ← `ا`، `ة` ← `ه`، `ى` ← `ي`، `ؤ` ← `و`، `ئ` ← `ي`.
+5. الأرقام العربية الهندية والفارسية ← `0–9`.
+6. كل ما ليس حرفاً أو رقماً ← مسافة، ثم ضغط المسافات.
+
+**الجذع الخفيف** لكل كلمة عربية من 4 أحرف فأكثر (د3):
+
+1. حذف سابقة واحدة إن بقي بعدها 3 أحرف على الأقل: `وال`، `بال`، `فال`، `كال`، `لل`، `ال`.
+2. حذف لاحقة واحدة، الأطول أولاً، إن بقي بعدها 3 أحرف على الأقل: `يات`، `ات`، `ون`، `ين`، `ان`، `يه`، `يا`، `ها`، `ه`، `ي`، `ا`.
+
+**الاستعلام**: كل كلمة يكتبها المشترك تصير `("الكلمة"* OR "جذعها"*)`، والكلمات بينها `AND`. النتائج مرتبة بـ `bm25`، مع تقديم ما يبدأ اسمه بنص البحث.
+
+| المدخل | المطبَّع | الجذع |
+|---|---|---|
+| `كــــوميديا` | `كوميديا` | `كوميد` |
+| `كوميدية` | `كوميديه` | `كوميد` |
+| `الأفلام` | `الافلام` | `افلام` |
+| `مسلسلات` | `مسلسلات` | `مسلسل` |
+| `إِخْوَة` | `اخوه` | `اخو` |
+| `فيلم ٢٠٢٤` | `فيلم 2024` | (لا جذع: `فيلم` بلا سابقة ولا لاحقة) |
+
+هذا الجدول يصير حالات اختبار في `normalize.test.ts`. الجذع يوسّع النتائج قليلاً، وترتيب `bm25` مع تقديم المطابقة من البداية يُبقي الأدق أولاً.
+
+---
+
+## خريطة الحقول من Jellyfin
+
+المزامنة (T025) تطلب من `GET /Items` بحساب `sa7-portal`:
+`recursive=true&parentId={المكتبة}&includeItemTypes=Movie,Series,Video,Audio,MusicVideo&fields=MediaSources,Path,Overview,Genres,DateCreated,DateLastMediaAdded,OriginalTitle,SortName,ProviderIds,PrimaryImageAspectRatio,ChildCount,Etag&enableUserData=false`
+على دفعات من 500 (`startIndex`/`limit`)، ثم لكل مسلسل `GET /Shows/{id}/Seasons` و`GET /Shows/{id}/Episodes?fields=MediaSources,Path,DateCreated,Overview`.
+
+| عمود | من Jellyfin | ملاحظة |
+|---|---|---|
+| `sections.jf_id`، `jf_name`، `jf_collection_type` | `GET /UserViews`: `Id`، `Name`، `CollectionType` | لا يحتاج المفتاح الإداري |
+| `titles.jf_id` | `Id` | يُوحَّد إلى 32 حرفاً صغيراً |
+| `titles.kind` | `Type`: `Movie`←movie، `Series`←series، `Video`/`MusicVideo`←video، `Audio`←audio | |
+| `name`، `original_title`، `sort_name` | `Name`، `OriginalTitle`، `SortName` | |
+| `year`، `premiere_date` | `ProductionYear`، `PremiereDate` | |
+| `rating`، `official_rating` | `CommunityRating`، `OfficialRating` | |
+| `runtime_s` | `RunTimeTicks / 10^7` | |
+| `album`، `artist` | `Album`، `AlbumArtist` أو `Artists[0]` | |
+| `poster_tag`، `backdrop_tag`، `poster_ratio` | `ImageTags.Primary`، `BackdropImageTags[0]`، `PrimaryImageAspectRatio` | |
+| `added_at` | `DateCreated`؛ للمسلسل `DateLastMediaAdded` إن وُجد | |
+| `jf_etag` | `Etag` | تطابقه يعني تخطي العمل في المزامنة الجزئية |
+| `title_genres` | `Genres[]` | |
+| `seasons.*` | `Id`، `IndexNumber`، `Name`، `ImageTags.Primary`، `ChildCount` | |
+| `episodes.*` | `Id`، `SeasonId`، `ParentIndexNumber`، `IndexNumber`، `IndexNumberEnd`، `Name`، `RunTimeTicks`، `ImageTags.Primary`، `DateCreated` | |
+| `media_files.jf_source_id`، `container`، `size`، `bitrate` | `MediaSources[i].Id`، `.Container`، `.Size`، `.Bitrate` | الحاوية تُختصر لاسم واحد |
+| `media_files.nas_path`، `file_name` | `MediaSources[i].Path` | انظر الملاحظة تحت `media_files` |
+| `video_*`، `width`، `height`، `bit_depth`، `interlaced` | `MediaStreams[Type=Video]`: `Codec`، `Profile`، `Width`، `Height`، `BitDepth`، `VideoRange`، `IsInterlaced` | |
+| `audio_tracks` | `MediaStreams[Type=Audio]`: `Index`، `Codec`، `Channels`، `Language`، `Title`، `IsDefault` | |
+| `subtitle_tracks` | `MediaStreams[Type=Subtitle]`: `Index`، `Codec`، `Language`، `Title`، `IsTextSubtitleStream`، `IsExternal`، `IsForced`، `IsDefault` | |
+| `streams_known` | `MediaStreams` فارغة ← 0 | |
+
+---
+
+## ما لا يُخزَّن في القاعدة
+
+| البيانات | أين | لماذا |
+|---|---|---|
+| أذونات التشغيل والتنزيل | الرابط نفسه، موقّع (العقد §4) | التحقق بالتوقيع لا يحتاج قراءة من القاعدة، فيبقى تحت 20 مللي ثانية. |
+| جلسات المسار ب | ذاكرة الخلفية | قصيرة العمر. عند إعادة تشغيل الخلفية تُنهى كل جلسات Jellyfin الخاصة بالبوابة وينظَّف المؤقت (FR-103). |
+| «المشاهدون الآن» وعدادات السرعة لكل إذن | ذاكرة الخلفية | تتغير كل ثانية. |
+| نسخة مخبأة من الإعدادات | ذاكرة الخلفية | تُقرأ في كل طلب بث؛ تُحدَّث عند كل حفظ. |
+| مفاتيح Jellyfin والأسرار | `.env` و`nginx\conf\sa7-secrets.conf` | المستودع عام، والقاعدة قد تُنسخ احتياطياً لأماكن أخرى. |
+| صفحة الصيانة ونصها | `data\maintenance.html` و`data\maintenance.flag` (ومعها `data\maintenance-live.flag`) | Nginx يقرؤها دون المرور بالخلفية. الخلفية تكتبها من `settings`، فالقاعدة هي المرجع. |
+
+### تمويه العنوان (`client_hash`)
+
+`client_hash` = أول 16 حرفاً من `HMAC-SHA256(مفتاح, عنوان IP)`، والمفتاح مشتق من `SA7_SESSION_SECRET` بعبارة ثابتة (`"sa7 client hash v1"`). نطاق عناوين المشتركين صغير (`10.0.0.0/12` نحو مليون عنوان)، فتجزئة بلا مفتاح يمكن عكسها بتجربة كل العناوين في ثوانٍ. بالمفتاح لا يمكن ذلك ممن يملك نسخة من القاعدة دون `.env`.
+
+### بيانات الجهاز (`localStorage` على جوال المشترك)
+
+ليست في القاعدة، لكنها جزء من النموذج (الكيان «بيانات الجهاز» في المواصفة) والواجهة تعتمد عليها (T084). مفتاح واحد بإصدار:
+
+```json
+{
+  "v": 1,
+  "progress":  { "<jf_id للحلقة أو الفيلم>": { "t": "<jf_id للعمل>", "pos": 1380, "dur": 5400, "at": 1764567890 } },
+  "lastEpisode": { "<jf_id للمسلسل>": "<jf_id للحلقة>" },
+  "favorites": ["<jf_id>", "..."],
+  "prefs":     { "player": "auto | vlc", "subLang": "ara", "lastChannel": 2, "matchesCollapsed": false },
+  "requests":  [12, 57],
+  "dismissed": { "<id الإعلان>": 1764567000 },
+  "a2hsUntil": 1765000000,
+  "suggested": ["<jf_id>", "..."]
+}
+```
+
+حدود: 200 عنصر في `progress` (يُحذف الأقدم)، و500 في `favorites`، و50 في `suggested`. ما يقل عن دقيقتين من البداية أو يتجاوز 95% من المدة لا يُحفظ في «أكمل المشاهدة».
+
+---
+
+## الصيانة الدورية للقاعدة
+
+مهمة ليلية في الخلفية بعد المزامنة الكاملة:
+
+| ما يُحذف | الشرط |
+|---|---|
+| `view_events` | أقدم من 30 يوماً (FR-803) |
+| `blocked_log` | أقدم من 30 يوماً |
+| `admin_sessions` | منتهية |
+| `sync_runs` | ما زاد على آخر 500 |
+| `reports` المغلقة | أقدم من 180 يوماً |
+| `matches` | أقدم من 7 أيام |
+
+ثم `PRAGMA optimize` ثم `INSERT INTO titles_fts(titles_fts) VALUES ('optimize')`. النسخة الاحتياطية اليومية للقاعدة (T114) تستخدم `VACUUM INTO` إلى `F:\Sa7Backup\` فلا تحتاج إيقاف الخلفية.
+
+---
+
+## تغطية الكيانات والمتطلبات
+
+| الكيان في المواصفة | الجداول |
+|---|---|
+| القسم | `sections`، `tabs` |
+| العمل | `titles`، `seasons`، `episodes`، `genres`، `title_genres`، `title_overrides`، `titles_fts` |
+| ملف الوسائط | `media_files` |
+| إذن التشغيل | لا جدول: رابط موقّع (العقد §4) |
+| حدث مشاهدة | `view_events` |
+| القناة | `channels`، `channel_groups`، `channel_health` |
+| المباراة | `matches`، `competitions`، `name_map`، `match_rules`، `provider_state` |
+| الإعلان | `announcements` |
+| الطلب | `requests`، `request_votes` |
+| البلاغ | `reports` |
+| مجلد تنزيلات | `download_roots`، `download_dirs`، `download_files` |
+| إعدادات الحماية | `settings`، `settings_audit` |
+| بيانات الجهاز | `localStorage` (أعلاه) |
+| (إضافي) المزامنة والإدارة والمحظورون | `sync_runs`، `admin_users`، `admin_sessions`، `blocked_log` |

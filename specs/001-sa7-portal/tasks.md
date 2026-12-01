@@ -65,8 +65,8 @@ description: "قائمة مهام تنفيذ بوابة «استراحة نت ص
 
 **⚠️ CRITICAL**: لا تبدأ أي قصة قبل اكتمال هذه المرحلة.
 
-- [ ] T018 [P] [كود] كتابة `specs/001-sa7-portal/data-model.md`: كل جدول بأعمدته وفهارسه وعلاقاته.
-- [ ] T019 [P] [كود] كتابة `specs/001-sa7-portal/contracts/portal-api.md`: كل مسار بمدخلاته ومخرجاته وأخطائه.
+- [ ] T018 [P] [كود] كتابة `specs/001-sa7-portal/data-model.md`: كل جدول بأعمدته وفهارسه وعلاقاته. *(مكتوب 2026-12-01، بانتظار مراجعة المالك: القرارات د1–د5)*
+- [ ] T019 [P] [كود] كتابة `specs/001-sa7-portal/contracts/portal-api.md`: كل مسار بمدخلاته ومخرجاته وأخطائه. *(مكتوب 2026-12-01، بانتظار مراجعة المالك: القرارات ع1–ع5)*
 - [ ] T020 [كود] هيكل الخلفية في `backend/`: `package.json`، `tsconfig.json`، ESLint، Vitest، سكربتات `build` و`test` و`start`.
 - [ ] T021 [كود] قراءة الإعدادات والأسرار في `backend/src/config.ts` (من `.env`) مع فحص صحتها عند الإقلاع ورفض التشغيل إن نقص سر.
 - [ ] T022 [كود] طبقة القاعدة والترحيلات: `backend/src/db/db.ts`، `backend/src/db/migrate.ts`، `backend/src/db/migrations/001_init.sql`.
