@@ -21,4 +21,10 @@ export const isIntIn =
   (v: unknown): v is number =>
     Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
+/** A finite number (whole or not) within [min, max], e.g. stream.rate_factor (1.0-4.0). */
+export const isNumIn =
+  (min: number, max: number) =>
+  (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+
 export const isClockTime = (v: unknown): v is string => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
