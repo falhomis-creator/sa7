@@ -7,6 +7,7 @@
 
 import { normalizeJellyfinId } from '../config.js';
 import { normalize, searchText } from '../db/normalize.js';
+import { audioTitle, credit, repairText } from './names.js';
 import type { BaseItemDto, MediaSourceInfo, MediaStream } from './types.js';
 
 export type TitleKind = 'movie' | 'series' | 'video' | 'audio';
@@ -322,28 +323,33 @@ export function titleRow(item: BaseItemDto, now: number): TitleRow | null {
   const jfId = id(item.Id);
   const kind = titleKind(item.Type);
   if (!jfId || !kind) return null;
-  const name = (item.Name ?? '').trim() || fileName(item.Path) || jfId;
-  const artist = item.AlbumArtist ?? item.Artists?.[0] ?? null;
+  // names.ts: an audio title is its file name when that says something (tags are often a stamp or
+  // broken); any name in a broken encoding is put back.
+  const given = (item.Name ?? '').trim();
+  const name = (kind === 'audio' ? audioTitle(given, item.Path) : repairText(given)) || fileName(item.Path) || jfId;
+  const artist = kind === 'audio' ? (credit(item.AlbumArtist, given) ?? credit(item.Artists?.[0], given)) : null;
+  const album = kind === 'audio' ? credit(item.Album, given) : null;
   const added = kind === 'series' ? (unixTime(item.DateLastMediaAdded) ?? unixTime(item.DateCreated)) : unixTime(item.DateCreated);
   return {
     jf_id: jfId,
     kind,
     name,
     original_title: item.OriginalTitle && item.OriginalTitle !== name ? item.OriginalTitle : null,
-    sort_name: (item.SortName ?? '').trim() || normalize(name),
+    // Jellyfin's sort name belongs to its own name: when the portal shows another, it sorts by that
+    sort_name: (name === given ? (item.SortName ?? '').trim() : '') || normalize(name),
     year: item.ProductionYear ?? null,
     overview: item.Overview ?? null,
     rating: typeof item.CommunityRating === 'number' ? Math.round(item.CommunityRating * 10) / 10 : null,
     official_rating: item.OfficialRating ?? null,
     runtime_s: kind === 'series' ? null : seconds(item.RunTimeTicks),
-    album: kind === 'audio' ? (item.Album ?? null) : null,
-    artist: kind === 'audio' ? artist : null,
+    album,
+    artist,
     poster_tag: item.ImageTags?.Primary ?? null,
     backdrop_tag: item.BackdropImageTags?.[0] ?? null,
     poster_ratio: item.PrimaryImageAspectRatio ?? null,
     added_at: added ?? now,
     premiere_date: item.PremiereDate ? item.PremiereDate.slice(0, 10) : null,
-    search_text: searchText(name, item.OriginalTitle, item.ProductionYear, kind === 'audio' ? artist : null, kind === 'audio' ? item.Album : null),
+    search_text: searchText(name, item.OriginalTitle, item.ProductionYear, artist, album),
     jf_etag: item.Etag ?? null,
     genres: [...new Set((item.Genres ?? []).map((g) => g.trim()).filter(Boolean))],
   };

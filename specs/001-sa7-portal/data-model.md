@@ -875,12 +875,12 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 | `sections.jf_id`، `jf_name`، `jf_collection_type` | `GET /UserViews`: `Id`، `Name`، `CollectionType` | لا يحتاج المفتاح الإداري |
 | `titles.jf_id` | `Id` | يُوحَّد إلى 32 حرفاً صغيراً |
 | `titles.kind` | `Type`: `Movie`←movie، `Series`←series، `Video`/`MusicVideo`←video، `Audio`←audio | |
-| `name`، `original_title`، `sort_name` | `Name`، `OriginalTitle`، `SortName` | |
+| `name`، `original_title`، `sort_name` | `Name`، `OriginalTitle`، `SortName` | **الصوت**: الاسم هو اسم الملف إن كان له معنى، وإلا عنوان الوسم. **كل الأنواع**: الاسم المعطوب الترميز يُصلَّح عند المزامنة. إن اختلف الاسم عن اسم Jellyfin فالترتيب بالاسم المعروض (`backend/src/jellyfin/names.ts`، T058a) |
 | (لا يُخزَّن ولا يُستخدم للشارات) | `OriginalLanguage` | يعرضه `jf-check` فقط للكشف عن المطابقات الخاطئة |
 | `year`، `premiere_date` | `ProductionYear`، `PremiereDate` | |
 | `rating`، `official_rating` | `CommunityRating`، `OfficialRating` | |
 | `runtime_s` | `RunTimeTicks / 10^7` | |
-| `album`، `artist` | `Album`، `AlbumArtist` أو `Artists[0]` | |
+| `album`، `artist` | `Album`، `AlbumArtist` أو `Artists[0]` | يُصلَّح ترميزهما، ويُحذف الختم الدعائي (رقم هاتف، حساب، موقع، «New Artist»، سنة مجردة، أو تكرار لعنوان الوسم) (T058a) |
 | `poster_tag`، `backdrop_tag`، `poster_ratio` | `ImageTags.Primary`، `BackdropImageTags[0]`، `PrimaryImageAspectRatio` | |
 | `added_at` | `DateCreated`؛ للمسلسل `DateLastMediaAdded` إن وُجد | |
 | `jf_etag` | `Etag` | تطابقه يعني تخطي العمل في المزامنة الجزئية |
