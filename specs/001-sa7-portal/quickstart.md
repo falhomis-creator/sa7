@@ -15,7 +15,7 @@
 ```powershell
 cd C:\Sa7Portal
 git pull
-node deploy\verify\jf-setup.mjs
+powershell -ExecutionPolicy Bypass -File deploy\verify\jf-setup.ps1
 ```
 
 - يسألك عن **اسم مدير Jellyfin وكلمة مروره** (الكتابة مخفية، ولا تُحفظ في أي مكان، ويُسجَّل خروج جلسة المدير في النهاية).

@@ -1,6 +1,6 @@
 // T006 from the terminal: creates (or repairs) the restricted "sa7-portal" Jellyfin account and the
 // portal's API key through the Jellyfin API, so nothing has to be clicked in the dashboard.
-// Usage (on the server):  node deploy/verify/jf-setup.mjs
+// Usage (on the server):  powershell -ExecutionPolicy Bypass -File deploy\verify\jf-setup.ps1
 //
 // - Asks once for a Jellyfin ADMIN name and password (typed hidden, never saved).
 // - sa7-portal gets a random 32-character password; it and the account's token are saved only in .env.
@@ -62,8 +62,12 @@ async function main() {
 
   // ---------------------------------------------------------------- admin sign-in
   heading('Admin sign-in (used only for this setup, not saved)');
-  const adminName = (await prompt('Jellyfin ADMIN user name: ')).trim();
-  const adminPw = await prompt(`Password for ${adminName} (hidden): `, { hidden: true });
+  // jf-setup.ps1 asks with PowerShell's Read-Host (reliable in every Windows console) and passes the
+  // answers only to this process; they are removed from the environment right away.
+  const adminName = (process.env.SA7_JF_ADMIN_USER ?? (await prompt('Jellyfin ADMIN user name: '))).trim();
+  const adminPw = process.env.SA7_JF_ADMIN_PASSWORD ?? (await prompt(`Password for ${adminName} (hidden): `, { hidden: true }));
+  delete process.env.SA7_JF_ADMIN_USER;
+  delete process.env.SA7_JF_ADMIN_PASSWORD;
   let admin;
   try {
     admin = await jfJson('/Users/AuthenticateByName', { method: 'POST', body: { Username: adminName, Pw: adminPw } });
