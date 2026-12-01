@@ -17,6 +17,14 @@ export interface Health {
   time: string;
 }
 
+/** §2 TitleCard.badges (FR-1001 to FR-1003) */
+export interface Badges {
+  quality: '4K' | '1080p' | '720p' | 'SD' | null;
+  lang: 'subbed' | 'dubbed' | null;
+  isNew: boolean;
+  needsVlc: boolean;
+}
+
 /** §2 TitleCard */
 export interface TitleCard {
   id: string;
@@ -26,9 +34,16 @@ export interface TitleCard {
   rating: number | null;
   sectionId: number;
   posterTag: string | null;
-  badges: { quality: '4K' | '1080p' | '720p' | 'SD' | null; lang: 'subbed' | 'dubbed' | null; isNew: boolean; needsVlc: boolean };
+  badges: Badges;
   seasonCount: number | null;
   episodeCount: number | null;
+}
+
+/** §3.2, §3.3: a section as rows and pages show it */
+export interface SectionRef {
+  id: number;
+  name: string;
+  kind: 'movies' | 'series' | 'clips' | 'audio';
 }
 
 /** §1.1 */
