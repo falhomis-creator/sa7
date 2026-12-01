@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
+import readline from 'node:readline';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -134,10 +135,9 @@ function pipedFlush() {
 export function prompt(question, { hidden = false } = {}) {
   return new Promise((resolve, reject) => {
     const stdin = process.stdin;
-    process.stdout.write(question);
     stdin.setEncoding('utf8');
     if (!stdin.isTTY) {
-      process.stdout.write('\n');
+      process.stdout.write(question + '\n');
       pipedWaiters.push(resolve);
       if (!pipedListening) {
         pipedListening = true;
@@ -154,33 +154,26 @@ export function prompt(question, { hidden = false } = {}) {
       pipedFlush();
       return;
     }
-    let input = '';
-    const done = (fn) => {
-      stdin.setRawMode(false);
-      stdin.pause();
-      stdin.removeListener('data', onData);
+    // Console: the question goes on its own full line (a line without "\n" may not show in the
+    // Windows console), then readline reads the answer. Hidden answers are not echoed.
+    console.log(question.trim());
+    const rl = readline.createInterface({ input: stdin, output: process.stdout, terminal: true });
+    let muted = false;
+    const write = rl._writeToOutput.bind(rl);
+    rl._writeToOutput = (str) => {
+      if (!muted) write(str);
+    };
+    rl.on('SIGINT', () => {
+      rl.close();
       process.stdout.write('\n');
-      fn();
-    };
-    const onData = (chunk) => {
-      for (const c of chunk) {
-        if (c === '\r' || c === '\n') return done(() => resolve(input));
-        if (c === '\u0003') return done(() => reject(new Error('cancelled by user')));
-        if (c === '\u0008' || c === '\u007f') {
-          if (input.length) {
-            input = input.slice(0, -1);
-            if (!hidden) process.stdout.write('\b \b');
-          }
-          continue;
-        }
-        if (c < ' ') continue;
-        input += c;
-        if (!hidden) process.stdout.write(c);
-      }
-    };
-    stdin.setRawMode(true);
-    stdin.resume();
-    stdin.on('data', onData);
+      reject(new Error('cancelled by user'));
+    });
+    rl.question('> ', (answer) => {
+      rl.close();
+      if (hidden) process.stdout.write('\n');
+      resolve(answer);
+    });
+    muted = hidden;
   });
 }
 
