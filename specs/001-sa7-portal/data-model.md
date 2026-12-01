@@ -307,7 +307,7 @@ CREATE INDEX titles_added          ON titles (added_at DESC);
   والقيمة 'none' في أي مستوى تعني «بلا شارة» وتوقف البحث.
   ```
 
-  الاستنتاج من الملف: صوت عربي وحيد في عمل لغته الأصلية غير عربية ← `dubbed`؛ ترجمة عربية نصية أو صورية ← `subbed`. إن لم تحسم المسارات: كلمات في اسم الملف (`مدبلج`، `dubbed`، `مترجم`، `subbed`، `arabic sub`).
+  الاستنتاج من الملف: صوت عربي في عمل لغته الأصلية معروفة وغير عربية (حقل `OriginalLanguage` في Jellyfin)، أو صوت عربي بجانب مسار صوت بلغة أخرى ← `dubbed`؛ ترجمة عربية نصية أو صورية بلا صوت عربي ← `subbed`. إن لم تحسم المسارات: كلمات في اسم الملف (`مدبلج`، `dubbed`، `مترجم`، `subbed`، `arabic sub`). **العنوان الأصلي لا يُستخدم**: الأفلام العربية كثيراً ما تحمل عنوانها الدولي فيه (Papicha، L'Insulte)، وقد أخطأ ذلك في 7 من 8 أفلام في أول مزامنة حقيقية.
 - **التوافق** (`compat`)، أي ما يُتوقع من مسار التشغيل بصرف النظر عن الجهاز. يُستخدم لعلامة «يحتاج VLC» (FR-1003) وللإحصاءات (FR-009). القرار الفعلي لكل جهاز في `decide.ts` (T038):
 
   | القيمة | الشرط (للملف الأساسي) |
@@ -869,6 +869,7 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 | `titles.jf_id` | `Id` | يُوحَّد إلى 32 حرفاً صغيراً |
 | `titles.kind` | `Type`: `Movie`←movie، `Series`←series، `Video`/`MusicVideo`←video، `Audio`←audio | |
 | `name`، `original_title`، `sort_name` | `Name`، `OriginalTitle`، `SortName` | |
+| (شارة اللغة فقط، لا يُخزَّن) | `OriginalLanguage` | يأتي دون طلبه في `fields` حين يعرفه Jellyfin |
 | `year`، `premiere_date` | `ProductionYear`، `PremiereDate` | |
 | `rating`، `official_rating` | `CommunityRating`، `OfficialRating` | |
 | `runtime_s` | `RunTimeTicks / 10^7` | |

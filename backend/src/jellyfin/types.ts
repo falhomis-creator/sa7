@@ -51,6 +51,8 @@ export interface BaseItemDto {
   Id?: string;
   Name?: string | null;
   OriginalTitle?: string | null;
+  /** ISO 639 code from the metadata provider ("ar", "en"...), when known. */
+  OriginalLanguage?: string | null;
   SortName?: string | null;
   Type?: ItemKind | string;
   CollectionType?: string | null;

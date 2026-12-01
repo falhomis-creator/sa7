@@ -348,7 +348,7 @@ export class CatalogSync {
 
     if (row.kind === 'series') {
       (children?.episodes ?? []).forEach((ep, index) => {
-        const f = fileRows(ep, row.original_title);
+        const f = fileRows(ep, item.OriginalLanguage);
         if (f.length) episodeFiles.push({ ep, index, files: f });
       });
       const firsts = episodeFiles.map((e) => e.files[0] as FileRow);
@@ -357,7 +357,7 @@ export class CatalogSync {
       const l = mostCommon(firsts.map((f) => f.lang.lang));
       lang = { lang: l, source: l ? (firsts.find((f) => f.lang.lang === l)?.lang.source ?? null) : null };
     } else {
-      files = fileRows(item, row.original_title);
+      files = fileRows(item, item.OriginalLanguage);
       if (!files.length) return false; // nothing to play (missing or virtual item)
       const order: Quality[] = ['SD', '720p', '1080p', '4K'];
       quality = files.map((f) => f.quality).reduce<Quality | null>((best, q) => (q && (!best || order.indexOf(q) > order.indexOf(best)) ? q : best), null);

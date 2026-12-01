@@ -77,13 +77,18 @@ describe('compat (data-model.md table)', () => {
 describe('language badge', () => {
   const f = (audio: MediaStream[], subs: MediaStream[] = [], path: string | null = null) => ({ audio, subs, path });
   it('Arabic subtitles without Arabic sound -> subbed', () => {
-    expect(language(f([a('ac3', 'eng')], [s('ara')]), 'Inception')).toEqual({ lang: 'subbed', source: 'tracks' });
+    expect(language(f([a('ac3', 'eng')], [s('ara')]), 'en')).toEqual({ lang: 'subbed', source: 'tracks' });
   });
   it('Arabic sound beside another language -> dubbed', () => {
     expect(language(f([a('aac', 'ara'), a('aac', 'eng', 2)]), null)).toEqual({ lang: 'dubbed', source: 'tracks' });
   });
-  it('Arabic sound on a work with a Latin original title -> dubbed', () => {
-    expect(language(f([a('aac', 'ara')]), 'Frozen')).toEqual({ lang: 'dubbed', source: 'tracks' });
+  it('Arabic sound on a work whose original language is not Arabic -> dubbed (Transformers One)', () => {
+    expect(language(f([a('wmav2', 'ara')]), 'en')).toEqual({ lang: 'dubbed', source: 'tracks' });
+  });
+  it('Arabic films stay unbadged, whatever their international title (first real sync: Papicha, Mosul...)', () => {
+    expect(language(f([a('aac', 'ara')], [], '\\\\nas\\Papicha.2019.720p.WEB-DL.mkv'), 'ar')).toEqual({ lang: null, source: null });
+    expect(language(f([a('aac', 'ara')]), null)).toEqual({ lang: null, source: null });
+    expect(language(f([a('aac', 'ara')]), 'und')).toEqual({ lang: null, source: null });
   });
   it('an Arabic film with Arabic sound gets no badge', () => {
     expect(language(f([a('aac', 'ara')], [], '\\\\nas\\sa7-02\\الافلام\\الافلام العربية\\عائلة زيزي.mkv'), null)).toEqual({ lang: null, source: null });

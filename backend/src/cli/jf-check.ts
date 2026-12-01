@@ -57,6 +57,7 @@ async function main(): Promise<void> {
 
   const types = ['Movie', 'Series', 'Video', 'MusicVideo', 'Audio'];
   let withPath = 0;
+  let withLang = 0;
   let sampled = 0;
   let onNas = 0;
   let example = '';
@@ -68,6 +69,7 @@ async function main(): Promise<void> {
         const r = await jf.items({ parentId: v.Id, recursive: true, includeItemTypes: ['Movie', 'Episode', 'Video', 'Audio'], fields: ['Path', 'MediaSources'], limit: 10 });
         for (const it of r.Items ?? []) {
           sampled++;
+          if (it.OriginalLanguage) withLang++;
           const p = it.MediaSources?.[0]?.Path ?? it.Path ?? null;
           if (p) {
             withPath++;
@@ -83,6 +85,9 @@ async function main(): Promise<void> {
   if (sampled === 0) line('WARN', 'File path given to the portal account', 'no playable item found to check');
   else if (withPath === sampled) line('OK', 'File path given to the portal account', `${withPath}/${sampled} items, ${onNas} on \\\\${s.nasHost}\\ (e.g. ${example})`);
   else line('FAIL', 'File path given to the portal account', `${withPath}/${sampled} items have it; the sync will read paths with the admin key instead`);
+  if (sampled) {
+    line('INFO', 'Original language known', `${withLang}/${sampled} items (used for the "dubbed" badge; without it only the sound tracks and file names decide)`);
+  }
 
   if (!tokenOk) line('WARN', 'Portal account cannot administer Jellyfin', 'not checked: the token itself was refused');
   else try {
