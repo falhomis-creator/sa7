@@ -23,7 +23,7 @@ import {
 import { splitEpisodes, type Split } from './episodes.js';
 import type { BaseItemDto } from './types.js';
 
-export type CatalogSource = Pick<JellyfinClient, 'views' | 'pages' | 'items' | 'seasons' | 'episodes'>;
+export type CatalogSource = Pick<JellyfinClient, 'views' | 'pages' | 'items' | 'seasons' | 'episodes'> & Partial<Pick<JellyfinClient, 'adminSeries'>>;
 export type RunKind = 'full' | 'incremental' | 'section';
 export type RunSource = 'boot' | 'timer' | 'nightly' | 'admin';
 export type RunStatus = 'ok' | 'partial' | 'failed';
@@ -65,6 +65,21 @@ interface SectionRow {
 interface SeriesChildren {
   episodes: BaseItemDto[];
 }
+
+/**
+ * T058d — files a series returned from outside its folder, gathered while a library is written.
+ * Jellyfin shows the portal account one item for a series in two folders, with the files of both;
+ * the other folder's series is listed with the admin key at the end of a full run and written as
+ * its own title, and only the files no title took are reported.
+ */
+interface Leftovers {
+  series: { titleId: number; name: string; path: string | null; ids: string[]; hasEpisodes: boolean }[];
+  /** Episode items holding at least one of those files, by Jellyfin id. */
+  items: Map<string, BaseItemDto>;
+  /** Series written from the portal account's list in this library. */
+  seen: Set<string>;
+}
+const newLeftovers = (): Leftovers => ({ series: [], items: new Map(), seen: new Set() });
 
 class RunState {
   seen = 0;
@@ -263,12 +278,15 @@ export class CatalogSync {
   private async fullSection(st: RunState, s: SectionRow): Promise<void> {
     const before = (this.db.prepare('SELECT count(*) AS n FROM titles WHERE section_id = ?').get(s.id) as { n: number }).n;
     let seenHere = 0;
+    const left = newLeftovers();
     for await (const page of this.source.pages(
       { parentId: s.jf_id, recursive: true, includeItemTypes: TITLE_TYPES, fields: TITLE_FIELDS },
       this.pageSize,
     )) {
-      seenHere += await this.writePage(st, s, page);
+      seenHere += await this.writePage(st, s, page, left);
     }
+    seenHere += await this.adoptHidden(st, s, left);
+    this.reportLeftovers(st, left);
 
     if (before >= this.guardMin && seenHere < before * this.keepRatio) {
       st.notes.push(`"${s.jf_name}": Jellyfin returned ${seenHere} of ${before} titles; nothing was removed (is the NAS reachable?)`);
@@ -280,6 +298,7 @@ export class CatalogSync {
 
   private async incrementalSection(st: RunState, s: SectionRow, since: number): Promise<void> {
     const seriesIds = new Set<string>();
+    const left = newLeftovers();
     for await (const page of this.source.pages(
       {
         parentId: s.jf_id,
@@ -299,19 +318,60 @@ export class CatalogSync {
           if (it.Id) seriesIds.add(it.Id);
         } else direct.push(it);
       }
-      if (direct.length) await this.writePage(st, s, direct);
+      if (direct.length) await this.writePage(st, s, direct, left);
     }
     // A changed episode refreshes its whole series (the series item itself may be unchanged).
     const ids = [...seriesIds];
     for (let i = 0; i < ids.length; i += 50) {
       const r = await this.source.items({ ids: ids.slice(i, i + 50), fields: TITLE_FIELDS });
       const series = (r?.Items ?? []).filter((x) => x.Type === 'Series');
-      if (series.length) await this.writePage(st, s, series);
+      if (series.length) await this.writePage(st, s, series, left);
+    }
+    // No admin list here: a series written by the last full run keeps the files it took.
+    this.reportLeftovers(st, left);
+  }
+
+  /**
+   * T058d: the series the admin key sees in this library and the portal account does not, written
+   * as titles of their own from the files their visible twin returned. One request, and only when
+   * some files came back from outside their series' folder. Without an admin key, nothing.
+   */
+  private async adoptHidden(st: RunState, s: SectionRow, left: Leftovers): Promise<number> {
+    if (!left.series.length || !this.source.adminSeries) return 0;
+    let all: BaseItemDto[] | null;
+    try {
+      all = await this.source.adminSeries(s.jf_id, TITLE_FIELDS);
+    } catch (err) {
+      if (err instanceof JellyfinError && err.isDown) throw err;
+      st.notes.push(`"${s.jf_name}": the series list could not be read with the admin key (${err instanceof Error ? err.message : String(err)})`);
+      return 0;
+    }
+    if (!all) return 0;
+    const pool = [...left.items.values()];
+    const hidden = all.filter((x) => x.Type === 'Series' && x.Path && !left.seen.has(id(x.Id) ?? '') && splitEpisodes(x, pool).episodes.length > 0);
+    if (!hidden.length) return 0;
+    let written = 0;
+    this.db.tx(() => {
+      for (const h of hidden) if (this.writeTitle(st, s, h, { episodes: pool })) written++;
+    });
+    st.seen += written;
+    return written;
+  }
+
+  /** The files no title took: a series that returned them gets a note, and the run is partial. */
+  private reportLeftovers(st: RunState, left: Leftovers): void {
+    const taken = this.db.prepare('SELECT 1 AS x FROM media_files WHERE jf_source_id = ? AND title_id <> ?');
+    for (const x of left.series) {
+      const n = x.ids.filter((sid) => !taken.get(sid, x.titleId)).length;
+      if (!n) continue;
+      st.notes.push(
+        `series "${x.name}": ${n} of its files are outside its folder (${x.path ?? 'no path'}) and were left out` + (x.hasEpisodes ? '' : '; it has no episode'),
+      );
     }
   }
 
   /** Writes one page of titles in one transaction. Returns how many titles were written. */
-  private async writePage(st: RunState, s: SectionRow, items: BaseItemDto[]): Promise<number> {
+  private async writePage(st: RunState, s: SectionRow, items: BaseItemDto[], left: Leftovers): Promise<number> {
     const children = new Map<string, SeriesChildren | null>();
     for (const it of items) {
       if (it.Type !== 'Series' || !it.Id) continue;
@@ -325,7 +385,7 @@ export class CatalogSync {
     }
     let written = 0;
     this.db.tx(() => {
-      for (const it of items) if (this.writeTitle(st, s, it, it.Id ? children.get(it.Id) : undefined)) written++;
+      for (const it of items) if (this.writeTitle(st, s, it, it.Id ? children.get(it.Id) : undefined, left)) written++;
     });
     st.seen += written;
     this.db.prepare('UPDATE sync_runs SET items_seen = ?, progress = ? WHERE id = ?')
@@ -337,7 +397,7 @@ export class CatalogSync {
    * One title with its files (and for a series: seasons, episodes and their files).
    * children === null: the series' episodes could not be read; its old ones are kept as they are.
    */
-  private writeTitle(st: RunState, s: SectionRow, item: BaseItemDto, children: SeriesChildren | null | undefined): boolean {
+  private writeTitle(st: RunState, s: SectionRow, item: BaseItemDto, children: SeriesChildren | null | undefined, left?: Leftovers): boolean {
     const now = this.nowS();
     const row = titleRow(item, now);
     if (!row) return false;
@@ -351,14 +411,6 @@ export class CatalogSync {
     if (row.kind === 'series') {
       // T058c: episodes from the files under this series' folder, not Jellyfin's episode items.
       split = children ? splitEpisodes(item, children.episodes) : null;
-      // Files outside the series' folder are left out (rule 2). Jellyfin returns them when it merges a
-      // series in two folders (T058d: EnableAutomaticSeriesGrouping off), or when the paths differ.
-      if (split && split.outside > 0) {
-        st.notes.push(
-          `series "${row.name}": ${split.outside} of its files are outside its folder (${item.Path ?? 'no path'}) and were left out` +
-            (split.episodes.length ? '' : '; it has no episode'),
-        );
-      }
       const firsts = (split?.episodes ?? []).map((e) => e.files[0] as FileRow);
       quality = mostCommon(firsts.map((f) => f.quality));
       compat = worstCompat(firsts.map((f) => f.compat));
@@ -405,6 +457,17 @@ export class CatalogSync {
     if (!old || old.jf_etag !== row.jf_etag || old.search_text !== row.search_text) st.changed++;
 
     this.writeGenres(titleId, row.genres);
+    // Files outside the series' folder are left out here (T058c rule 2); another series may take them (T058d).
+    if (left && row.kind === 'series') {
+      left.seen.add(row.jf_id);
+      if (split?.outsideIds.length) {
+        left.series.push({ titleId, name: row.name, path: item.Path ?? null, ids: split.outsideIds, hasEpisodes: split.episodes.length > 0 });
+        const out = new Set(split.outsideIds);
+        for (const ep of children?.episodes ?? []) {
+          if (ep.Id && (ep.MediaSources ?? []).some((m) => out.has(id(m.Id) ?? ''))) left.items.set(ep.Id, ep);
+        }
+      }
+    }
 
     if (row.kind === 'series') {
       if (split) this.writeSeries(st, titleId, split);

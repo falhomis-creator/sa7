@@ -94,6 +94,15 @@ class FakeJellyfin implements CatalogSource {
     this.hit('episodes');
     return this.episodes_.get(id) ?? [];
   }
+  /** What the admin key sees (T058d): undefined = no admin key; 'fail' = Jellyfin refuses. */
+  admin_: BaseItemDto[] | 'fail' | 'down' | undefined = undefined;
+  async adminSeries(libraryId: string): Promise<BaseItemDto[] | null> {
+    this.hit('admin');
+    if (this.admin_ === 'down') throw new JellyfinError('unreachable', 'cannot reach Jellyfin: ECONNREFUSED');
+    if (this.admin_ === 'fail') throw new JellyfinError('http', 'Jellyfin answered HTTP 500 to GET /Items', 500);
+    if (this.admin_ === undefined) return null;
+    return this.admin_.filter((x) => (x as Item)._lib === undefined || (x as Item)._lib === libraryId);
+  }
 }
 
 let db: Db;
@@ -269,6 +278,95 @@ describe('episodes from files (T058c)', () => {
     await sync.run('full', { source: 'boot' });
     expect(q('SELECT s.number AS season, e.number FROM episodes e JOIN seasons s ON s.id = e.season_id ORDER BY e.sort_key').map((x) => Object.values(x as object).join('.')))
       .toEqual(['1.1', '1.2', '2.1']);
+  });
+});
+
+describe('a series in two folders shown as one (T058d)', () => {
+  const Y2022 = '\\\\nas\\hindi\\2022\\خفايا القلوب';
+  const Y2023 = '\\\\nas\\hindi\\2023\\خفايا القلوب';
+  const VISIBLE = hex(50, 'b');
+  const HIDDEN = hex(51, 'b');
+  function setup2() {
+    // The portal account sees one item (2023) whose episodes are the files of both folders.
+    jf.items_.push({ Id: VISIBLE, Type: 'Series', Name: 'मीत', Path: Y2023, DateCreated: '2026-10-01T00:00:00Z', ImageTags: { Primary: 'p23' }, _lib: LIB_TV, _saved: jf.clock });
+    const ep = (n: number, folder: string, file: string): Item => ({
+      Id: hex(5000 + n, 'd'), Type: 'Episode', Name: file, SeriesId: VISIBLE, _lib: LIB_TV, _saved: jf.clock,
+      MediaSources: [{ Id: hex(5000 + n, 'd'), Path: `${folder}\\${file}`, Container: 'mp4', MediaStreams: [{ Type: 'Video', Codec: 'h264', Width: 1280 }] }],
+    });
+    // one item holding a file of each folder, as Jellyfin merges them into "versions"
+    const mixed = ep(6, Y2023, '003.mp4');
+    mixed.MediaSources = [...(mixed.MediaSources ?? []), { Id: hex(5099, 'd'), Path: `${Y2022}\\Kafaya.S01Ep04.mp4`, Container: 'mp4' }];
+    jf.episodes_.set(VISIBLE, [ep(1, Y2023, '001.mp4'), ep(2, Y2023, '002.mp4'), mixed, ep(3, Y2022, 'Kafaya.S01Ep01.mp4'), ep(4, Y2022, 'Kafaya.S01Ep02.mp4'), ep(5, Y2022, 'Kafaya.S01Ep03.mp4')]);
+    // The admin key sees both items, each with its own folder and poster.
+    jf.admin_ = [
+      { Id: VISIBLE, Type: 'Series', Name: 'मीत', Path: Y2023, ImageTags: { Primary: 'p23' } },
+      { Id: HIDDEN, Type: 'Series', Name: 'मीत', Path: Y2022, DateCreated: '2026-09-01T00:00:00Z', ImageTags: { Primary: 'p22' }, Overview: 'قصة' },
+      { Id: hex(52, 'b'), Type: 'Series', Name: 'لا ملفات له هنا', Path: '\\\\nas\\hindi\\2021\\آخر' },
+      { Id: hex(53, 'b'), Type: 'Series', Name: 'بلا مجلد' }, // no folder: it could claim any file
+    ];
+  }
+  const series = () => q<{ jf_id: string; name: string; poster_tag: string | null; overview: string | null; episode_count: number }>(
+    "SELECT jf_id, name, poster_tag, overview, episode_count FROM titles WHERE kind = 'series' ORDER BY jf_id");
+
+  it('the hidden folder becomes its own title, with its id, poster and files; nothing is left out', async () => {
+    setup2();
+    const r = await sync.run('full', { source: 'boot' });
+    expect(r).toMatchObject({ status: 'ok', message: null });
+    expect(series()).toEqual([
+      { jf_id: VISIBLE, name: 'خفايا القلوب', poster_tag: 'p23', overview: null, episode_count: 3 },
+      { jf_id: HIDDEN, name: 'خفايا القلوب', poster_tag: 'p22', overview: 'قصة', episode_count: 4 },
+    ]);
+    // played through the episode items the portal account sees, the mixed one with its own file
+    expect(q('SELECT e.number, f.jf_item_id, f.jf_source_id FROM episodes e JOIN titles t ON t.id = e.title_id JOIN media_files f ON f.episode_id = e.id WHERE t.jf_id = ? ORDER BY e.sort_key', HIDDEN))
+      .toEqual([
+        ...[3, 4, 5].map((n, i) => ({ number: i + 1, jf_item_id: hex(5000 + n, 'd'), jf_source_id: hex(5000 + n, 'd') })),
+        { number: 4, jf_item_id: hex(5006, 'd'), jf_source_id: hex(5099, 'd') },
+      ]);
+    expect(jf.calls.filter((c) => c === 'admin')).toHaveLength(1);
+  });
+
+  it('later runs keep it: a full run writes it again, an incremental run leaves it and reports nothing', async () => {
+    setup2();
+    await sync.run('full', { source: 'boot' });
+    jf.clock += 100;
+    expect(await sync.run('full', { source: 'nightly' })).toMatchObject({ status: 'ok', removed: 0 });
+    jf.clock += 100;
+    (jf.episodes_.get(VISIBLE) as Item[])[0]!._saved = jf.clock; // a change in the visible series
+    expect(await sync.run('incremental', { source: 'timer' })).toMatchObject({ status: 'ok', message: null });
+    expect(series().map((x) => x.episode_count)).toEqual([3, 4]);
+  });
+
+  it('without an admin key, or when Jellyfin refuses the list, the files are reported as left out', async () => {
+    setup2();
+    jf.admin_ = undefined;
+    const r = await sync.run('full', { source: 'boot' });
+    expect(r?.status).toBe('partial');
+    expect(r?.message).toContain('"خفايا القلوب": 4 of its files are outside its folder');
+    expect(series()).toHaveLength(1);
+
+    jf.admin_ = 'fail';
+    jf.clock += 100;
+    const r2 = await sync.run('full', { source: 'nightly' });
+    expect(r2?.message).toContain('the series list could not be read with the admin key');
+    expect(r2?.message).toContain('4 of its files are outside its folder');
+
+    jf.clock += 100;
+    (jf.episodes_.get(VISIBLE) as Item[])[0]!._saved = jf.clock;
+    const r3 = await sync.run('incremental', { source: 'timer' });
+    expect(r3?.message).toContain('4 of its files are outside its folder'); // still nobody's
+  });
+
+  it('Jellyfin going down during the admin list fails the run, as any other request', async () => {
+    setup2();
+    jf.admin_ = 'down';
+    expect((await sync.run('full', { source: 'boot' }))?.status).toBe('failed');
+  });
+
+  it('asks for the admin list only when some files came back from outside their folder', async () => {
+    jf.series(7, [[1, 2]]);
+    jf.admin_ = [];
+    await sync.run('full', { source: 'boot' });
+    expect(jf.calls).not.toContain('admin');
   });
 });
 

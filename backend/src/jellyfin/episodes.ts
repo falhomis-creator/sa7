@@ -150,6 +150,8 @@ export interface Split {
   episodes: SplitEpisode[];
   /** Files of the episode items that are not under this series' folder (another item's folder). */
   outside: number;
+  /** Their MediaSource ids: another series may take them (T058d). */
+  outsideIds: string[];
 }
 
 const collator = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' });
@@ -158,7 +160,7 @@ const collator = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' })
 export function splitEpisodes(series: BaseItemDto, items: readonly BaseItemDto[]): Split {
   const seriesJf = id(series.Id) ?? '';
   const seen = new Set<string>();
-  let outside = 0;
+  const outsideIds: string[] = [];
   const files: { f: FileRow; n: EpisodeNumber; item: BaseItemDto; single: boolean }[] = [];
   for (const item of items) {
     const rows = fileRows(item);
@@ -167,7 +169,7 @@ export function splitEpisodes(series: BaseItemDto, items: readonly BaseItemDto[]
       seen.add(f.jf_source_id);
       const folders = foldersUnder(series.Path, f.nas_path);
       if (folders === null) {
-        outside++;
+        outsideIds.push(f.jf_source_id);
         continue;
       }
       files.push({ f, n: episodeNumber(f.nas_path ?? f.file_name, folders), item, single: rows.length === 1 });
@@ -211,5 +213,5 @@ export function splitEpisodes(series: BaseItemDto, items: readonly BaseItemDto[]
     name: number === 0 ? 'حلقات خاصة' : `الموسم ${number}`,
     episodeCount,
   }));
-  return { seasons, episodes, outside };
+  return { seasons, episodes, outside: outsideIds.length, outsideIds };
 }

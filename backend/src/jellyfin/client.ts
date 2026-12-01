@@ -49,7 +49,7 @@ export interface JellyfinClientOptions {
   token: string;
   /** Id of the sa7-portal account (32 hex). */
   userId: string;
-  /** Admin API key, for library scans only. */
+  /** Admin API key: library scans, and the series list that completes the portal account's (T058d). */
   adminKey?: string | null;
   /** Sent in the Authorization header (Version="..."): the build id. */
   version?: string;
@@ -286,6 +286,21 @@ export class JellyfinClient {
       start += batch.length;
       if (batch.length < pageSize || (r?.TotalRecordCount !== undefined && start >= r.TotalRecordCount)) return;
     }
+  }
+
+  /**
+   * Every series of a library as the admin key sees them (T058d), or null without an admin key.
+   * Read-only, one request. Jellyfin shows the portal account one item for a series that sits in
+   * two folders; the admin key lists both, with their own folders and posters.
+   */
+  async adminSeries(libraryId: string, fields: string[]): Promise<BaseItemDto[] | null> {
+    if (!this.adminKey) return null;
+    const r = await this.json<ItemsResult>('GET', '/Items', {
+      admin: true,
+      query: { parentId: libraryId, recursive: true, includeItemTypes: ['Series'], fields, limit: 20_000, enableUserData: false },
+      timeoutMs: Math.max(this.timeoutMs, 60_000),
+    });
+    return r?.Items ?? [];
   }
 
   item(id: string): Promise<BaseItemDto> {

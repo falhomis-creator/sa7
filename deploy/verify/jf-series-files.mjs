@@ -6,14 +6,16 @@
 //   1. series the admin sees but the portal account does not (Jellyfin may show the portal one
 //      item for a series that sits in two folders);
 //   2. for each series the portal account sees: the files of its episodes inside its own folder
-//      and outside it (the sync keeps only the first kind, T058c rule 2);
-//   3. video files on the NAS under each series folder that are not in the portal's catalogue.
+//      and outside it (T058c rule 2), and whether another series' folder holds them (T058d);
+//   3. video files on the NAS under each series folder that are not in the portal's catalogue;
+//   4. the series the portal account does not see (the sync adds them with the admin key, T058d):
+//      in the catalogue, and their poster through nginx's /img/ as a phone asks for it.
 // Results also in C:\Sa7Portal\logs\verify\jf-series-files.txt.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ROOT, fail, finish, heading, info, jfJson, pass, readEnv, warn } from './lib/common.mjs';
+import { GATE_PORT, ROOT, fail, finish, heading, info, jfJson, pass, readEnv, timedGet, warn } from './lib/common.mjs';
 
 const env = readEnv();
 const adminKey = env.JELLYFIN_ADMIN_API_KEY;
@@ -56,7 +58,7 @@ async function library(lib, db) {
 
   // 1. what the portal account does not see
   const hidden = admin.filter((s) => !portalIds.has(nid(s.Id)));
-  (hidden.length ? warn : pass)('Series for the portal account', `${portal.length} of the ${admin.length} the admin sees`);
+  (hidden.length ? info : pass)('Series for the portal account', `${portal.length} of the ${admin.length} the admin sees${hidden.length ? ' (the sync adds the others with the admin key, T058d)' : ''}`);
   for (const s of hidden) info('  not seen by the portal', `"${s.Name}" | ${s.Path}`);
   for (const s of portal.filter((x) => !admin.some((a) => nid(a.Id) === nid(x.Id)))) info('  seen by the portal only', `"${s.Name}" | ${s.Path}`);
 
@@ -70,10 +72,11 @@ async function library(lib, db) {
     outsideTotal += outside.length;
     const folders = [...new Set(outside.map((f) => path.win32.dirname(f)))];
     const owner = (f) => admin.find((a) => under(f, a.Path) && nid(a.Id) !== nid(s.Id));
-    const unowned = outside.filter((f) => !owner(f) || !portalIds.has(nid(owner(f).Id)));
+    // since T058d the sync gives them to the series whose folder holds them, even one only the admin key sees
+    const unowned = outside.filter((f) => !owner(f));
     (unowned.length ? warn : info)(
       `  "${s.Name}"`,
-      `${files.length - outside.length} files in its folder, ${outside.length} outside it (${unowned.length} with no other portal series to take them) | ${s.Path}`,
+      `${files.length - outside.length} files in its folder, ${outside.length} outside it (${unowned.length} with no other series to take them) | ${s.Path}`,
     );
     for (const d of few(folders, 4)) info('     outside folder', d);
   }
@@ -99,6 +102,25 @@ async function library(lib, db) {
     if (m.length) info(`  missing "${s.Name}"`, `${m.length} of ${v.length} files | ${few(m.map((f) => path.relative(s.Path, f))).join(' | ').slice(0, 300)}`);
   }
   (missing ? warn : pass)('NAS files in the catalogue', `${disk - missing} of ${disk} (${known.size} files of this library in the catalogue)`);
+
+  // 4. the series the portal account does not see: in the catalogue, and their poster through nginx
+  for (const s of hidden) {
+    const t = db.prepare("SELECT name, poster_tag AS tag, episode_count AS n FROM titles WHERE jf_id = ? AND kind = 'series'").get(nid(s.Id));
+    if (!t) {
+      fail(`  added series "${s.Name}"`, `not in the catalogue: is JELLYFIN_ADMIN_API_KEY in .env, and did a full sync run? | ${s.Path}`);
+      continue;
+    }
+    pass(`  added series "${t.name}"`, `${t.n} episodes | ${s.Path}`);
+    if (!t.tag) {
+      info(`  poster of "${t.name}"`, 'Jellyfin has no poster for it');
+      continue;
+    }
+    const url = `http://127.0.0.1:${GATE_PORT}/img/${nid(s.Id)}/Primary/240?t=${encodeURIComponent(t.tag)}`;
+    const r = await timedGet(url, { maxBytes: 2_000_000 }).catch((e) => ({ status: 0, error: e.message, headers: new Headers(), bytes: 0 }));
+    const type = r.headers.get('content-type') ?? '';
+    if (r.status === 200 && type.startsWith('image/webp')) pass(`  poster of "${t.name}" through /img/`, `HTTP 200, ${type}, ${r.bytes} bytes, cache ${r.headers.get('x-cache') ?? '-'}`);
+    else fail(`  poster of "${t.name}" through /img/`, `HTTP ${r.status}${r.error ? ` ${r.error}` : ''}, ${type || 'no type'} | ${url}`);
+  }
 }
 
 async function main() {

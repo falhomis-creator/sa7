@@ -63,6 +63,19 @@ describe('authentication', () => {
     expect(f.calls).toHaveLength(0);
   });
 
+  it('adminSeries (T058d): one read with the admin key, without the portal account; nothing without a key', async () => {
+    const f = fake(json({ Items: [{ Id: 'a', Type: 'Series', Path: '\\\\nas\\x' }], TotalRecordCount: 1 }));
+    expect(await client(f.impl).adminSeries('lib1', ['Path', 'Overview'])).toEqual([{ Id: 'a', Type: 'Series', Path: '\\\\nas\\x' }]);
+    const c = f.calls[0] as Call;
+    expect(c.headers.Authorization).toContain(`Token="${ADMIN}"`);
+    expect(c.url.pathname).toBe('/Items');
+    expect(c.url.searchParams.get('userId')).toBeNull();
+    expect(Object.fromEntries(c.url.searchParams)).toMatchObject({ parentId: 'lib1', recursive: 'true', includeItemTypes: 'Series', fields: 'Path,Overview' });
+    const g = fake();
+    expect(await client(g.impl, { adminKey: null }).adminSeries('lib1', [])).toBeNull();
+    expect(g.calls).toHaveLength(0);
+  });
+
   it('refuses tokens that could break out of the header', () => {
     expect(() => client(fake().impl, { token: 'abc", Token="x' })).toThrow(/not allowed in a header/);
   });
