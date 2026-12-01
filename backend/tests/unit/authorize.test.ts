@@ -49,7 +49,7 @@ function setup(): Setup {
   seed(db);
   let nowMs = NOW_S * 1000;
   const now = () => nowMs;
-  const policy: StreamPolicy = { rate: { ...RATE_DEFAULTS }, blockedAgents: [...DEFAULT_BLOCKED_AGENTS], maintenance: false };
+  const policy: StreamPolicy = { rate: { ...RATE_DEFAULTS }, blockedAgents: [...DEFAULT_BLOCKED_AGENTS], maintenance: false, remuxMax: 10 };
   const blocked = new BlockedLog(db, { now, autoFlush: false });
   const app = buildApp({
     db, build: 'test', jellyfinUp: async () => true, syncRunning: () => false, nasHost: '192.168.50.233', grantSecret: SECRET,
@@ -318,7 +318,7 @@ describe('helpers', () => {
     migrate(db);
     let t = 0;
     const cache = new PolicyCache(db, { now: () => t, ttlMs: 5000 });
-    expect(cache.get()).toEqual({ rate: RATE_DEFAULTS, blockedAgents: DEFAULT_BLOCKED_AGENTS, maintenance: false });
+    expect(cache.get()).toEqual({ rate: RATE_DEFAULTS, blockedAgents: DEFAULT_BLOCKED_AGENTS, maintenance: false, remuxMax: 10 });
     db.prepare("INSERT INTO settings (key, value) VALUES ('maintenance.enabled', 'true'), ('stream.blocked_agents', '[\"MyGrabber\"]')").run();
     expect(cache.get().maintenance).toBe(false);
     t = 5000;

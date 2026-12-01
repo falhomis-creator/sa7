@@ -20,7 +20,7 @@ import type { Db } from '../db/db.js';
 import { clientKey } from '../lib/clientKey.js';
 import { verifyGrant, type GrantKind } from '../playback/grants.js';
 import { BurstTracker, readRateSettings, streamRate, type ByteRange, type RateSettings } from '../playback/rate.js';
-import { readSetting } from '../settings/read.js';
+import { isIntIn, readSetting } from '../settings/read.js';
 import { accelHeaders, contentTypeFor, jfStaticUri, nasAccelUri } from './accel.js';
 import { BlockedLog, type BlockedReason } from './blocked.js';
 
@@ -36,6 +36,8 @@ export interface StreamPolicy {
   rate: RateSettings;
   blockedAgents: readonly string[];
   maintenance: boolean;
+  /** stream.remux_max_sessions (0-40, 0 = route b off). Read here so all playback settings share one cache. */
+  remuxMax: number;
 }
 
 const isAgentList = (v: unknown): v is string[] =>
@@ -47,6 +49,7 @@ export function readStreamPolicy(db: Db): StreamPolicy {
     rate: readRateSettings(db),
     blockedAgents: readSetting(db, 'stream.blocked_agents', DEFAULT_BLOCKED_AGENTS as string[], isAgentList).map((a) => a.toLowerCase()),
     maintenance: readSetting(db, 'maintenance.enabled', false, isBool),
+    remuxMax: readSetting(db, 'stream.remux_max_sessions', 10, isIntIn(0, 40)),
   };
 }
 

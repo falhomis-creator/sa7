@@ -8,7 +8,8 @@ import { JellyfinError } from './jellyfin/client.js';
 import { AppError, errorBody } from './lib/errors.js';
 import { cached, healthRoutes, nasProbe, type ProbeState } from './routes/health.js';
 import { probeRoutes } from './routes/probe.js';
-import { streamRoutes, type StreamDeps } from './stream/authorize.js';
+import { playRoutes, type PlayDeps } from './playback/routes.js';
+import { PolicyCache, streamRoutes, type StreamDeps } from './stream/authorize.js';
 
 export interface AppDeps {
   db: Db;
@@ -24,6 +25,8 @@ export interface AppDeps {
   grantSecret?: string;
   /** Test hooks for /s/ (clock, settings, burst memory, refusal log). */
   stream?: Omit<StreamDeps, 'db' | 'grantSecret' | 'nasHost'>;
+  /** Route b sessions (T043) and test hooks for POST /api/play. */
+  play?: Partial<Omit<PlayDeps, 'db' | 'grantSecret' | 'nasHost' | 'policy'>>;
   logger?: FastifyServerOptions['logger'];
 }
 
@@ -89,7 +92,14 @@ export function buildApp(d: AppDeps): FastifyInstance {
     syncRunning: d.syncRunning,
   });
   probeRoutes(app, { db: d.db, nasHost: d.nasHost ?? '192.168.50.233' });
-  if (d.grantSecret) streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost: d.nasHost ?? '192.168.50.233' });
+  if (d.grantSecret) {
+    // One settings cache for /s/ and /api/play, so a change from /admin reaches both at once.
+    const cache = new PolicyCache(d.db, { now: d.stream?.now });
+    const policy = d.stream?.policy ?? (() => cache.get());
+    const nasHost = d.nasHost ?? '192.168.50.233';
+    streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy });
+    playRoutes(app, { remux: null, now: d.stream?.now, ...d.play, db: d.db, grantSecret: d.grantSecret, nasHost, policy });
+  }
 
   return app;
 }
