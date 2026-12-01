@@ -97,6 +97,10 @@ try {
         }
         Remove-Item $tmp -Force -ErrorAction SilentlyContinue
     }
+    try {
+        $r = Get-AccountRights '.\Administrator'
+        Write-Host "  rights given to .\Administrator itself (LSA): $(if ($r.Count) { $r -join ', ' } else { 'none' })"
+    } catch { Write-Host "  rights of .\Administrator: $($_.Exception.Message)" }
     $admin = Get-LocalUser -ErrorAction SilentlyContinue | Where-Object { $_.SID.Value -match '-500$' }
     if ($admin) { Write-Host "  built-in Administrator: name '$($admin.Name)', enabled $($admin.Enabled), password expires $($admin.PasswordExpires)" }
 } catch {

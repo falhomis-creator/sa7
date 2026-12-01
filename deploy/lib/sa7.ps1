@@ -182,49 +182,96 @@ function Get-AccountSid([string]$Account) {
     return (New-Object Security.Principal.NTAccount($name)).Translate([Security.Principal.SecurityIdentifier]).Value
 }
 
-# The accounts (raw secedit entries: *SID or a name) that hold a user right, e.g. SeServiceLogonRight.
-function Get-UserRightEntries([string]$Right, [string]$WorkDir) {
-    $exp = Join-Path $WorkDir 'export.inf'
-    Remove-Item $exp -Force -ErrorAction SilentlyContinue
-    $r = Invoke-NativeCapture 'secedit.exe' @('/export', '/areas', 'USER_RIGHTS', '/cfg', $exp)
-    if ($r.Code -ne 0 -or -not (Test-Path $exp)) { throw "secedit /export failed: $($r.Lines -join ' ')" }
-    $value = ''
-    foreach ($l in (Get-Content $exp)) {
-        if ($l -match ('^' + $Right + '\s*=\s*(.*)$')) { $value = $Matches[1].Trim() }
+# User rights through the Windows LSA API (what secpol.msc uses). Adding a right to one account
+# leaves every other account and right as it is. secedit was tried first (T034 run 3) and the
+# right did not show afterwards; the LSA calls work on the account directly and report errors.
+# C# 5 only: Windows PowerShell 5.1 compiles Add-Type with the .NET Framework compiler.
+$Sa7LsaSource = @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class Sa7Lsa {
+    [StructLayout(LayoutKind.Sequential)]
+    struct LSA_UNICODE_STRING { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct LSA_OBJECT_ATTRIBUTES { public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public int Attributes; public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService; }
+    [DllImport("advapi32.dll")] static extern uint LsaOpenPolicy(IntPtr systemName, ref LSA_OBJECT_ATTRIBUTES attributes, uint access, out IntPtr policy);
+    [DllImport("advapi32.dll")] static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid, LSA_UNICODE_STRING[] rights, uint count);
+    [DllImport("advapi32.dll")] static extern uint LsaEnumerateAccountRights(IntPtr policy, byte[] sid, out IntPtr rights, out uint count);
+    [DllImport("advapi32.dll")] static extern uint LsaFreeMemory(IntPtr buffer);
+    [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr policy);
+    [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(uint status);
+    const uint POLICY_ALL_ACCESS = 0x000F0FFF;
+    const uint STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034;
+
+    static IntPtr Open() {
+        LSA_OBJECT_ATTRIBUTES oa = new LSA_OBJECT_ATTRIBUTES();
+        oa.Length = Marshal.SizeOf(typeof(LSA_OBJECT_ATTRIBUTES));
+        IntPtr h;
+        uint st = LsaOpenPolicy(IntPtr.Zero, ref oa, POLICY_ALL_ACCESS, out h);
+        if (st != 0) throw new System.ComponentModel.Win32Exception(LsaNtStatusToWinError(st));
+        return h;
     }
-    return @($value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+    public static string[] List(byte[] sid) {
+        IntPtr h = Open();
+        try {
+            IntPtr buf; uint n;
+            uint st = LsaEnumerateAccountRights(h, sid, out buf, out n);
+            if (st == STATUS_OBJECT_NAME_NOT_FOUND) return new string[0];
+            if (st != 0) throw new System.ComponentModel.Win32Exception(LsaNtStatusToWinError(st));
+            try {
+                List<string> list = new List<string>();
+                int size = Marshal.SizeOf(typeof(LSA_UNICODE_STRING));
+                for (int i = 0; i < n; i++) {
+                    LSA_UNICODE_STRING u = (LSA_UNICODE_STRING)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * size), typeof(LSA_UNICODE_STRING));
+                    list.Add(Marshal.PtrToStringUni(u.Buffer, u.Length / 2));
+                }
+                return list.ToArray();
+            } finally { LsaFreeMemory(buf); }
+        } finally { LsaClose(h); }
+    }
+
+    public static void Add(byte[] sid, string right) {
+        IntPtr h = Open();
+        try {
+            LSA_UNICODE_STRING u = new LSA_UNICODE_STRING();
+            u.Buffer = Marshal.StringToHGlobalUni(right);
+            u.Length = (ushort)(right.Length * 2);
+            u.MaximumLength = (ushort)((right.Length + 1) * 2);
+            try {
+                uint st = LsaAddAccountRights(h, sid, new LSA_UNICODE_STRING[] { u }, 1);
+                if (st != 0) throw new System.ComponentModel.Win32Exception(LsaNtStatusToWinError(st));
+            } finally { Marshal.FreeHGlobal(u.Buffer); }
+        } finally { LsaClose(h); }
+    }
+}
+"@
+
+function Get-SidBytes([string]$Sid) {
+    $o = New-Object Security.Principal.SecurityIdentifier($Sid)
+    $b = New-Object byte[] $o.BinaryLength
+    $o.GetBinaryForm($b, 0)
+    return ,$b
 }
 
-# Gives the Windows account the "Log on as a service" right (Local Security Policy), keeping every
-# account that already has it. WinSW's own "y" answer did not do it on SAH-D (T034: error 1069 /
-# event 7041). Only SeServiceLogonRight is in the template, so no other right is touched.
-# Returns 'present' or 'granted'; throws when it cannot.
+# Rights given to the account itself (not through a group), e.g. SeServiceLogonRight.
+function Get-AccountRights([string]$Account) {
+    if (-not ('Sa7Lsa' -as [type])) { Add-Type -TypeDefinition $Sa7LsaSource -Language CSharp }
+    return @([Sa7Lsa]::List((Get-SidBytes (Get-AccountSid $Account))))
+}
+
+# Gives the Windows account the "Log on as a service" right (WinSW's own "y" answer did not do it
+# on SAH-D: T034, error 1069 / event 7041). Returns 'present' or 'granted'; throws when it cannot.
 function Grant-ServiceLogonRight([string]$Account) {
+    if (-not ('Sa7Lsa' -as [type])) { Add-Type -TypeDefinition $Sa7LsaSource -Language CSharp }
     $sid = Get-AccountSid $Account
-    $work = Join-Path $env:TEMP 'sa7-rights'
-    New-Item -ItemType Directory -Force -Path $work | Out-Null
-    try {
-        $deny = @(Get-UserRightEntries 'SeDenyServiceLogonRight' $work)
-        if ($deny -contains "*$sid") { throw "$Account is in 'Deny log on as a service' (secpol.msc); remove it there first" }
-        $entries = @(Get-UserRightEntries 'SeServiceLogonRight' $work)
-        if ($entries -contains "*$sid") { return 'present' }
-        $lines = @(
-            '[Unicode]', 'Unicode=yes',
-            '[Version]', 'signature="$CHICAGO$"', 'Revision=1',
-            '[Privilege Rights]',
-            ('SeServiceLogonRight = ' + ((@($entries) + @("*$sid")) -join ','))
-        )
-        $inf = Join-Path $work 'grant.inf'
-        Set-Content -Path $inf -Value $lines -Encoding Unicode
-        $r = Invoke-NativeCapture 'secedit.exe' @('/configure', '/db', (Join-Path $work 'grant.sdb'), '/cfg', $inf, '/areas', 'USER_RIGHTS', '/quiet')
-        if ($r.Code -ne 0) { throw "secedit /configure failed: $($r.Lines -join ' ')" }
-        if (@(Get-UserRightEntries 'SeServiceLogonRight' $work) -notcontains "*$sid") {
-            throw 'the right did not stay (a Group Policy may remove it)'
-        }
-        return 'granted'
-    } finally {
-        Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
-    }
+    $rights = @([Sa7Lsa]::List((Get-SidBytes $sid)))
+    if ($rights -contains 'SeDenyServiceLogonRight') { throw "$Account is in 'Deny log on as a service' (secpol.msc); remove it there first" }
+    if ($rights -contains 'SeServiceLogonRight') { return 'present' }
+    [Sa7Lsa]::Add((Get-SidBytes $sid), 'SeServiceLogonRight')
+    if (@([Sa7Lsa]::List((Get-SidBytes $sid))) -notcontains 'SeServiceLogonRight') { throw 'the right did not stay after LsaAddAccountRights' }
+    return 'granted'
 }
 
 function Get-ServiceInfo([string]$Id) {
