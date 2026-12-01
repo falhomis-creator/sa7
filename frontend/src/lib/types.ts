@@ -67,3 +67,66 @@ export type SectionSort = 'added' | 'name' | 'year' | 'rating';
 export interface SectionPage extends Page<TitleCard> {
   section: SectionRef & { icon: string | null };
 }
+
+/** §2 FileInfo */
+export interface FileInfo {
+  sourceId: string;
+  quality: Badges['quality'];
+  container: string | null;
+  sizeBytes: number | null;
+  durationS: number | null;
+  compat: 'web' | 'remux' | 'device' | 'vlc' | 'unknown';
+  highBitrate: boolean;
+  audio: { index: number; lang: string | null; label: string }[];
+  subtitles: { index: number; lang: string | null; label: string; text: boolean }[];
+}
+
+/** §2 SeasonInfo */
+export interface SeasonInfo {
+  id: string;
+  name: string;
+  number: number | null;
+  episodeCount: number;
+  posterTag: string | null;
+}
+
+/** §2 EpisodeInfo */
+export interface EpisodeInfo {
+  id: string;
+  titleId: string;
+  seasonId: string;
+  seasonNumber: number | null;
+  number: number | null;
+  numberEnd: number | null;
+  name: string;
+  overview: string | null;
+  runtimeS: number | null;
+  imageTag: string | null;
+  quality: Badges['quality'];
+  compat: FileInfo['compat'];
+  highBitrate: boolean;
+}
+
+/** §2 TitleDetail (GET /api/titles/{id}, §3.5) */
+export interface TitleDetail extends TitleCard {
+  originalTitle: string | null;
+  overview: string | null;
+  genres: { id: number; label: string }[];
+  runtimeS: number | null;
+  officialRating: string | null;
+  premiereDate: string | null;
+  backdropTag: string | null;
+  section: { id: number; name: string };
+  files: FileInfo[];
+  seasons: SeasonInfo[];
+  album: string | null;
+  artist: string | null;
+}
+
+/** §3.7 GET /api/seasons/{id}/episodes */
+export interface SeasonEpisodes {
+  season: SeasonInfo;
+  titleId: string;
+  items: EpisodeInfo[];
+}
+

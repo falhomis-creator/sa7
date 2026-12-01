@@ -43,3 +43,16 @@ export function counted(n: number, forms: CountForms): string {
 
 export const SEASONS: CountForms = { one: 'موسم واحد', two: 'موسمان', few: 'مواسم', many: 'موسماً', unit: 'موسم', none: 'لا مواسم' };
 export const TITLES: CountForms = { one: 'عمل واحد', two: 'عملان', few: 'أعمال', many: 'عملاً', unit: 'عمل', none: 'لا أعمال' };
+export const HOURS: CountForms = { one: 'ساعة', two: 'ساعتان', few: 'ساعات', many: 'ساعة', unit: 'ساعة', none: '' };
+export const MINUTES: CountForms = { one: 'دقيقة', two: 'دقيقتان', few: 'دقائق', many: 'دقيقة', unit: 'دقيقة', none: '' };
+export const EPISODES: CountForms = { one: 'حلقة واحدة', two: 'حلقتان', few: 'حلقات', many: 'حلقة', unit: 'حلقة', none: 'لا حلقات' };
+
+/** 6120 -> "ساعة و42 دقيقة", 2580 -> "43 دقيقة", 7200 -> "ساعتان", 40 -> "دقيقة". Rounded to the minute. */
+export function duration(seconds: number | null): string {
+  if (seconds === null || !(seconds > 0)) return '';
+  const total = Math.max(1, Math.round(seconds / 60));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return [h ? counted(h, HOURS) : '', m ? counted(m, MINUTES) : ''].filter(Boolean).join(' و');
+}
+
