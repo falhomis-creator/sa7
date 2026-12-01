@@ -4,6 +4,8 @@
 //   - every night at sync.nightly_at, Yemen time (default 04:00): full.
 // A tick every minute decides; a tick that finds a run going does nothing. Settings are read at
 // every tick, so a change in /admin applies without a restart.
+// The nightly database clean-up (db/housekeeping.ts, T060) runs at start-up and after each
+// nightly run, however that run ended.
 
 import type { Db } from '../db/db.js';
 import { isClockTime, isIntIn, readSetting } from '../settings/read.js';
@@ -51,12 +53,14 @@ export class SyncScheduler {
   private readonly db: Db;
   private readonly now: () => number;
   private readonly tickMs: number;
+  private readonly housekeeping: () => void;
 
-  constructor(sync: CatalogSync, db: Db, o: { now?: () => number; tickMs?: number } = {}) {
+  constructor(sync: CatalogSync, db: Db, o: { now?: () => number; tickMs?: number; housekeeping?: () => void } = {}) {
     this.sync = sync;
     this.db = db;
     this.now = o.now ?? Date.now;
     this.tickMs = o.tickMs ?? 60_000;
+    this.housekeeping = o.housekeeping ?? (() => undefined);
   }
 
   settings(): ScheduleSettings {
@@ -72,6 +76,7 @@ export class SyncScheduler {
     const { day, minutes } = yemenClock(now);
     // Started after tonight's hour: the boot run covers today, the next nightly run is tomorrow.
     if (minutes >= minutesOf(this.settings().nightlyAt)) this.state.lastNightlyDay = day;
+    this.housekeeping();
     const kind = bootRun(now, this.sync.lastFullAt());
     if (this.sync.start(kind, { source: 'boot' })) this.state.lastIncrementalAt = now;
     this.timer = setInterval(() => this.tick(), this.tickMs);
@@ -87,9 +92,13 @@ export class SyncScheduler {
     if (this.sync.running) return null;
     const now = this.now();
     const next = dueRun(now, this.state, this.settings());
-    if (!next || !this.sync.start(next.kind, { source: next.source })) return null;
+    const run = next ? this.sync.start(next.kind, { source: next.source }) : null;
+    if (!next || !run) return null;
     this.state.lastIncrementalAt = now;
-    if (next.source === 'nightly') this.state.lastNightlyDay = yemenClock(now).day;
+    if (next.source === 'nightly') {
+      this.state.lastNightlyDay = yemenClock(now).day;
+      void run.done.then(() => this.housekeeping()); // done never rejects (sync.ts)
+    }
     return next;
   }
 }

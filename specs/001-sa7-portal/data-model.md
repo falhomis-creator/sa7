@@ -133,7 +133,7 @@ CREATE TABLE settings (
 
 **قائمة الحظر الأولية** (`stream.blocked_agents`): نصوص تُطابق جزءاً من User-Agent بلا حساسية للأحرف.
 `["internet download manager", "idm/", "1dm", "advanced download manager", "adm/", "wget", "curl/", "aria2", "axel", "free download manager", "fdm/", "download accelerator", "xtreme download", "python-requests", "httrack"]`.
-لا تُدرج فيها `okhttp` ولا `Dalvik` لأن مشغلات أندرويد الشرعية تستخدمها. القائمة تُراجَع في T060 من سجل الطلبات الفعلي.
+لا تُدرج فيها `okhttp` ولا `Dalvik` لأن مشغلات أندرويد الشرعية تستخدمها. القائمة ومطابقتها في `backend/src/stream/blocklist.ts` (T060): كل مدخل يُطابق جزءاً من User-Agent بأحرف صغيرة، والمكرر يُحذف، والطلب بلا User-Agent لا يُرفض بالقائمة. مراجعتها على ما يراه السيرفر فعلاً: `node deploy\verify\agents-review.mjs` (قراءة فقط: سجل Nginx و`blocked_log`، ومعه قائمة **مقترحة غير مفعّلة** يظهر ما كانت سترفضه)، وأي إضافة قرار المالك.
 
 **ملاحظتان على الخطة**:
 1. سقف سرعة التنزيلات كان في `plan.md` ضمن ما يحتاج إعادة تحميل. بإرساله في رأس `X-Accel-Limit-Rate` (كما في الفيديو) صار يسري فوراً. يبقى عدد الاتصالات فقط بحاجة لإعادة تحميل.
@@ -950,13 +950,13 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 
 ## الصيانة الدورية للقاعدة
 
-مهمة ليلية في الخلفية بعد المزامنة الكاملة:
+مهمة في الخلفية بعد المزامنة الليلية (أياً كانت نتيجتها) وعند الإقلاع (`backend/src/db/housekeeping.ts`، T060). المنفَّذ الآن: `blocked_log` و`admin_sessions` و`sync_runs` و`optimize`؛ والبقية تنضم مع مهام جداولها:
 
 | ما يُحذف | الشرط |
 |---|---|
 | `view_events` | أقدم من 30 يوماً (FR-803) |
-| `blocked_log` | أقدم من 30 يوماً |
-| `admin_sessions` | منتهية |
+| `blocked_log` | أقدم من 30 يوماً: يبقى اليوم والأيام الثلاثون قبله بتوقيت اليمن (T060) |
+| `admin_sessions` | منتهية: بعد `expires_at` أو 12 ساعة بلا نشاط (T060) |
 | `sync_runs` | ما زاد على آخر 500 |
 | `reports` المغلقة | أقدم من 180 يوماً |
 | `matches` | أقدم من 7 أيام |

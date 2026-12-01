@@ -74,6 +74,26 @@ describe('SyncScheduler', () => {
     expect(sch.tick()).toBeNull(); // a run is going
   });
 
+  it('cleans the database at start-up and after each nightly run, never after an incremental one (T060)', async () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    let now = at('2026-12-01T00:30:00Z'); // 03:30 Yemen: tonight's run is still to come
+    const { s, started } = fakeSync(at('2026-12-01T00:00:00Z') / 1000);
+    let cleaned = 0;
+    const sch = new SyncScheduler(s as unknown as CatalogSync, db, { now: () => now, tickMs: 1e9, housekeeping: () => cleaned++ });
+    sch.start();
+    sch.stop();
+    expect([started.at(-1)?.kind, cleaned]).toEqual(['incremental', 1]);
+    now += 15 * 60_000;
+    expect(sch.tick()).toEqual({ kind: 'incremental', source: 'timer' });
+    await Promise.resolve();
+    expect(cleaned).toBe(1);
+    now = at('2026-12-01T01:00:00Z'); // 04:00 Yemen
+    expect(sch.tick()).toEqual({ kind: 'full', source: 'nightly' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cleaned).toBe(2);
+  });
+
   it('ignores a bad value in the settings table', () => {
     const db = openDatabase(':memory:');
     migrate(db);

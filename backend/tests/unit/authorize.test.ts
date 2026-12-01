@@ -7,7 +7,10 @@ import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 import { issueGrant, type Grant } from '../../src/playback/grants.js';
 import { BurstTracker, RATE_DEFAULTS } from '../../src/playback/rate.js';
-import { DEFAULT_BLOCKED_AGENTS, PolicyCache, isBlockedAgent, parseRange, type StreamPolicy } from '../../src/stream/authorize.js';
+import { nightlyCleanup } from '../../src/db/housekeeping.js';
+import { yemenClock } from '../../src/jellyfin/schedule.js';
+import { DEFAULT_BLOCKED_AGENTS, PolicyCache, isBlockedAgent, parseRange, readStreamPolicy, type StreamPolicy } from '../../src/stream/authorize.js';
+import * as List from '../../src/stream/blocklist.js';
 import { BlockedLog, pathWithoutGrant } from '../../src/stream/blocked.js';
 
 const SECRET = 's'.repeat(64);
@@ -352,9 +355,34 @@ describe('US2: download programs, copied links and old links, on every kind of /
     expect((await ask(s, `/s/${grant()}/x`, { ua })).statusCode).toBe(200);
   });
 
-  // T060 (not written yet): what is still missing for FR-206 and FR-208.
-  it.todo('refused attempts older than 30 days are removed by the nightly clean-up (data-model.md)');
-  it.todo('the list and its matching live in stream/blocklist.ts, reviewed against the user agents seen on the server');
+  // T060: FR-206 and FR-208 completed.
+  it('refused attempts older than 30 days are removed by the nightly clean-up (data-model.md)', async () => {
+    const s = setup();
+    s.setNow(NOW_S - 31 * 86_400);
+    await ask(s, `/s/${grant()}/x`, { ua: 'Wget/1.21.4' });
+    s.setNow(NOW_S - 30 * 86_400);
+    await ask(s, `/s/${grant()}/x`, { ua: 'Wget/1.21.4' });
+    s.setNow(NOW_S);
+    await ask(s, `/s/${grant()}/x`, { ua: 'Wget/1.21.4' });
+    expect(logRows(s)).toHaveLength(3);
+    expect(nightlyCleanup(s.db, NOW_S * 1000)).toMatchObject({ blocked: 1, error: null });
+    expect((logRows(s) as { day: string }[]).map((r) => r.day)).toEqual([yemenClock((NOW_S - 30 * 86_400) * 1000).day, yemenClock(NOW_S * 1000).day]);
+  });
+
+  it('the list and its matching live in stream/blocklist.ts: the same list and matcher here, and the owner\'s list prepared once', () => {
+    expect(DEFAULT_BLOCKED_AGENTS).toBe(List.DEFAULT_BLOCKED_AGENTS);
+    expect(isBlockedAgent).toBe(List.isBlockedAgent);
+    const db = openDatabase(':memory:');
+    migrate(db);
+    db.prepare("INSERT INTO settings (key, value) VALUES ('stream.blocked_agents', ?)").run(JSON.stringify(['MyGrabber', 'mygrabber', 'X-Loader/']));
+    expect(readStreamPolicy(db).blockedAgents).toEqual(['mygrabber', 'x-loader/']);
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'stream.blocked_agents'").run(JSON.stringify(['x']));
+    expect(readStreamPolicy(db).blockedAgents).toEqual([...DEFAULT_BLOCKED_AGENTS]); // an entry of one letter: the list is refused as a whole
+    expect(List.matchedAgent('Mozilla/5.0 1DM/15.1 (Android)', DEFAULT_BLOCKED_AGENTS)).toBe('1dm');
+    expect(List.matchedAgent('VLC/3.0.20 LibVLC/3.0.20', DEFAULT_BLOCKED_AGENTS)).toBeNull();
+    expect(List.matchedAgent(undefined, DEFAULT_BLOCKED_AGENTS)).toBeNull();
+    // the review against the server's own user agents is deploy/verify/agents-review.mjs (read-only)
+  });
 });
 
 describe('subtitles: /s/{grant}/sub/{index}.{vtt|srt}', () => {

@@ -6,7 +6,7 @@
 //   2. database opened and brought up to date (a copy is taken before any migration)
 //   3. Jellyfin client and catalogue sync; runs interrupted by the last stop are marked
 //   4. HTTP app on 127.0.0.1 only (subscribers come through nginx)
-//   5. sync scheduler: at start-up, every 15 minutes, nightly
+//   5. sync scheduler: at start-up, every 15 minutes, nightly; the database clean-up at start-up and after the nightly run
 //   6. route b: sessions in memory, Jellyfin's temporary folder cleaned now and every 10 minutes
 // Logs are JSON lines on stdout; WinSW writes them to C:\Sa7Portal\logs\services (rolled by size).
 
@@ -19,6 +19,7 @@ import { ConfigError, configNotices, loadConfig } from './config.js';
 import { openDatabase } from './db/db.js';
 import { migrate, MigrationError } from './db/migrate.js';
 import { JellyfinClient } from './jellyfin/client.js';
+import { nightlyCleanup } from './db/housekeeping.js';
 import { SyncScheduler } from './jellyfin/schedule.js';
 import { CatalogSync } from './jellyfin/sync.js';
 import { RemuxManager, scheduleTranscodeCleaning } from './playback/remux.js';
@@ -71,7 +72,13 @@ export async function main(): Promise<FastifyInstance> {
     const sync = new CatalogSync(db, jf, { log: { info: (s) => log.info(s), warn: (s) => log.warn(s) } });
     const interrupted = sync.recoverInterrupted();
     if (interrupted) log.warn(`${interrupted} catalogue sync(s) were interrupted by the last stop`);
-    const scheduler = new SyncScheduler(sync, db);
+    const scheduler = new SyncScheduler(sync, db, {
+      housekeeping: () => {
+        const h = nightlyCleanup(db);
+        if (h.error) log.warn(`database clean-up failed: ${h.error}`);
+        else log.info(`database clean-up: ${h.blocked} refused-attempt rows, ${h.sessions} admin sessions, ${h.syncRuns} sync runs removed`);
+      },
+    });
 
     const stopCleaning = scheduleTranscodeCleaning(
       config.paths.transcodeDir,

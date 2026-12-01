@@ -24,14 +24,12 @@ import { BurstTracker, readRateSettings, streamRate, type ByteRange, type RateSe
 import { isIntIn, readSetting } from '../settings/read.js';
 import { accelHeaders, contentTypeFor, jfStaticUri, nasAccelUri } from './accel.js';
 import { BlockedLog, type BlockedReason } from './blocked.js';
+import { DEFAULT_BLOCKED_AGENTS, isAgentList, isBlockedAgent, prepareAgents } from './blocklist.js';
 
 // ---- Settings read on the hot path, kept a few seconds ----
 
-/** data-model.md: stream.blocked_agents. Matched as a part of the User-Agent, any case. */
-export const DEFAULT_BLOCKED_AGENTS: readonly string[] = Object.freeze([
-  'internet download manager', 'idm/', '1dm', 'advanced download manager', 'adm/', 'wget', 'curl/', 'aria2', 'axel',
-  'free download manager', 'fdm/', 'download accelerator', 'xtreme download', 'python-requests', 'httrack',
-]);
+// The list and its matching: stream/blocklist.ts (T060). Exported here too for the callers of T041.
+export { DEFAULT_BLOCKED_AGENTS, isBlockedAgent } from './blocklist.js';
 
 export interface StreamPolicy {
   rate: RateSettings;
@@ -41,14 +39,12 @@ export interface StreamPolicy {
   remuxMax: number;
 }
 
-const isAgentList = (v: unknown): v is string[] =>
-  Array.isArray(v) && v.length <= 200 && v.every((x) => typeof x === 'string' && x.length >= 2 && x.length <= 60);
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
 
 export function readStreamPolicy(db: Db): StreamPolicy {
   return {
     rate: readRateSettings(db),
-    blockedAgents: readSetting(db, 'stream.blocked_agents', DEFAULT_BLOCKED_AGENTS as string[], isAgentList).map((a) => a.toLowerCase()),
+    blockedAgents: prepareAgents(readSetting(db, 'stream.blocked_agents', DEFAULT_BLOCKED_AGENTS as string[], isAgentList)),
     maintenance: readSetting(db, 'maintenance.enabled', false, isBool),
     remuxMax: readSetting(db, 'stream.remux_max_sessions', 10, isIntIn(0, 40)),
   };
@@ -81,12 +77,6 @@ export class PolicyCache {
   invalidate(): void {
     this.value = null;
   }
-}
-
-export function isBlockedAgent(userAgent: string | undefined, blocked: readonly string[]): boolean {
-  if (!userAgent) return false;
-  const ua = userAgent.toLowerCase();
-  return blocked.some((b) => ua.includes(b));
 }
 
 // ---- Range ----
