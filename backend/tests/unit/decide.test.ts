@@ -26,8 +26,9 @@
 //   6. An index the file does not have (a stale choice kept on the phone) counts as null.
 
 import { describe, expect, it } from 'vitest';
-import { decide, type Caps, type DecideInput, type Decision, type PlayFile } from '../../src/playback/decide.js';
-import type { AudioTrack, SubtitleTrack } from '../../src/jellyfin/mapping.js';
+import { decide, playFileFromRow, type Caps, type DecideInput, type Decision, type PlayFile } from '../../src/playback/decide.js';
+import { fileRows, type AudioTrack, type SubtitleTrack } from '../../src/jellyfin/mapping.js';
+import type { BaseItemDto, MediaStream } from '../../src/jellyfin/types.js';
 
 // ---- What T052 is expected to report on the phones that matter (illustrative, not exhaustive) ----
 
@@ -383,5 +384,77 @@ describe('every combination (container x video x audio x subtitle x device x rou
               }
     expect(failures).toEqual([]);
     expect(n).toBe(ALL_CAPS.length * CONTAINERS.length * VIDEOS.length * AUDIOS.length * SUBS.length * REMUX.length);
+  });
+});
+
+// ---- T038: from a media_files row, and agreement with the sync's compat badge ----
+
+describe('playFileFromRow (T038)', () => {
+  const row = (more: Partial<Parameters<typeof playFileFromRow>[0]> = {}) => ({
+    container: 'MKV', video_codec: 'H264', bit_depth: 8, streams_known: 1,
+    audio_tracks: JSON.stringify([aud(1, 'aac', 'ara')]), subtitle_tracks: JSON.stringify([sub(2, 'eng', true)]), ...more,
+  });
+
+  it('reads the columns, lower-cases names, keeps the track lists', () => {
+    expect(playFileFromRow(row(), 'movie')).toEqual({
+      kind: 'video', container: 'mkv', videoCodec: 'h264', bitDepth: 8, streamsKnown: true,
+      audio: [aud(1, 'aac', 'ara')], subtitles: [sub(2, 'eng', true)],
+    });
+    expect(playFileFromRow(row(), 'audio').kind).toBe('audio');
+    expect(playFileFromRow(row(), 'series').kind).toBe('video');
+  });
+
+  it('unreadable track lists make the streams unknown, so the file goes to VLC rather than fail', () => {
+    for (const bad of [{ audio_tracks: '{}' }, { subtitle_tracks: '[{"index":"x"}]' }, { audio_tracks: 'not json' }, { audio_tracks: '[1,2]' }]) {
+      const f = playFileFromRow(row(bad), 'movie');
+      expect(f.streamsKnown, JSON.stringify(bad)).toBe(false);
+      expect(route(run(f, IOS))).toBe('c unknown_streams');
+    }
+    expect(playFileFromRow(row({ streams_known: 0 }), 'movie').streamsKnown).toBe(false);
+  });
+
+  it('other names of H.264 and HEVC count as the same codec', () => {
+    expect(route(run(video('mp4', 'h265', 'aac'), IOS))).toBe('a direct');
+    expect(route(run(video('mp4', 'avc1', 'aac'), ANDROID))).toBe('a direct');
+  });
+});
+
+describe('the sync badge and the decision agree (data-model.md compat, FR-1003)', () => {
+  const v = (Codec: string, BitDepth = 8): MediaStream => ({ Type: 'Video', Codec, Width: 1280, BitDepth });
+  const a = (Codec: string): MediaStream => ({ Type: 'Audio', Codec, Language: 'ara', Index: 1, IsDefault: true });
+  const item = (Container: string, ext: string, streams: MediaStream[]): BaseItemDto => ({
+    Id: 'a'.repeat(32), Type: 'Movie', Name: 'x',
+    MediaSources: [{ Id: 'a'.repeat(32), Container, Path: `\\\\192.168.50.233\\sa7-02\\x.${ext}`, MediaStreams: streams }],
+  });
+  const cases: BaseItemDto[] = [
+    item('mov,mp4,m4a,3gp,3g2,mj2', 'mp4', [v('h264'), a('aac')]),
+    item('mov,mp4,m4a,3gp,3g2,mj2', 'mp4', [v('h264'), a('ac3')]),
+    item('matroska,webm', 'mkv', [v('h264'), a('dts')]),
+    item('avi', 'avi', [v('h264'), a('mp3')]),
+    item('matroska,webm', 'mkv', [v('hevc'), a('aac')]),
+    item('avi', 'avi', [v('mpeg4'), a('mp3')]),
+    item('rm', 'rmvb', [v('rv40'), a('cook')]),
+    item('mov,mp4,m4a,3gp,3g2,mj2', 'mp4', [v('h264', 10), a('aac')]),
+    item('asf', 'wmv', [v('wmv3'), a('wmav2')]),
+    item('mpeg', 'mpg', [v('mpeg2video'), a('mp2')]),
+  ];
+
+  it.each(cases.map((c) => [c.MediaSources?.[0]?.Path, c] as const))('%s', (_path, it_) => {
+    const r = fileRows(it_)[0];
+    if (!r) throw new Error('no row');
+    const f = playFileFromRow(r, 'movie');
+    const onAll = (want: string) => {
+      for (const caps of Object.values(DEVICES)) expect(run(f, caps).route, `${r.compat} on ${caps.device}`).toBe(want);
+    };
+    if (r.compat === 'web') onAll('a');
+    if (r.compat === 'vlc') onAll('c'); // the "needs VLC" badge never shows on a file a browser plays
+    if (r.compat === 'remux') {
+      expect(run(f, ANDROID).route).not.toBe('c');
+      expect(run(f, IOS).route).not.toBe('c');
+    }
+    if (r.compat === 'device') {
+      expect(run(f, IOS).route).not.toBe('c');
+      expect(run(f, ANDROID).route).toBe('c');
+    }
   });
 });
