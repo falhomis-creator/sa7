@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../src/app/router';
 import { makeQueryClient } from '../src/lib/queryClient';
 import type { Caps, PlayRequest, PlayResponse } from '../src/lib/types';
+import { DEVICE_KEY, playerPref } from '../src/device/store';
+import { NO_APP_MS, nav } from '../src/player/external';
 
 // ---- What the browser can play: set per test ----
 let caps: Caps;
@@ -112,7 +114,11 @@ function serve(...answers: (PlayResponse | { status: number; code: string; messa
 
 let beacons: { url: string; body: string }[];
 let playSpy: ReturnType<typeof vi.fn>;
+let opened: string[];
 beforeEach(() => {
+  localStorage.clear();
+  opened = [];
+  vi.spyOn(nav, 'go').mockImplementation((u: string) => void opened.push(u));
   caps = ANDROID;
   probeStatus = 206;
   probes = [];
@@ -131,6 +137,8 @@ beforeEach(() => {
   HTMLMediaElement.prototype.load = vi.fn();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   delete (navigator as { sendBeacon?: unknown }).sendBeacon;
 });
@@ -554,22 +562,59 @@ describe('when playback breaks', () => {
   });
 });
 
-describe('route c: VLC', () => {
-  it.each([
-    ['android', 'intent://192.168.76.66/s/F1/x.mp4#Intent;scheme=http;package=org.videolan.vlc;end'],
-    ['ios', 'vlc-x-callback://x-callback-url/stream?url=F1'],
-    ['desktop', 'http://192.168.76.66/s/F1/عائلة-زيزي.mp4'],
-  ] as const)('on %s the button opens VLC the way that device does', async (device, href) => {
-    caps = { ...ANDROID, device };
-    serve(response({ route: 'c', reasons: ['video_codec', 'container'] }));
+describe('route c: VLC (T054)', () => {
+  const C = (more: Partial<PlayResponse> = {}) => response({ route: 'c', reasons: ['video_codec', 'container'], ...more });
+
+  it('an Android phone is sent to VLC by itself, through the intent (scenario 2: no extra step)', async () => {
+    serve(C());
     open();
     expect(await screen.findByText(/صيغته لا يشغّلها متصفحك/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: /افتح في VLC/ }).getAttribute('href')).toBe(href);
+    expect(opened).toEqual([response().external.android]);
     expect(video()).toBeNull();
+    // and the button opens it again
+    fireEvent.click(screen.getByRole('button', { name: /افتح في VLC/ }));
+    expect(opened).toEqual([response().external.android, response().external.android]);
+  });
+
+  it('an iPhone gets VLC\'s link, and after two seconds still here, how to install it (scenario 4)', async () => {
+    caps = { ...ANDROID, hls: 'native', device: 'ios' };
+    serve(C());
+    open();
+    await screen.findByText(/صيغته لا يشغّلها متصفحك/);
+    expect(opened).toEqual([response().external.ios]);
+    expect(screen.queryByText(/لم يُفتح VLC/)).toBeNull();
+    await act(() => new Promise((r) => setTimeout(r, NO_APP_MS + 50)));
+    expect(screen.getByText(/لم يُفتح VLC/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'طريقة التثبيت' }).getAttribute('href')).toBe('/get-vlc');
+    fireEvent.click(screen.getByRole('button', { name: /افتح في VLC/ }));
+    expect(screen.queryByText(/لم يُفتح VLC/)).toBeNull();
+  });
+
+  it('a computer cannot be sent to VLC: the link to copy, and where it goes in VLC', async () => {
+    caps = { ...ANDROID, device: 'desktop' };
+    vi.stubGlobal('isSecureContext', false);
+    const exec = vi.fn(() => true);
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: exec });
+    serve(C({ external: { ...response().external, subtitle: 'http://192.168.76.66/s/F1/sub/2.srt' } }));
+    open();
+    const url = await screen.findByRole('textbox', { name: 'رابط العمل لـ VLC' });
+    expect((url as HTMLInputElement).value).toBe(response().external.url);
+    expect((screen.getByRole('textbox', { name: 'رابط الترجمة' }) as HTMLInputElement).value).toBe('http://192.168.76.66/s/F1/sub/2.srt');
+    expect(screen.getByText(/فتح بث شبكي/)).toBeTruthy();
+    expect(opened).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'انسخ الرابط' }));
+    expect(await screen.findByRole('button', { name: 'نُسخ الرابط' })).toBeTruthy();
+    expect(exec).toHaveBeenCalledWith('copy');
+  });
+
+  it('a full route b says why, not that the format is wrong', async () => {
+    serve(C({ reasons: ['container', 'remux_cap'] }));
+    open();
+    expect(await screen.findByText(/التشغيل داخل البوابة مشغول الآن/)).toBeTruthy();
   });
 
   it('only because of an image subtitle: it can still play here, without subtitles', async () => {
-    const { bodies } = serve(response({ route: 'c', reasons: ['image_subtitles'] }), response({ n: 2 }));
+    const { bodies } = serve(C({ reasons: ['image_subtitles'] }), response({ n: 2 }));
     open();
     fireEvent.click(await screen.findByRole('button', { name: 'شاهده هنا بلا ترجمة' }));
     await waitFor(() => expect(bodies).toHaveLength(2));
@@ -577,31 +622,65 @@ describe('route c: VLC', () => {
     await waitFor(() => expect(video()).toBeTruthy());
   });
 
-  it('chosen VLC: the way back to the browser', async () => {
-    const { bodies } = serve(response({ route: 'c', reasons: ['prefer_external'] }), response({ n: 2 }));
-    open();
-    fireEvent.click(await screen.findByRole('button', { name: 'شاهده هنا' }));
-    await waitFor(() => expect(bodies).toHaveLength(2));
-    expect(bodies[1]).toMatchObject({ prefer: 'auto' });
-  });
-
   it('a format the browser cannot play offers no way back (there is none)', async () => {
-    serve(response({ route: 'c', reasons: ['video_codec', 'image_subtitles'] }));
+    serve(C({ reasons: ['video_codec', 'image_subtitles'] }));
     open();
-    await screen.findByRole('link', { name: /افتح في VLC/ });
+    await screen.findByRole('button', { name: /افتح في VLC/ });
     expect(screen.queryByRole('button', { name: /شاهده هنا/ })).toBeNull();
   });
+});
 
-  it('a full route b says why, not that the format is wrong', async () => {
-    serve(response({ route: 'c', reasons: ['container', 'remux_cap'] }));
-    open();
-    expect(await screen.findByText(/التشغيل داخل البوابة مشغول الآن/)).toBeTruthy();
-  });
-
-  it('a page that plays in the browser still offers VLC (FR-106)', async () => {
-    serve(response());
+describe('VLC from a page that plays (FR-106)', () => {
+  it('"افتح في VLC" asks for VLC once, from the same moment, and VLC opens', async () => {
+    const { bodies } = serve(response(), C2());
     open();
     await waitFor(() => expect(video()).toBeTruthy());
-    expect(screen.getByRole('link', { name: /افتح في VLC/ }).getAttribute('href')).toBe(response().external.android);
+    media('timeupdate', 300.6);
+    fireEvent.click(screen.getByRole('button', { name: 'افتح في VLC' }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ prefer: 'external', startS: 300 });
+    await waitFor(() => expect(opened).toEqual([C2().external.android]));
+    expect(playerPref()).toBe('auto'); // once is not a preference
+    // and back to the browser
+    fireEvent.click(screen.getByRole('button', { name: 'شاهده هنا' }));
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]).toMatchObject({ prefer: 'auto' });
+  });
+
+  it('"always in VLC on this phone" is remembered, and the next title opens in VLC', async () => {
+    const { bodies } = serve(response(), C2());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    fireEvent.click(screen.getByRole('switch', { name: 'شغّل دائماً في VLC على هذا الجهاز' }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ prefer: 'external' });
+    expect(playerPref()).toBe('vlc');
+    expect(JSON.parse(localStorage.getItem(DEVICE_KEY) as string)).toMatchObject({ v: 1, prefs: { player: 'vlc' } });
+    expect(await screen.findByText('اخترت تشغيل الأعمال في VLC على هذا الجهاز.')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'شغّل دائماً في VLC على هذا الجهاز' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('with the preference saved, the first request already asks for VLC', async () => {
+    localStorage.setItem(DEVICE_KEY, JSON.stringify({ v: 1, prefs: { player: 'vlc' } }));
+    const { bodies } = serve(C2());
+    open();
+    await screen.findByText('اخترت تشغيل الأعمال في VLC على هذا الجهاز.');
+    expect(bodies[0]).toMatchObject({ prefer: 'external' });
+  });
+
+  it('turning the preference off plays here again, and is remembered', async () => {
+    localStorage.setItem(DEVICE_KEY, JSON.stringify({ v: 1, prefs: { player: 'vlc' } }));
+    const { bodies } = serve(C2(), response({ n: 2 }));
+    open();
+    fireEvent.click(await screen.findByRole('switch', { name: 'شغّل دائماً في VLC على هذا الجهاز' }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ prefer: 'auto' });
+    expect(playerPref()).toBe('auto');
+    await waitFor(() => expect(video()).toBeTruthy());
   });
 });
+
+/** The answer when VLC was asked for. */
+function C2(): PlayResponse {
+  return response({ n: 2, route: 'c', reasons: ['prefer_external'] });
+}

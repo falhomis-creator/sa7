@@ -3,7 +3,8 @@
 // The page asks POST /api/play/{id} with what this browser can play (T052) and shows the answer:
 //   route a  the file itself in a <video>
 //   route b  the HLS list: hls.js on Android and computers, the browser's own player on iPhones
-//   route c  a sentence saying why, and the VLC button (T054 opens VLC by itself and remembers)
+//   route c  a sentence saying why, and VLC (T054): a phone is sent to VLC by itself (external.ts),
+//            a computer gets the link to copy
 //
 //   - Text subtitles are <track>s of the video; switching between them, or to none, is local.
 //     An image subtitle is marked "في VLC"; choosing it asks again and the answer is route c.
@@ -15,12 +16,17 @@
 //     stopped, silently, up to twice in a row. A file that never started offers VLC instead of a
 //     black screen (spec, edge cases).
 //   - Phones may refuse to start with sound without a tap (iPhone): one button asks for it.
+//   - FR-106: "افتح في VLC" on every page that plays asks for VLC once, from the same moment;
+//     "شغّل دائماً في VLC على هذا الجهاز" saves the choice on the phone (device/store.ts), and every
+//     request then asks for VLC first. Both have the way back to the browser.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
+import { playerPref, setPlayerPref } from '../device/store';
 import { BackIcon, PlayIcon } from '../app/icons';
 import { ErrorState, Skeleton, Spinner } from '../app/states';
 import type { Caps, PlayRequest, PlayResponse } from '../lib/types';
 import { browserCaps } from './capabilities';
+import { copyText, openExternal } from './external';
 import { externalReason, srclang, startPlay, stopPlay, streamStatus } from './play';
 
 /** Silent renewals in a row before the page gives up and says so. */
@@ -33,11 +39,6 @@ const startFrom = (t: string | null): number => {
   const n = Number(t);
   return Number.isInteger(n) && n > 0 && n <= 1_000_000 ? n : 0;
 };
-
-/** The VLC link for this device (T054 adds the fallbacks and the remembered preference). */
-export function vlcLink(external: PlayResponse['external'], device: Caps['device']): string {
-  return device === 'android' ? external.android : device === 'ios' ? external.ios : external.url;
-}
 
 /** Why playback cannot go on, and what the page says. VLC is offered for the first two only: it would hit the same limit or stop. */
 type Trouble = 'failed' | 'stopped' | 'busy' | 'down';
@@ -80,7 +81,8 @@ export default function Watch() {
 
 function Player({ id, sourceId, startS }: { id: string; sourceId: string | null; startS: number }) {
   const caps = browserCaps();
-  const [ask, setAsk] = useState<Ask>({ audioIndex: null, subtitleIndex: null, prefer: 'auto', startS, n: 0 });
+  const [pref, setPref] = useState(playerPref);
+  const [ask, setAsk] = useState<Ask>(() => ({ audioIndex: null, subtitleIndex: null, prefer: pref === 'vlc' ? 'external' : 'auto', startS, n: 0 }));
   const [answer, setAnswer] = useState<Answer | null>(null);
   const current = useRef<PlayResponse | null>(null);
   // Kept across answers: each renewal brings a new answer, and the count must survive it.
@@ -134,6 +136,12 @@ function Player({ id, sourceId, startS }: { id: string; sourceId: string | null;
   }, []);
 
   const again = (more: Partial<Ask>) => setAsk((a) => ({ ...a, ...more, n: a.n + 1 }));
+  /** "Always in VLC on this phone" on or off: saved, and the title asked for again that way. */
+  const choosePref = (p: 'auto' | 'vlc', at: number) => {
+    setPlayerPref(p);
+    setPref(p);
+    again({ prefer: p === 'vlc' ? 'external' : 'auto', startS: at });
+  };
 
   const waiting = answer?.for !== ask;
   // The first answer, or a new try after an error: placeholders. Otherwise the last answer stays
@@ -152,39 +160,118 @@ function Player({ id, sourceId, startS }: { id: string; sourceId: string | null;
     );
   }
   if (answer.kind === 'error') return <ErrorState error={answer.error} onRetry={() => again({})} />;
-  return <Ready play={answer.play} caps={caps} again={again} recovery={recovery} waiting={waiting} />;
+  const shared = { caps, again, waiting, pref, choosePref };
+  if (answer.play.route === 'c') return <External key={answer.play.playId} play={answer.play} {...shared} />;
+  return <Watching play={answer.play} recovery={recovery} {...shared} />;
 }
 
-function Ready({ play, caps, again, recovery, waiting }: {
-  play: PlayResponse;
+interface Shared {
   caps: Caps;
   again: (more: Partial<Ask>) => void;
-  recovery: Recovery;
   waiting: boolean;
-}) {
-  const vlc = vlcLink(play.external, caps.device);
+  pref: 'auto' | 'vlc';
+  choosePref: (p: 'auto' | 'vlc', at: number) => void;
+}
 
-  if (play.route === 'c') {
-    const back = wayBack(play.reasons);
-    return (
-      <div className="mx-auto max-w-lg space-y-5 py-6 text-center">
-        <Heading play={play} />
-        <p className="text-muted">{externalReason(play.reasons)}</p>
-        <a href={vlc} className="inline-flex items-center justify-center gap-2 rounded-full bg-accent px-8 py-3 text-lg font-bold text-accent-ink hover:brightness-110">
-          <PlayIcon className="size-5" />
-          افتح في VLC
-        </a>
-        {back && (
-          <div>
-            <button type="button" disabled={waiting} onClick={() => again(back.ask)} className="rounded-full bg-surface-2 px-6 py-2.5 font-medium hover:bg-line disabled:opacity-50">
-              {back.label}
+/** Route c: a phone is sent to VLC by itself; a computer gets the link to copy. */
+function External({ play, caps, again, waiting, pref, choosePref }: Shared & { play: PlayResponse }) {
+  const back = wayBack(play.reasons);
+  const phone = caps.device === 'android' || caps.device === 'ios';
+  const [noApp, setNoApp] = useState(false);
+  const [copied, setCopied] = useState<boolean | null>(null);
+
+  // Scenario 2: no extra step. The tap on "تشغيل" still counts as the subscriber's own gesture
+  // for the moment the answer takes, so the phone lets the page open VLC.
+  useEffect(() => {
+    if (phone) openExternal(play.external, caps.device, () => setNoApp(true));
+  }, [phone, play.external, caps.device]);
+
+  const why = play.reasons.length === 1 && play.reasons[0] === 'prefer_external' && pref === 'vlc' ? 'اخترت تشغيل الأعمال في VLC على هذا الجهاز.' : externalReason(play.reasons);
+  return (
+    <div className="mx-auto max-w-lg space-y-5 py-6 text-center">
+      <Heading play={play} />
+      <p className="text-muted">{why}</p>
+      {phone ? (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setNoApp(false);
+              openExternal(play.external, caps.device, () => setNoApp(true));
+            }}
+            className="inline-flex items-center justify-center gap-2 rounded-full bg-accent px-8 py-3 text-lg font-bold text-accent-ink hover:brightness-110"
+          >
+            <PlayIcon className="size-5" />
+            افتح في VLC
+          </button>
+          {noApp && (
+            <p role="status" className="text-sm text-muted">
+              لم يُفتح VLC؟ اضغط «افتح في VLC» مرة أخرى، وإن لم يكن مثبتاً على جهازك فثبّته أولاً.{' '}
+              <Link to="/get-vlc" className="font-medium text-accent hover:underline">طريقة التثبيت</Link>
+            </p>
+          )}
+        </>
+      ) : (
+        <div className="space-y-3 text-start">
+          <p className="text-sm text-muted">انسخ الرابط وافتحه في VLC على الحاسوب: الوسائط ← فتح بث شبكي، ثم الصق الرابط.</p>
+          <CopyField label="رابط العمل لـ VLC" value={play.external.url} />
+          {play.external.subtitle && <CopyField label="رابط الترجمة" value={play.external.subtitle} />}
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => void copyText(play.external.url).then(setCopied)}
+              className="rounded-full bg-accent px-6 py-2.5 font-bold text-accent-ink hover:brightness-110"
+            >
+              {copied ? 'نُسخ الرابط' : 'انسخ الرابط'}
             </button>
           </div>
-        )}
+          {copied === false && <p className="text-center text-sm text-muted">لم يُنسخ وحده: اضغط على الرابط وانسخه.</p>}
+        </div>
+      )}
+      {back && (
+        <div>
+          <button type="button" disabled={waiting} onClick={() => again(back.ask)} className="rounded-full bg-surface-2 px-6 py-2.5 font-medium hover:bg-line disabled:opacity-50">
+            {back.label}
+          </button>
+        </div>
+      )}
+      <div className="flex justify-center">
+        <VlcSwitch on={pref === 'vlc'} disabled={waiting} onChange={(on) => choosePref(on ? 'vlc' : 'auto', play.item.startS)} />
       </div>
-    );
-  }
-  return <Watching play={play} caps={caps} again={again} vlc={vlc} recovery={recovery} waiting={waiting} />;
+    </div>
+  );
+}
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  return (
+    <input
+      readOnly
+      aria-label={label}
+      value={value}
+      dir="ltr"
+      onFocus={(e) => e.currentTarget.select()}
+      className="h-11 w-full rounded-card border border-line bg-surface px-3 text-sm text-ink"
+    />
+  );
+}
+
+/** FR-106: the preference saved on this phone. */
+function VlcSwitch({ on, onChange, disabled = false }: { on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      disabled={disabled}
+      onClick={() => onChange(!on)}
+      className="inline-flex items-center gap-3 text-sm text-muted hover:text-ink disabled:opacity-50"
+    >
+      <span className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${on ? 'bg-accent' : 'bg-surface-2'}`} aria-hidden="true">
+        <span className={`absolute top-1 size-4 rounded-full bg-white transition-all ${on ? 'end-1' : 'start-1'}`} />
+      </span>
+      شغّل دائماً في VLC على هذا الجهاز
+    </button>
+  );
 }
 
 /**
@@ -209,14 +296,7 @@ function Heading({ play }: { play: PlayResponse }) {
   );
 }
 
-function Watching({ play, caps, again, vlc, recovery, waiting }: {
-  play: PlayResponse;
-  caps: Caps;
-  again: (more: Partial<Ask>) => void;
-  vlc: string;
-  recovery: Recovery;
-  waiting: boolean;
-}) {
+function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Shared & { play: PlayResponse; recovery: Recovery }) {
   const video = useRef<HTMLVideoElement>(null);
   const started = useRef(false);
   const lastTime = useRef(play.item.startS);
@@ -415,10 +495,15 @@ function Watching({ play, caps, again, vlc, recovery, waiting }: {
         </Choices>
       )}
 
-      <p className="text-sm text-muted">
-        لا يشتغل جيداً على جهازك؟{' '}
-        <a href={vlc} className="font-medium text-accent hover:underline">افتح في VLC</a>
-      </p>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line pt-4 text-sm">
+        <p className="text-muted">
+          لا يشتغل جيداً على جهازك؟{' '}
+          <button type="button" disabled={waiting} onClick={() => again({ prefer: 'external', startS: now() })} className="font-medium text-accent hover:underline disabled:opacity-50">
+            افتح في VLC
+          </button>
+        </p>
+        <VlcSwitch on={pref === 'vlc'} disabled={waiting} onChange={(on) => choosePref(on ? 'vlc' : 'auto', now())} />
+      </div>
     </div>
   );
 }
