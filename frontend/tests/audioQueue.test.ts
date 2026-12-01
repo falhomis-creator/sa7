@@ -242,3 +242,16 @@ describe('when a track fails', () => {
     expect(q.state.index).toBe(1);
   });
 });
+
+describe('FR-207 (T062): the audio element gives the file to nobody', () => {
+  it('no controls, no remote playback (the media notification cast button, AirPlay), no menu', () => {
+    const q = make();
+    expect(q.audio.controls).toBe(false);
+    expect(q.audio.getAttribute('controlslist')?.split(' ')).toEqual(expect.arrayContaining(['nodownload', 'noremoteplayback']));
+    expect(q.audio.hasAttribute('disableremoteplayback')).toBe(true);
+    expect(q.audio.getAttribute('x-webkit-airplay')).toBe('deny');
+    const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    q.audio.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+  });
+});

@@ -299,6 +299,79 @@ describe('sound tracks', () => {
   });
 });
 
+describe('FR-207: the player gives the file to nobody (T062)', () => {
+  it('no download button, no picture in picture, no remote playback (casting, AirPlay)', async () => {
+    serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    const v = video();
+    expect(v.getAttribute('controlslist')?.split(' ')).toEqual(expect.arrayContaining(['nodownload', 'noremoteplayback']));
+    expect(v.hasAttribute('disablepictureinpicture')).toBe(true);
+    expect(v.hasAttribute('disableremoteplayback')).toBe(true);
+    expect(v.getAttribute('x-webkit-airplay')).toBe('deny');
+    expect(v.hasAttribute('controls')).toBe(true); // the subscriber still has play, seek, sound, full screen
+  });
+
+  it('no right-click or long-press menu on the video or around it, no dragging the video out', async () => {
+    serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    const box = video().parentElement as HTMLElement;
+    expect(fireEvent.contextMenu(video())).toBe(false); // false: the page prevented the menu
+    expect(fireEvent.contextMenu(box)).toBe(false);
+    expect(fireEvent.dragStart(video())).toBe(false);
+    expect(box.className).toContain('[-webkit-touch-callout:none]');
+  });
+
+  it('picture in picture is left at once if a browser enters it anyway (Chrome and Safari ways); full screen stays', async () => {
+    const exit = vi.fn(() => Promise.resolve());
+    Object.defineProperty(document, 'exitPictureInPicture', { configurable: true, value: exit });
+    serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    const v = video() as HTMLVideoElement & { webkitPresentationMode?: string; webkitSetPresentationMode?: (m: string) => void };
+    v.dispatchEvent(new Event('enterpictureinpicture'));
+    expect(exit).toHaveBeenCalledTimes(1);
+    const setMode = vi.fn();
+    v.webkitSetPresentationMode = setMode;
+    v.webkitPresentationMode = 'fullscreen';
+    v.dispatchEvent(new Event('webkitpresentationmodechanged'));
+    expect(setMode).not.toHaveBeenCalled();
+    v.webkitPresentationMode = 'picture-in-picture';
+    v.dispatchEvent(new Event('webkitpresentationmodechanged'));
+    expect(setMode).toHaveBeenCalledWith('inline');
+    Reflect.deleteProperty(document, 'exitPictureInPicture');
+  });
+
+  it('the guard follows the video made again after a trouble message', async () => {
+    const exit = vi.fn(() => Promise.resolve());
+    Object.defineProperty(document, 'exitPictureInPicture', { configurable: true, value: exit });
+    serve(response(), response({ n: 2 }));
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    media('error');
+    fireEvent.click(await screen.findByRole('button', { name: 'حاول مرة أخرى' }));
+    await waitFor(() => expect(video()?.getAttribute('src')).toBe('/s/G2/عائلة-زيزي.mp4'));
+    video().dispatchEvent(new Event('enterpictureinpicture'));
+    expect(exit).toHaveBeenCalledTimes(1);
+    Reflect.deleteProperty(document, 'exitPictureInPicture');
+  });
+
+  it('no link to the file anywhere on the page (route a, and route b with hls.js)', async () => {
+    for (const answer of [response(), hlsResponse()]) {
+      serve(answer);
+      const { unmount } = open();
+      await waitFor(() => expect(video()).toBeTruthy());
+      // the video's own src and its subtitle tracks are how it plays, not a link shown to anyone
+      const html = document.body.innerHTML.replace(/<video[\s\S]*?<\/video>/g, '');
+      expect(html).toContain('صفحة العمل'); // the rest of the page is there
+      expect(html.match(/.{0,80}\/s\/[A-Za-z0-9_-]+.{0,20}/)?.[0] ?? null).toBeNull();
+      expect(document.querySelectorAll('a[href*="/s/"], a[download]')).toHaveLength(0);
+      unmount();
+    }
+  });
+});
+
 describe('route b: HLS', () => {
   it('hls.js on Android, from where it was asked to start', async () => {
     serve(hlsResponse(1, { item: { ...response().item, startS: 300 } }));

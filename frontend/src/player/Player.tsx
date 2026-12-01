@@ -19,6 +19,9 @@
 //   - FR-106: "افتح في VLC" on every page that plays asks for VLC once, from the same moment;
 //     "شغّل دائماً في VLC على هذا الجهاز" saves the choice on the phone (device/store.ts), and every
 //     request then asks for VLC first. Both have the way back to the browser.
+//   - FR-207 (T062, harden.ts): no download button, no picture in picture, no long-press or
+//     right-click menu, no remote playback; the file's address is never shown on the page (the
+//     computer's VLC link in route c is the one exception, decided with T054).
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { playerPref, setPlayerPref } from '../device/store';
@@ -29,6 +32,7 @@ import type { Caps, PlayRequest, PlayResponse } from '../lib/types';
 import { useAudio } from './AudioPlayer';
 import { browserCaps } from './capabilities';
 import { copyText, openExternal } from './external';
+import { NO_TOUCH_MENU, hardenedMediaProps, noMenu, refusePictureInPicture } from './harden';
 import { externalReason, srclang, startPlay, stopPlay, streamStatus } from './play';
 
 /** Silent renewals in a row before the page gives up and says so. */
@@ -420,6 +424,13 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Sh
   // Show the chosen text subtitle, hide the others.
   useEffect(() => showSubtitle(video.current, subtitle), [subtitle, play.playId]);
 
+  // FR-207: picture in picture is left as soon as a browser enters it anyway. The video element is
+  // made again after a trouble message, so the guard follows it.
+  useEffect(() => {
+    const v = video.current;
+    return v && !trouble ? refusePictureInPicture(v) : undefined;
+  }, [trouble]);
+
   const textSubs = play.subtitles.filter((s) => s.text && s.vtt);
 
   if (trouble) {
@@ -447,11 +458,12 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Sh
 
   return (
     <div className="space-y-4">
-      <div className="relative -mx-4 bg-black sm:mx-0 sm:overflow-hidden sm:rounded-card">
+      <div className={`relative -mx-4 bg-black sm:mx-0 sm:overflow-hidden sm:rounded-card ${NO_TOUCH_MENU}`} onContextMenu={noMenu}>
         <video
           ref={video}
           src={viaHlsJs ? undefined : play.stream.url}
           controls
+          {...hardenedMediaProps}
           playsInline
           preload="auto"
           aria-label={play.item.name}

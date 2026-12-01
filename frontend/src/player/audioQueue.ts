@@ -13,6 +13,7 @@
 //   - A track that fails is skipped with a word about it; after 3 in a row the list stops (the NAS
 //     or Jellyfin is down, no use running through it). A permission lost mid-track (403/404/410:
 //     a new address, a backend restart) is renewed once from the same moment.
+import { hardenElement } from './harden';
 import { ApiError, imageUrl } from '../lib/api';
 import type { Caps, PlayRequest, PlayResponse } from '../lib/types';
 import { startPlay, streamStatus } from './play';
@@ -88,6 +89,7 @@ export class AudioQueue {
     };
     const a = document.createElement('audio');
     a.preload = 'auto';
+    hardenElement(a); // FR-207: no remote playback (the media notification's cast button), no menu
     this.audio = a;
     a.addEventListener('playing', () => {
       if (!this.live) return;
