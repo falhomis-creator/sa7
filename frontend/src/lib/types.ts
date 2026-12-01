@@ -68,6 +68,15 @@ export interface SectionPage extends Page<TitleCard> {
   section: SectionRef & { icon: string | null };
 }
 
+/** §2 Caps: what this browser can play, sent with every POST /api/play (player/capabilities.ts). */
+export interface Caps {
+  containers: string[];
+  video: string[];
+  audio: string[];
+  hls: 'native' | 'mse' | 'none';
+  device: 'android' | 'ios' | 'desktop' | 'other';
+}
+
 /** §3.8 GET /api/search: `q` is the text as the backend searched it (normalised). */
 export interface SearchResponse {
   q: string;
