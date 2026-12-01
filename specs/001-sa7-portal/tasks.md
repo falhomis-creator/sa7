@@ -101,7 +101,7 @@ description: "قائمة مهام تنفيذ بوابة «استراحة نت ص
 
 ### Implementation for User Story 1
 
-- [ ] T038 [US1] [كود] محرك قرار التشغيل `backend/src/playback/decide.ts` (FR-101 إلى FR-105).
+- [x] T038 [US1] [كود] محرك قرار التشغيل `backend/src/playback/decide.ts` (FR-101 إلى FR-105). *(2026-12-01، `966a3a2`: `decide()` يجتاز اختبارات T035 الـ 62 بلا تعديل، و`playFileFromRow()` لصف القاعدة (القوائم التالفة ← VLC)؛ 13 اختباراً إضافياً منها تطابق شارة «يحتاج VLC» مع القرار الفعلي)*
 - [ ] T039 [US1] [كود] الأذونات الموقّعة `backend/src/playback/grants.ts` (FR-203).
 - [ ] T040 [P] [US1] [كود] حساب السرعة الذكية `backend/src/playback/rate.ts` (FR-204).
 - [ ] T041 [US1] [كود] معالج `/s/` في `backend/src/stream/authorize.ts`: التحقق ثم `X-Accel-Redirect` و`X-Accel-Limit-Rate`.
