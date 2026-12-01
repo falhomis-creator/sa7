@@ -18,7 +18,12 @@ const BOTH: VlcAnswer = { available: true, version: '3.7.1', sizeBytes: ARM64.si
 const NONE: VlcAnswer = { available: false, version: null, sizeBytes: null, url: null, files: [] };
 
 function serve(answer: VlcAnswer) {
-  const f = vi.fn(async () => new Response(JSON.stringify(answer), { headers: { 'X-Sa7-Build': 'dev' } }));
+  // Only /api/vlc: the player behind "back to the title" gets a plain 404, not the VLC answer as its play answer.
+  const f = vi.fn(async (input: RequestInfo | URL) =>
+    String(input).includes('/api/vlc')
+      ? new Response(JSON.stringify(answer), { headers: { 'X-Sa7-Build': 'dev' } })
+      : new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'غير موجود' } }), { status: 404, headers: { 'X-Sa7-Build': 'dev' } }),
+  );
   vi.stubGlobal('fetch', f);
   return f;
 }

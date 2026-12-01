@@ -74,7 +74,20 @@ async function req(url, { method = 'GET', body, headers = {}, timeoutMs = 20000 
 }
 const abs = (u) => (u.startsWith('http') ? u : `${base}${u}`);
 const play = (itemId, caps, more = {}) =>
-  req(`${base}/api/play/${itemId}`, { method: 'POST', body: { sourceId: null, caps, prefer: 'auto', audioIndex: null, subtitleIndex: null, startS: 0, ...more } });
+  req(`${base}/api/play/${itemId}`, { method: 'POST', body: { sourceId: null, caps, prefer: 'auto', audioIndex: null, subtitleIndex: null, startS: 0, ...more }, timeoutMs: 60000 });
+/** The phone's own limit for POST /api/play (frontend/src/player/play.ts). */
+const PHONE_WAIT_MS = 20000;
+
+/** Runs one step; a failure says which step, and after how long (a timeout alone says nothing). */
+async function at(label, fn) {
+  const t0 = performance.now();
+  try {
+    return await fn();
+  } catch (e) {
+    const why = e.name === 'TimeoutError' ? 'no answer' : e.cause?.code || e.message;
+    throw new Error(`${label}: ${why} after ${sec(performance.now() - t0)}`, { cause: e });
+  }
+}
 const stop = (playId) => fetch(`${base}/api/play/stop`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ playId }) }).catch(() => undefined);
 
 // ---------------------------------------------------------------- 1. ready for the phones
@@ -202,7 +215,7 @@ async function independentTest() {
       }
       info(kind.label, `"${chosen.name}" (item ${chosen.item})`);
       sheet.push({ kind, chosen });
-      if (kind.key === 'subs') await subtitles(chosen);
+      if (kind.key === 'subs') await subtitles(chosen).catch((e) => fail('  text subtitles', e.message));
       else for (const [phone, caps] of Object.entries(PHONES)) await onePhone(kind, chosen, phone, caps);
     }
   } finally {
@@ -212,21 +225,63 @@ async function independentTest() {
 
 async function onePhone(kind, c, phone, caps) {
   const name = `  ${phone}: ${kind.label}`;
-  const r = await play(c.item, caps);
-  if (r.status !== 200) return fail(name, `POST /api/play: HTTP ${r.status} ${r.json?.error?.code ?? ''} ${r.json?.error?.message ?? ''}`);
-  const p = r.json;
-  const want = kind.expect?.[phone];
-  const got = `${p.route} (${p.reasons.join(', ')})`;
-  if (want && p.route !== want) {
-    if (p.route === 'c' && p.reasons.some((x) => x === 'remux_cap' || x === 'remux_disabled')) warn(name, `route ${got}: route b is full or off right now, expected ${want}`);
-    else fail(name, `route ${got}, expected ${want}`);
-  }
+  let p = null;
   try {
+    const r = await at('POST /api/play', () => play(c.item, caps));
+    if (r.status !== 200) return fail(name, `POST /api/play: HTTP ${r.status} ${r.json?.error?.code ?? ''} ${r.json?.error?.message ?? ''}`);
+    p = r.json;
+    if (r.ms > PHONE_WAIT_MS) fail(`${name} (answer time)`, `POST /api/play took ${sec(r.ms)}: the phone gives up after ${PHONE_WAIT_MS / 1000} s`);
+    else if (r.ms > 8000) warn(`${name} (answer time)`, `POST /api/play took ${sec(r.ms)}: a long wait on the phone`);
+    const want = kind.expect?.[phone];
+    const got = `${p.route} (${p.reasons.join(', ')})`;
+    if (want && p.route !== want) {
+      if (p.route === 'c' && p.reasons.some((x) => x === 'remux_cap' || x === 'remux_disabled')) warn(name, `route ${got}: route b is full or off right now, expected ${want}`);
+      else fail(name, `route ${got}, expected ${want}`);
+    }
     if (p.route === 'a') await routeA(name, p, { mp3: kind.mp3 === true });
     else if (p.route === 'b') await routeB(name, p, { fmp4: kind.key === 'hevc' });
     else await routeC(name, p);
+  } catch (e) {
+    // One file failing must not hide the others: say where it stopped, then go on.
+    fail(name, p ? `route ${p.route} (${p.reasons.join(', ')}): ${e.message}` : e.message);
+    if (!p || p.route === 'b' || kind.mp3) await jellyfinClues(name);
   } finally {
-    if (p.route === 'b') await stop(p.playId);
+    if (p?.route === 'b') await stop(p.playId);
+  }
+}
+
+// ---------------------------------------------------------------- clues when Jellyfin is slow or fails
+
+const redact = (t) => t.replace(/(api_key|ApiKey|Token)(=|=")[^&\s"]+/gi, '$1$2***');
+
+/**
+ * After a failure that went through Jellyfin: the end of its newest FFmpeg log and its recent
+ * errors, read through its API (read only), so the report itself says why. Full copies in logs\verify.
+ */
+async function jellyfinClues(name) {
+  const key = env.JELLYFIN_ADMIN_API_KEY;
+  if (!key) return info(`${name} (Jellyfin logs)`, 'JELLYFIN_ADMIN_API_KEY not in .env: open Jellyfin > Dashboard > Logs yourself');
+  try {
+    const list = await jfFetch('/System/Logs', { token: key, timeoutMs: 10000 }).then((r) => r.json());
+    const newest = (re) => list.filter((l) => re.test(l.Name)).sort((x, y) => String(y.DateModified).localeCompare(String(x.DateModified)))[0];
+    const read = async (l) => redact(await jfFetch(`/System/Logs/Log?name=${encodeURIComponent(l.Name)}`, { token: key, timeoutMs: 20000 }).then((r) => r.text()));
+    fs.mkdirSync(OUT, { recursive: true });
+    const ff = newest(/^FFmpeg\./i);
+    if (ff) {
+      const text = await read(ff);
+      fs.writeFileSync(path.join(OUT, `us1-jellyfin-${ff.Name}`), text);
+      const last = text.split(/\r?\n/).filter((l) => l.trim()).slice(-8);
+      info(`${name} (Jellyfin FFmpeg log)`, `${ff.Name}, ${ff.DateModified}; copied to logs\\verify. Last lines:`);
+      for (const l of last) info('     |', l.slice(0, 220));
+    } else info(`${name} (Jellyfin FFmpeg log)`, 'none: Jellyfin did not start FFmpeg for this request');
+    const srv = newest(/^log_/i);
+    if (srv) {
+      const errs = (await read(srv)).split(/\r?\n/).filter((l) => /\[(ERR|WRN|FTL)\]/.test(l)).slice(-6);
+      info(`${name} (Jellyfin errors)`, `${srv.Name}: ${errs.length ? 'the last ones:' : 'none recent'}`);
+      for (const l of errs) info('     |', l.slice(0, 220));
+    }
+  } catch (e) {
+    info(`${name} (Jellyfin logs)`, `could not read them: ${e.message}`);
   }
 }
 
@@ -235,8 +290,8 @@ const isMp3 = (b) => (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) || (b[0] 
 
 async function routeA(name, p, { mp3 = false } = {}) {
   const t0 = performance.now();
-  const res = await fetch(abs(p.stream.url), { headers: { Range: 'bytes=0-262143' }, signal: AbortSignal.timeout(60000) });
-  const head = Buffer.from(await res.arrayBuffer());
+  const res = await at('route a, first 256 KB', () => fetch(abs(p.stream.url), { headers: { Range: 'bytes=0-262143' }, signal: AbortSignal.timeout(60000) }));
+  const head = Buffer.from(await at('route a, first 256 KB', () => res.arrayBuffer()));
   const ms = performance.now() - t0;
   const type = res.headers.get('content-type');
   if ((res.status === 206 || res.status === 200) && head.length > 0) pass(name, `route a: ${res.status}, ${type}, ${(head.length / 1024).toFixed(0)} KB in ${sec(ms)}`);
@@ -245,31 +300,40 @@ async function routeA(name, p, { mp3 = false } = {}) {
     if (p.stream.mime === 'audio/mpeg' && p.reasons.includes('audio_codec') && isMp3(head)) pass(`${name} (MP3)`, 'converted to MP3 by Jellyfin as it streams (contract 4.1)');
     else fail(`${name} (MP3)`, `mime ${p.stream.mime}, reasons ${p.reasons.join(', ')}, MP3 data: ${isMp3(head)}`);
   }
-  const idm = await fetch(abs(p.stream.url), { headers: { 'User-Agent': 'IDM/6.42', Range: 'bytes=0-99' }, signal: AbortSignal.timeout(10000) });
-  await idm.arrayBuffer();
+  const idm = await at('route a, as IDM', async () => {
+    const r = await fetch(abs(p.stream.url), { headers: { 'User-Agent': 'IDM/6.42', Range: 'bytes=0-99' }, signal: AbortSignal.timeout(10000) });
+    await r.arrayBuffer();
+    return r;
+  });
   if (idm.status !== 403) fail(`${name} (a download program)`, `HTTP ${idm.status}, expected 403`);
 }
 
 /** fmp4: HEVC must come as fragmented MP4 (an EXT-X-MAP line), which is what the iPhone plays. */
 async function routeB(name, p, { keep = false, fmp4 = false } = {}) {
   const t0 = performance.now();
-  const list = await req(abs(p.stream.url), { timeoutMs: 60000 });
-  if (list.status !== 200 || !list.text.startsWith('#EXTM3U')) return fail(name, `route b list: HTTP ${list.status}`);
+  const list = await at('route b list (Jellyfin starting FFmpeg)', () => req(abs(p.stream.url), { timeoutMs: 60000 }));
+  if (list.status !== 200 || !list.text.startsWith('#EXTM3U')) {
+    fail(name, `route b list: HTTP ${list.status} ${list.json?.error?.code ?? ''}`);
+    return void (await jellyfinClues(name));
+  }
   if (/api_key|ApiKey/i.test(list.text)) fail(`${name} list`, 'carries the Jellyfin key');
   const lines = list.text.split(/\r?\n/);
   const map = lines.find((l) => l.startsWith('#EXT-X-MAP'));
   const segs = lines.filter((l) => l && !l.startsWith('#'));
   const first = segs[0];
   if (!first) return fail(name, 'route b list without segments');
-  const fetchUri = (u) => timedGet(new URL(u, abs(p.stream.url)).href, { timeoutMs: 60000 });
+  const fetchUri = (u, label = 'route b segment') => at(label, () => timedGet(new URL(u, abs(p.stream.url)).href, { timeoutMs: 60000 }));
   if (map) {
-    const init = fetchUri(/URI="([^"]+)"/.exec(map)?.[1] ?? '');
+    const init = fetchUri(/URI="([^"]+)"/.exec(map)?.[1] ?? '', 'route b fMP4 init');
     const r = await init;
     if (r.status !== 200) fail(`${name} (fMP4 init)`, `HTTP ${r.status}`);
   }
-  const s = await fetchUri(first);
+  const s = await fetchUri(first, 'route b first segment');
   if (s.status === 200 && s.bytes > 0) pass(name, `route b: list and first segment from Jellyfin in ${sec(performance.now() - t0)}${map ? ' (fMP4, HEVC kept as it is)' : ' (MPEG-TS)'}, ${segs.length} segments`);
-  else fail(name, `route b first segment: HTTP ${s.status}`);
+  else {
+    fail(name, `route b first segment: HTTP ${s.status}`);
+    await jellyfinClues(name);
+  }
   if (fmp4 && !map) fail(`${name} (HEVC)`, 'the list has no EXT-X-MAP: HEVC must come as fragmented MP4 for the iPhone');
   if (keep) return { segs, fetchUri };
   await stop(p.playId);
@@ -281,14 +345,14 @@ async function routeB(name, p, { keep = false, fmp4 = false } = {}) {
 }
 
 async function routeC(name, p) {
-  const r = await timedGet(p.external.url, { headers: { 'User-Agent': VLC_UA, Range: 'bytes=0-262143' }, maxBytes: 262144, timeoutMs: 20000 });
+  const r = await at('route c, the file for VLC', () => timedGet(p.external.url, { headers: { 'User-Agent': VLC_UA, Range: 'bytes=0-262143' }, maxBytes: 262144, timeoutMs: 20000 }));
   const intentOk = p.external.android.includes('package=org.videolan.vlc') && p.external.android.includes(encodeURIComponent('/get-vlc?item='));
   if ((r.status === 206 || r.status === 200) && r.bytes > 0 && intentOk) pass(name, `route c (${p.reasons.join(', ')}): VLC gets the file (${r.status}), Android link falls back to /get-vlc`);
   else fail(name, `route c: VLC link HTTP ${r.status}${intentOk ? '' : ', Android link malformed'}`);
 }
 
 async function subtitles(c) {
-  const r = await play(c.item, PHONES.android);
+  const r = await at('POST /api/play', () => play(c.item, PHONES.android));
   if (r.status !== 200) return fail('  text subtitles', `HTTP ${r.status}`);
   const p = r.json;
   const sub = p.subtitles.find((s) => s.text && s.vtt);
@@ -307,7 +371,7 @@ async function longPause() {
   heading('Route b after a pause of more than 90 seconds (contract 5.5)');
   const mkv = sheet.find((s) => s.kind.key === 'mkv');
   if (!mkv) return warn('Long pause', 'no MKV file with DTS or AC-3: skipped');
-  const r = await play(mkv.chosen.item, PHONES.android);
+  const r = await at('POST /api/play', () => play(mkv.chosen.item, PHONES.android));
   if (r.status !== 200 || r.json.route !== 'b') return warn('Long pause', `route ${r.json?.route ?? r.status}: skipped`);
   const p = r.json;
   try {
@@ -357,7 +421,7 @@ async function main() {
   await ready();
   await browsing();
   await independentTest();
-  if (LONG) await longPause();
+  if (LONG) await longPause().catch((e) => fail('  after the pause', e.message));
   else info('Route b after a long pause', 'not run (add -Long, about 2 minutes)');
   writeSheet();
 }
