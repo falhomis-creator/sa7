@@ -252,6 +252,8 @@ async function onePhone(kind, c, phone, caps) {
 
 // ---------------------------------------------------------------- clues when Jellyfin is slow or fails
 
+const STARTED = Date.now();
+const shownErrors = new Set();
 const redact = (t) => t.replace(/(api_key|ApiKey|Token)(=|=")[^&\s"]+/gi, '$1$2***');
 
 /**
@@ -270,14 +272,27 @@ async function jellyfinClues(name) {
     if (ff) {
       const text = await read(ff);
       fs.writeFileSync(path.join(OUT, `us1-jellyfin-${ff.Name}`), text);
-      const last = text.split(/\r?\n/).filter((l) => l.trim()).slice(-8);
-      info(`${name} (Jellyfin FFmpeg log)`, `${ff.Name}, ${ff.DateModified}; copied to logs\\verify. Last lines:`);
-      for (const l of last) info('     |', l.slice(0, 220));
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      // What matters: the command (how Jellyfin cut the segments), the streams, and where it stopped.
+      const head = lines.filter((l) => /ffmpeg(\.exe)?"?\s+-|^\s*(Input|Output) #|^\s*Stream #/.test(l)).slice(0, 12);
+      const progress = lines.filter((l) => /^frame=|^size=/.test(l.trim()));
+      info(`${name} (Jellyfin FFmpeg log)`, `${ff.Name}; copied to logs\\verify:`);
+      const show = new Set([...head, ...progress.slice(-1), ...lines.slice(-2).filter((l) => !/^frame=|^size=/.test(l.trim()))]);
+      for (const l of show) info('     |', l.slice(0, 400));
     } else info(`${name} (Jellyfin FFmpeg log)`, 'none: Jellyfin did not start FFmpeg for this request');
     const srv = newest(/^log_/i);
     if (srv) {
-      const errs = (await read(srv)).split(/\r?\n/).filter((l) => /\[(ERR|WRN|FTL)\]/.test(l)).slice(-6);
-      info(`${name} (Jellyfin errors)`, `${srv.Name}: ${errs.length ? 'the last ones:' : 'none recent'}`);
+      // Only errors from this run, and each one once (older ones are not about this request).
+      const since = STARTED - 60_000;
+      const errs = (await read(srv))
+        .split(/\r?\n/)
+        .filter((l) => /\[(ERR|WRN|FTL)\]/.test(l))
+        .filter((l) => {
+          const t = /^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d+) ([+-]\d\d:\d\d)\]/.exec(l);
+          return t !== null && Date.parse(`${t[1]}T${t[2]}${t[3]}`) >= since && !shownErrors.has(l) && shownErrors.add(l);
+        })
+        .slice(-6);
+      info(`${name} (Jellyfin errors)`, `${srv.Name}: ${errs.length ? 'new during this run:' : 'none new during this run'}`);
       for (const l of errs) info('     |', l.slice(0, 220));
     }
   } catch (e) {
