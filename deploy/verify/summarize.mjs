@@ -25,6 +25,7 @@ out.push('');
 
 const GATES = [
   ['jf-setup', 'T006 sa7-portal account and API key (from the terminal)'],
+  ['jf-configure', 'Jellyfin settings: LAN networks, libraries, no trickplay'],
   ['gate-sqlite', 'T008 SQLite and Arabic search'],
   ['gate-jellyfin', 'T007 Jellyfin probe (playback paths A/B/C, subtitles, images)'],
   ['gate-unc', 'T011 nginx reading the NAS (UNC path)'],
