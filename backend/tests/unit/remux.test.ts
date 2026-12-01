@@ -43,9 +43,13 @@ class FakeJellyfin implements JellyfinRemuxApi {
     if (this.down) throw new JellyfinError('unreachable', 'connect ECONNREFUSED');
     this.infos.push(r);
     const ps = `ps${++this.sessionNo}`;
+    // What 12.4 did on the server (T058): direct stream off -> a single-file stream, not HLS.
+    if (r.enableDirectStream === false) {
+      return { PlaySessionId: ps, MediaSources: [{ Id: ITEM, TranscodingSubProtocol: 'http', TranscodingUrl: `/videos/${ITEM}/stream?MediaSourceId=${ITEM}&PlaySessionId=${ps}&TranscodeReasons=DirectPlayError&api_key=${KEY}` }] };
+    }
     return {
       PlaySessionId: ps,
-      MediaSources: [{ Id: ITEM, TranscodingUrl: `/videos/${ITEM}/master.m3u8?${BASE.replace('ps1', ps).replace(/TranscodeReasons=[^&]*/, `TranscodeReasons=${encodeURIComponent(this.reasons)}`)}&api_key=${KEY}` }],
+      MediaSources: [{ Id: ITEM, TranscodingSubProtocol: 'hls', TranscodingUrl: `/videos/${ITEM}/master.m3u8?${BASE.replace('ps1', ps).replace(/TranscodeReasons=[^&]*/, `TranscodeReasons=${encodeURIComponent(this.reasons)}`)}&api_key=${KEY}` }],
     };
   }
   async stream(p: string): Promise<Response> {
@@ -64,7 +68,7 @@ describe('jellyfin/sessions.ts', () => {
   it('asks for an HLS remux only: no direct play, picture copied, sound to stereo AAC (R7)', async () => {
     const jf = new FakeJellyfin();
     const s = await startRemux(jf, { itemId: ITEM, sourceId: ITEM, audioIndex: 2, startS: 90, hevc: false });
-    expect(jf.infos[0]).toMatchObject({ mediaSourceId: ITEM, startTimeTicks: 900_000_000, audioStreamIndex: 2, subtitleStreamIndex: null, enableDirectPlay: false, enableDirectStream: false, enableTranscoding: true });
+    expect(jf.infos[0]).toMatchObject({ mediaSourceId: ITEM, startTimeTicks: 900_000_000, audioStreamIndex: 2, subtitleStreamIndex: null, enableDirectPlay: false, enableDirectStream: true, enableTranscoding: true });
     expect(jf.infos[0]?.deviceProfile).toMatchObject({ DirectPlayProfiles: [], TranscodingProfiles: [{ Container: 'ts', VideoCodec: 'h264', AudioCodec: 'aac', Protocol: 'hls', MaxAudioChannels: '2' }] });
     expect(s).toEqual({ path: `/videos/${ITEM}/master.m3u8`, dir: `/videos/${ITEM}/`, query: expect.any(String), playSessionId: 'ps1' });
     expect(s.query).not.toContain(KEY);
@@ -89,6 +93,15 @@ describe('jellyfin/sessions.ts', () => {
     await expect(startRemux(jf, { itemId: ITEM, sourceId: ITEM, audioIndex: null, startS: 0, hevc: false })).rejects.toThrow('NotAllowed');
     jf.playbackInfo = async () => ({ PlaySessionId: 'x', MediaSources: [{ Id: ITEM, TranscodingUrl: 'http://evil.example/videos/x/master.m3u8' }] });
     await expect(startRemux(jf, { itemId: ITEM, sourceId: ITEM, audioIndex: null, startS: 0, hevc: false })).rejects.toThrow();
+  });
+
+  it('HLS only: a single-file stream is refused at once, not read for a minute as a playlist (T058)', async () => {
+    const jf = new FakeJellyfin();
+    jf.playbackInfo = async () => ({ PlaySessionId: 'x', MediaSources: [{ Id: ITEM, TranscodingSubProtocol: 'http', TranscodingUrl: `/videos/${ITEM}/stream?TranscodeReasons=DirectPlayError` }] });
+    await expect(startRemux(jf, { itemId: ITEM, sourceId: ITEM, audioIndex: null, startS: 0, hevc: false })).rejects.toThrow('not HLS');
+    jf.playbackInfo = async () => ({ PlaySessionId: 'x', MediaSources: [{ Id: ITEM, TranscodingSubProtocol: 'http', TranscodingUrl: `/videos/${ITEM}/master.m3u8?x=1` }] });
+    await expect(startRemux(jf, { itemId: ITEM, sourceId: ITEM, audioIndex: null, startS: 0, hevc: false })).rejects.toThrow('not HLS');
+    expect(jf.requests).toEqual([]);
   });
 
   it('reads master then variant with the key in the header only, and rewrites the variant for the phone', async () => {

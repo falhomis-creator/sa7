@@ -19,7 +19,7 @@ if (!/^[0-9a-f]{32}$/.test(itemId)) {
 const env = readEnv();
 const dist = (p) => pathToFileURL(path.join(ROOT, 'backend', 'dist', p)).href;
 const { JellyfinClient } = await import(dist('jellyfin/client.js'));
-const { remuxProfile } = await import(dist('jellyfin/sessions.js'));
+const { remuxProfile, remuxRequest } = await import(dist('jellyfin/sessions.js'));
 
 const jf = new JellyfinClient({
   url: env.JELLYFIN_URL || 'http://127.0.0.1:8096',
@@ -48,11 +48,13 @@ try {
 
 const withProtocol = (profile, protocol) => ({ ...profile, TranscodingProfiles: profile.TranscodingProfiles.map((t) => ({ ...t, Protocol: protocol })) });
 const base = remuxProfile(false);
+// The backend's own question first (remuxRequest, when this build has it), then variants.
+const asked = (hevc) => (remuxRequest ? remuxRequest({ sourceId, audioIndex: null, startS: 0, hevc }) : { deviceProfile: remuxProfile(hevc) });
 const variants = [
-  ['as the backend asks (MPEG-TS)', { deviceProfile: base }],
-  ['as the backend asks (HEVC, fMP4)', { deviceProfile: remuxProfile(true) }],
-  ['Protocol "Hls"', { deviceProfile: withProtocol(base, 'Hls') }],
-  ['direct stream allowed', { deviceProfile: base, enableDirectStream: true }],
+  ['as the backend asks (MPEG-TS)', asked(false)],
+  ['as the backend asks (HEVC, fMP4)', asked(true)],
+  ['direct stream off (before T058)', { deviceProfile: base, enableDirectStream: false }],
+  ['direct stream on, Protocol "Hls"', { deviceProfile: withProtocol(base, 'Hls'), enableDirectStream: true }],
 ];
 
 heading(`PlaybackInfo for ${itemId}`);
@@ -64,7 +66,6 @@ for (const [label, v] of variants) {
       audioStreamIndex: null,
       subtitleStreamIndex: null,
       enableDirectPlay: false,
-      enableDirectStream: false,
       enableTranscoding: true,
       ...v,
     });
@@ -80,8 +81,9 @@ for (const [label, v] of variants) {
     const u = new URL(m.TranscodingUrl, 'http://jellyfin');
     const q = u.searchParams;
     const summary = `${u.pathname} · sub-protocol ${m.TranscodingSubProtocol} · container ${m.TranscodingContainer} · segment ${q.get('SegmentContainer') ?? '-'} · video ${q.get('VideoCodec')} · audio ${q.get('AudioCodec')} · reasons ${q.get('TranscodeReasons') ?? '-'}`;
-    if (/\.m3u8$/i.test(u.pathname)) pass(label, `HLS: ${summary}`);
-    else fail(label, `not HLS (a single file, which takes the whole film to arrive): ${summary}`);
+    const expectHls = !label.startsWith('direct stream off');
+    if (/\.m3u8$/i.test(u.pathname)) (expectHls ? pass : info)(label, `HLS: ${summary}`);
+    else (expectHls ? fail : info)(label, `not HLS (a single file, which takes the whole film to arrive): ${summary}`);
   } catch (e) {
     fail(label, e.message);
   }

@@ -9,7 +9,7 @@
 // lines keep only their two timing parameters.
 
 import { normalizeJellyfinId } from '../config.js';
-import { JellyfinError, parseTranscodingUrl, type JellyfinClient } from './client.js';
+import { JellyfinError, parseTranscodingUrl, type JellyfinClient, type PlaybackRequest } from './client.js';
 
 /** What route b needs from the Jellyfin client (a fake in the tests). */
 export type JellyfinRemuxApi = Pick<JellyfinClient, 'playbackInfo' | 'stream' | 'stopEncoding' | 'base'>;
@@ -56,23 +56,39 @@ export interface RemuxStart {
 /** Reasons in Jellyfin's TranscodeReasons that mean the picture itself would be encoded again. */
 const VIDEO_REASON = /Video(Codec|Profile|Level|BitDepth|Resolution|Framerate|Bitrate|RangeType)NotSupported|InterlacedVideoNotSupported|AnamorphicVideoNotSupported|RefFramesNotSupported/;
 
-export async function startRemux(
-  jf: JellyfinRemuxApi,
-  o: { itemId: string; sourceId: string; audioIndex: number | null; startS: number; hevc: boolean },
-): Promise<RemuxStart> {
-  const pi = await jf.playbackInfo(o.itemId, {
+/**
+ * The PlaybackInfo question for route b. enableDirectStream stays true: with it false, Jellyfin
+ * 12.4 answers with a single-file stream (/videos/<id>/stream, "DirectPlayError") instead of HLS
+ * (T058, deploy/verify/jf-hls.mjs on the server). Nothing is streamed directly anyway: the profile
+ * has no DirectPlayProfiles, so Jellyfin can only remux, and enableDirectPlay is false.
+ */
+export function remuxRequest(o: { sourceId: string; audioIndex: number | null; startS: number; hevc: boolean }): PlaybackRequest {
+  return {
     mediaSourceId: o.sourceId,
     startTimeTicks: Math.max(0, Math.floor(o.startS)) * 10_000_000,
     audioStreamIndex: o.audioIndex,
     subtitleStreamIndex: null,
     deviceProfile: remuxProfile(o.hevc),
     enableDirectPlay: false,
-    enableDirectStream: false,
+    enableDirectStream: true,
     enableTranscoding: true,
-  });
+  };
+}
+
+export async function startRemux(
+  jf: JellyfinRemuxApi,
+  o: { itemId: string; sourceId: string; audioIndex: number | null; startS: number; hevc: boolean },
+): Promise<RemuxStart> {
+  const pi = await jf.playbackInfo(o.itemId, remuxRequest(o));
   const source = (pi.MediaSources ?? []).find((m) => (m.Id ? normalizeJellyfinId(m.Id) : null) === o.sourceId) ?? pi.MediaSources?.[0];
   const t = source ? parseTranscodingUrl(source, jf.base.href) : null;
   if (!t) throw new JellyfinError('bad_response', `no HLS address from Jellyfin${pi.ErrorCode ? ` (${pi.ErrorCode})` : ''}`);
+  // HLS only. A single-file stream (/videos/<id>/stream) takes the whole film to arrive: read as a
+  // playlist it would keep the phone waiting until a timeout (T058, the first run on the server).
+  const sub = source?.TranscodingSubProtocol?.toLowerCase();
+  if (!/\.m3u8$/i.test(t.path) || (sub !== undefined && sub !== 'hls')) {
+    throw new JellyfinError('bad_response', `Jellyfin offered a single-file stream (${t.path}, ${sub ?? '?'}), not HLS`);
+  }
   // Constitution I: never encode the picture again. The sa7-portal account may not do it anyway;
   // this refuses the session before a single segment is asked for if Jellyfin would try.
   const reasons = t.params.get('TranscodeReasons') ?? '';
