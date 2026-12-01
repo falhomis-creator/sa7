@@ -54,6 +54,7 @@ src/
   jellyfin/schedule.ts  متى تعمل المزامنة: عند الإقلاع، كل 15 دقيقة، ليلاً 04:00 بتوقيت اليمن
   settings/read.ts    قراءة قيمة من جدول الإعدادات بقيمة افتراضية
   cli/sync.ts         مزامنة واحدة الآن مع ملخص الفهرس
+  cli/catalog.ts      قائمة الأعمال حسب الشارة أو التوافق ولماذا أخذتها (للقراءة فقط)
   cli/jf-check.ts     فحص الاتصال بـ Jellyfin على السيرفر، للقراءة فقط
   db/migrations/   ملفات SQL (001_init.sql = جداول الأساس)
   cli/migrate.ts   أداة سطر الأوامر (npm run migrate)
