@@ -8,6 +8,9 @@
 // - Touches nothing else: no other user, library or server setting is changed.
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pass, fail, warn, info, heading, finish, prompt, readEnv, setEnv, jfJson, jfFetch, JF_URL } from './lib/common.mjs';
 
 const GATE = 'jf-setup';
@@ -67,21 +70,35 @@ async function main() {
   const adminName = (process.env.SA7_JF_ADMIN_USER ?? (await prompt('Jellyfin ADMIN user name: '))).trim();
   const adminPw = process.env.SA7_JF_ADMIN_PASSWORD ?? (await prompt(`Password for ${adminName} (hidden): `, { hidden: true }));
   delete process.env.SA7_JF_ADMIN_USER;
+  // Jellyfin may compare names case-sensitively; take the exact spelling from its own database.
+  let signInName = adminName;
+  try {
+    const dbFile = path.join(process.env.LOCALAPPDATA || '', 'jellyfin', 'data', 'jellyfin.db');
+    if (fs.existsSync(dbFile)) {
+      const db = new DatabaseSync(dbFile, { readOnly: true });
+      const row = db.prepare('SELECT Username FROM Users WHERE lower(Username) = lower(?)').get(adminName);
+      db.close();
+      if (row && row.Username !== adminName) {
+        signInName = row.Username;
+        info('User name', `using the exact spelling "${signInName}"`);
+      }
+    }
+  } catch {}
   delete process.env.SA7_JF_ADMIN_PASSWORD;
   let admin;
   try {
-    admin = await jfJson('/Users/AuthenticateByName', { method: 'POST', body: { Username: adminName, Pw: adminPw } });
+    admin = await jfJson('/Users/AuthenticateByName', { method: 'POST', body: { Username: signInName, Pw: adminPw } });
   } catch (e) {
     fail('Admin sign-in', e.status === 401 ? 'wrong name or password (check Caps Lock and that the keyboard is English; list names with: node deploy\\verify\\jf-users.mjs)' : e.message);
     return 1;
   }
   const at = admin.AccessToken;
   if (!admin.User?.Policy?.IsAdministrator) {
-    fail('Admin sign-in', `${adminName} is not an administrator`);
+    fail('Admin sign-in', `${signInName} is not an administrator`);
     await jfFetch('/Sessions/Logout', { method: 'POST', token: at }).catch(() => {});
     return 1;
   }
-  pass('Admin sign-in', adminName);
+  pass('Admin sign-in', signInName);
 
   try {
     // ---------------------------------------------------------------- the account
