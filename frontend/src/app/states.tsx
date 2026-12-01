@@ -1,7 +1,9 @@
-// T028 — Loading, error and empty states, shared by every page.
+// T028 — Loading, error and empty states, shared by every page. T056: each kind of failure has its
+// own picture, hint and way out (errorLook).
 import type { ReactNode } from 'react';
 import { ApiError } from '../lib/api';
-import { RetryIcon } from './icons';
+import { Link } from 'react-router';
+import { AlertIcon, ClockIcon, MissingIcon, OfflineIcon, PauseCircleIcon, RetryIcon } from './icons';
 
 /** Grey block that pulses while content loads. */
 export function Skeleton({ className = '' }: { className?: string }) {
@@ -50,21 +52,70 @@ export function Spinner({ label = 'جارٍ التحميل…' }: { label?: stri
   );
 }
 
+/** How a failure looks: the picture, the headline, a hint that adds to it (never repeats it), and what can be done (T056). */
+export interface ErrorLook {
+  icon: 'offline' | 'slow' | 'stopped' | 'missing' | 'error';
+  /** The backend's own words (contract 7), or the supervisor's text in maintenance. */
+  title: string;
+  hint: string | null;
+  retry: boolean;
+  /** Offer the way to the home page (the thing asked for is gone). */
+  home: boolean;
+}
+
+const KEEP_BROWSING = 'التصفح والبحث يعملان كالمعتاد.';
+
+export function errorLook(error: unknown): ErrorLook {
+  if (!(error instanceof ApiError)) return { icon: 'error', title: 'حدث خطأ، حاول مرة أخرى.', hint: null, retry: true, home: false };
+  const look = (icon: ErrorLook['icon'], hint: string | null, retry = true, home = false): ErrorLook => ({ icon, title: error.message, hint, retry, home });
+  switch (error.code) {
+    case 'NETWORK':
+      return look('offline', 'وإن كنت متصلاً فقد يكون السيرفر متوقفاً لحظات.');
+    // their own messages already say what to do (lib/api.ts, contract 7)
+    case 'TIMEOUT':
+    case 'RATE_LIMITED':
+      return look('slow', null);
+    case 'MAINTENANCE':
+      return look('stopped', 'نعود قريباً.');
+    case 'JELLYFIN_DOWN':
+    case 'NAS_DOWN':
+      return look('stopped', `${KEEP_BROWSING} وحين يعود التشغيل اضغط «حاول مرة أخرى».`);
+    case 'NOT_FOUND':
+      return look('missing', 'ربما نُقل أو أخفاه المشرف. ابحث عنه باسمه أو ارجع إلى الرئيسية.', false, true);
+    case 'FILE_MISSING':
+      return look('missing', 'ملفه غير موجود الآن على السيرفر. جرّب لاحقاً، أو اختر عملاً آخر.', true, true);
+    default:
+      return look('error', null);
+  }
+}
+
+const ERROR_ICONS = { offline: OfflineIcon, slow: ClockIcon, stopped: PauseCircleIcon, missing: MissingIcon, error: AlertIcon } as const;
+
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  const message = error instanceof ApiError ? error.message : 'حدث خطأ، حاول مرة أخرى.';
+  const l = errorLook(error);
+  const Icon = ERROR_ICONS[l.icon];
   return (
-    <div role="alert" className="mx-auto flex max-w-sm flex-col items-center gap-4 py-12 text-center">
-      <p className="text-muted">{message}</p>
-      {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="inline-flex items-center gap-2 rounded-full bg-surface-2 px-5 py-2.5 font-medium hover:bg-line"
-        >
-          <RetryIcon className="size-5" />
-          حاول مرة أخرى
-        </button>
-      )}
+    <div role="alert" className="mx-auto flex max-w-sm flex-col items-center gap-3 py-12 text-center">
+      <Icon className="size-10 text-faint" />
+      <p className="text-lg font-medium">{l.title}</p>
+      {l.hint && <p className="text-sm text-muted">{l.hint}</p>}
+      <div className="mt-1 flex flex-wrap justify-center gap-3">
+        {l.retry && onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="inline-flex items-center gap-2 rounded-full bg-surface-2 px-5 py-2.5 font-medium hover:bg-line"
+          >
+            <RetryIcon className="size-5" />
+            حاول مرة أخرى
+          </button>
+        )}
+        {l.home && (
+          <Link to="/" className="inline-flex items-center gap-2 rounded-full bg-surface-2 px-5 py-2.5 font-medium hover:bg-line">
+            إلى الرئيسية
+          </Link>
+        )}
+      </div>
     </div>
   );
 }

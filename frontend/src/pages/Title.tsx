@@ -9,6 +9,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { BackIcon, PlayIcon } from '../app/icons';
 import { EmptyState, ErrorState, Skeleton } from '../app/states';
+import { HIGH_BITRATE, HighBitrateMark, HighBitrateNote } from '../components/HighBitrate';
 import { badgeText, VlcCone } from '../components/BadgeChips';
 import { imageUrl, Poster } from '../components/Poster';
 import { ApiError, api } from '../lib/api';
@@ -202,10 +203,16 @@ function PlayArea({ t, source, onSource }: { t: TitleDetail; source: string | nu
               className={`rounded-full px-3 py-1 text-sm ${f === file ? 'bg-surface-2 text-ink ring-1 ring-accent' : 'bg-surface text-muted ring-1 ring-line'}`}
             >
               {versionLabel(f, t.files)}
+              {f.highBitrate && (
+                <span className="ms-1.5">
+                  <HighBitrateMark />
+                </span>
+              )}
             </button>
           ))}
         </div>
       )}
+      {file.highBitrate && <HighBitrateNote lighter={lighterThan(t.files, onSource)} />}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
         {file.audio.length > 0 && (
           <>
@@ -230,6 +237,13 @@ function PlayArea({ t, source, onSource }: { t: TitleDetail; source: string | nu
       )}
     </section>
   );
+}
+
+/** FR-108: a version the speed ceiling is enough for, to offer instead of a heavy one. */
+function lighterThan(files: FileInfo[], onSource: (s: string | null) => void): { label: string; choose: () => void } | undefined {
+  const f = files.find((x) => !x.highBitrate);
+  if (!f) return undefined;
+  return { label: versionLabel(f, files), choose: () => onSource(f === files[0] ? null : f.sourceId) };
 }
 
 function Overview({ text }: { text: string }) {
@@ -320,7 +334,9 @@ function EpisodeThumb({ id, tag, number }: { id: string; tag: string | null; num
 
 function EpisodeRow({ e }: { e: EpisodeInfo }) {
   const { number, name } = episodeTitle(e);
-  const label = [number ? `الحلقة ${number}` : '', name ?? '', duration(e.runtimeS), e.compat === 'vlc' ? 'يعمل في VLC' : ''].filter(Boolean).join('، ');
+  const label = [number ? `الحلقة ${number}` : '', name ?? '', duration(e.runtimeS), e.compat === 'vlc' ? 'يعمل في VLC' : '', e.highBitrate ? HIGH_BITRATE : '']
+    .filter(Boolean)
+    .join('، ');
   return (
     <Link to={watchPath(e.id)} aria-label={`تشغيل ${label}`} className="group flex items-center gap-3 rounded-card bg-surface p-2 ring-1 ring-line hover:ring-accent/60">
       <div className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-md bg-surface-2 sm:w-36">
@@ -343,6 +359,7 @@ function EpisodeRow({ e }: { e: EpisodeInfo }) {
               <VlcCone className="size-3.5" />
             </span>
           )}
+          {e.highBitrate && <HighBitrateMark />}
         </p>
       </div>
     </Link>

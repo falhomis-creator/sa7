@@ -685,3 +685,25 @@ describe('VLC from a page that plays (FR-106)', () => {
 function C2(): PlayResponse {
   return response({ n: 2, route: 'c', reasons: ['prefer_external'] });
 }
+
+describe('high bitrate (FR-108)', () => {
+  it('the player says it under the picture', async () => {
+    serve(response({ warnings: ['high_bitrate'] }));
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    expect(screen.getByRole('note').textContent).toContain('جودة عالية وقد تتقطع');
+  });
+
+  it('VLC too: the network is the same for it', async () => {
+    serve(response({ route: 'c', reasons: ['video_codec'], warnings: ['high_bitrate'] }));
+    open();
+    expect((await screen.findByRole('note')).textContent).toContain('جودة عالية وقد تتقطع');
+  });
+
+  it('nothing for a light file', async () => {
+    serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+});

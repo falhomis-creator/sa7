@@ -217,3 +217,58 @@ describe('back', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'رجوع' })).toBeTruthy());
   });
 });
+
+describe('high bitrate (FR-108): said before playing', () => {
+  const heavy = (more: Partial<FileInfo> = {}) => file({ sourceId: 'a'.repeat(32), quality: '1080p', container: 'mkv', compat: 'remux', highBitrate: true, ...more });
+  const light = file({ sourceId: 'b'.repeat(32), quality: '720p', container: 'mp4', compat: 'web' });
+
+  it('the only version is heavy: the warning under the play button', async () => {
+    serve({ [MOVIE]: detail({ files: [heavy()] }) });
+    open(`/title/${MOVIE}`);
+    const note = await screen.findByRole('note');
+    expect(note.textContent).toContain('جودة عالية وقد تتقطع');
+    expect(within(note).queryByRole('button')).toBeNull();
+  });
+
+  it('a lighter version exists: the warning offers it, and choosing it clears the warning', async () => {
+    serve({ [MOVIE]: detail({ files: [heavy(), light] }) });
+    const router = open(`/title/${MOVIE}`);
+    const group = await screen.findByRole('group', { name: 'النسخة' });
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['1080p · MKVقد تتقطع', '720p · MP4']);
+    fireEvent.click(within(screen.getByRole('note')).getByRole('button', { name: 'جرّب نسخة 720p · MP4' }));
+    expect(router.state.location.search).toBe(`?source=${'b'.repeat(32)}`);
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('two heavy versions and a light one: the light one is offered, not the other heavy one', async () => {
+    const uhd = heavy({ sourceId: 'c'.repeat(32), quality: '4K', container: 'mkv' });
+    serve({ [MOVIE]: detail({ files: [uhd, heavy(), light] }) });
+    open(`/title/${MOVIE}`);
+    const note = await screen.findByRole('note');
+    expect(within(note).getByRole('button').textContent).toBe('جرّب نسخة 720p · MP4');
+  });
+
+  it('a light version says nothing', async () => {
+    serve({ [MOVIE]: detail({ files: [light] }) });
+    open(`/title/${MOVIE}`);
+    await screen.findByRole('link', { name: 'تشغيل' });
+    expect(screen.queryByRole('note')).toBeNull();
+    expect(screen.queryByText('قد تتقطع')).toBeNull();
+  });
+
+  it('a heavy episode is marked in its row, and said to screen readers', async () => {
+    const eps: SeasonEpisodes = { ...EPISODES[S1] as SeasonEpisodes, items: [ep(1, S1, { highBitrate: true }), ep(2, S1)] };
+    const saved = EPISODES[S1];
+    EPISODES[S1] = eps;
+    try {
+      serve({ [SERIES]: SERIES_DETAIL });
+      open(`/title/${SERIES}`);
+      const links = await screen.findAllByRole('link', { name: /^تشغيل الحلقة/ });
+      expect(links[0]?.textContent).toContain('قد تتقطع');
+      expect(links[0]?.getAttribute('aria-label')).toContain('جودة عالية وقد تتقطع');
+      expect(links[1]?.textContent).not.toContain('قد تتقطع');
+    } finally {
+      EPISODES[S1] = saved as SeasonEpisodes;
+    }
+  });
+});

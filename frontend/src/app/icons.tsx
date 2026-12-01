@@ -38,3 +38,17 @@ export const BackIcon = (p: P) => (
   <svg {...base(p)}><path d="m9 6 6 6-6 6" /></svg>
 );
 
+
+// T056: the error states (OfflineIcon above serves them too)
+export const ClockIcon = (p: P) => (
+  <svg {...base(p)}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+);
+export const PauseCircleIcon = (p: P) => (
+  <svg {...base(p)}><circle cx="12" cy="12" r="9" /><path d="M10 9v6M14 9v6" /></svg>
+);
+export const MissingIcon = (p: P) => (
+  <svg {...base(p)}><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v4h4" /><path d="m9.5 12.5 5 5M14.5 12.5l-5 5" /></svg>
+);
+export const AlertIcon = (p: P) => (
+  <svg {...base(p)}><path d="M12 3 2.5 20h19z" /><path d="M12 10v4" /><circle cx="12" cy="17" r="0.6" fill="currentColor" /></svg>
+);

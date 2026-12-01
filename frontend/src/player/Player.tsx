@@ -24,6 +24,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { playerPref, setPlayerPref } from '../device/store';
 import { BackIcon, PlayIcon } from '../app/icons';
 import { ErrorState, Skeleton, Spinner } from '../app/states';
+import { HighBitrateNote } from '../components/HighBitrate';
 import type { Caps, PlayRequest, PlayResponse } from '../lib/types';
 import { browserCaps } from './capabilities';
 import { copyText, openExternal } from './external';
@@ -191,6 +192,11 @@ function External({ play, caps, again, waiting, pref, choosePref }: Shared & { p
     <div className="mx-auto max-w-lg space-y-5 py-6 text-center">
       <Heading play={play} />
       <p className="text-muted">{why}</p>
+      {play.warnings.includes('high_bitrate') && (
+        <div className="text-start">
+          <HighBitrateNote />
+        </div>
+      )}
       {phone ? (
         <>
           <button
@@ -469,6 +475,7 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Sh
       </div>
 
       <Heading play={play} />
+      {play.warnings.includes('high_bitrate') && <HighBitrateNote />}
 
       {play.audio.length > 1 && (
         <Choices label="الصوت">
