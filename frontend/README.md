@@ -31,7 +31,7 @@ src/
   app/                الهيكل: الشريط العلوي، الشريط السفلي، البحث، المسارات، وحالات التحميل والخطأ والفراغ (states.tsx: لكل نوع خطأ صورته وتلميحه وطريقه، errorLook)
   components/         البطاقة (Poster، BadgeChips، TitleCardView)، والصف الأفقي PosterRow، وتنبيه «جودة عالية وقد تتقطع» (HighBitrate)
   pages/              الصفحات
-  player/             المشغل (Player.tsx على /watch/:id)، وطلبات التشغيل (play.ts)، وفتح VLC (external.ts)، وكشف قدرات المتصفح (capabilities.ts). hls.js (نسخته الخفيفة) يُحمَّل فقط حين يحتاجه المسار ب
+  player/             المشغل (Player.tsx على /watch/:id)، وطلبات التشغيل (play.ts)، وفتح VLC (external.ts)، وكشف قدرات المتصفح (capabilities.ts)، والمشغل الصوتي (AudioPlayer.tsx: الشريط فوق التنقل، وaudioQueue.ts: قائمة تشغيل تستمر والشاشة مطفأة). hls.js (نسخته الخفيفة) يُحمَّل فقط حين يحتاجه المسار ب
   device/             بيانات الجهاز في localStorage (المفتاح sa7.device): تفضيل VLC الآن، والمتابعة والمفضلة لاحقاً
   lib/                عميل الواجهة البرمجية، أنواع العقد، إعدادات TanStack Query، تنسيق الأرقام والمعدود (format.ts)
 public/fonts/         الخط ورخصته

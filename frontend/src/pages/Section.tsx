@@ -11,6 +11,8 @@ import { TitleCardView } from '../components/TitleCardView';
 import { ApiError, api } from '../lib/api';
 import { counted, TITLES } from '../lib/format';
 import type { SectionPage, SectionSort } from '../lib/types';
+import { PlayIcon } from '../app/icons';
+import { cardToItem, sectionLoader, useAudio } from '../player/AudioPlayer';
 
 export const SORTS: { value: SectionSort; label: string }[] = [
   { value: 'added', label: 'الأحدث' },
@@ -37,6 +39,7 @@ export default function Section() {
   const raw = params.get('sort');
   const sort: SectionSort = isSort(raw) ? raw : 'added';
   const q = useInfiniteQuery({ ...sectionQuery(id, sort), enabled: /^\d{1,9}$/.test(id) });
+  const audio = useAudio();
 
   const sentinel = useRef<HTMLDivElement>(null);
   const { hasNextPage, isFetchingNextPage, fetchNextPage, isFetchNextPageError } = q;
@@ -72,6 +75,17 @@ export default function Section() {
       <header className="flex flex-wrap items-end gap-x-3 gap-y-1">
         {first ? <h1 className="text-xl font-bold">{first.section.name}</h1> : <Skeleton className="h-7 w-40" />}
         {first && <p className="text-sm text-muted">{counted(first.total, TITLES)}</p>}
+        {first?.section.kind === 'audio' && items.length > 0 && audio && (
+          <button
+            type="button"
+            // T057, FR-109: the whole section in the order shown, in the audio bar
+            onClick={() => audio.play(items.map((c) => cardToItem(c, first.section.name)), 0, sectionLoader(id, sort, q.data?.pages.at(-1)?.nextOffset ?? null))}
+            className="ms-auto inline-flex items-center gap-2 rounded-full bg-accent px-5 py-2 font-bold text-accent-ink hover:brightness-110"
+          >
+            <PlayIcon className="size-4" />
+            تشغيل الكل
+          </button>
+        )}
       </header>
 
       <div role="group" aria-label="ترتيب الأعمال" className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4">

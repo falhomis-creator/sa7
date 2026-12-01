@@ -20,12 +20,13 @@
 //     "شغّل دائماً في VLC على هذا الجهاز" saves the choice on the phone (device/store.ts), and every
 //     request then asks for VLC first. Both have the way back to the browser.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { playerPref, setPlayerPref } from '../device/store';
 import { BackIcon, PlayIcon } from '../app/icons';
 import { ErrorState, Skeleton, Spinner } from '../app/states';
 import { HighBitrateNote } from '../components/HighBitrate';
 import type { Caps, PlayRequest, PlayResponse } from '../lib/types';
+import { useAudio } from './AudioPlayer';
 import { browserCaps } from './capabilities';
 import { copyText, openExternal } from './external';
 import { externalReason, srclang, startPlay, stopPlay, streamStatus } from './play';
@@ -162,8 +163,19 @@ function Player({ id, sourceId, startS }: { id: string; sourceId: string | null;
   }
   if (answer.kind === 'error') return <ErrorState error={answer.error} onRetry={() => again({})} />;
   const shared = { caps, again, waiting, pref, choosePref };
+  // T057, FR-109: a song (a shared /watch link) belongs in the audio bar, which goes on with the screen off
+  if (answer.play.route !== 'c' && answer.play.stream.mime.startsWith('audio/')) return <ToAudioBar titleId={answer.play.item.titleId} />;
   if (answer.play.route === 'c') return <External key={answer.play.playId} play={answer.play} {...shared} />;
   return <Watching play={answer.play} recovery={recovery} {...shared} />;
+}
+
+/** Hands a song to its title page, which starts it in the audio bar (Title.tsx, ListenButton). */
+function ToAudioBar({ titleId }: { titleId: string }) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    void navigate(`/title/${titleId}`, { replace: true, state: { listen: true } });
+  }, [navigate, titleId]);
+  return <Spinner />;
 }
 
 interface Shared {
@@ -305,6 +317,9 @@ function Heading({ play }: { play: PlayResponse }) {
 function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Shared & { play: PlayResponse; recovery: Recovery }) {
   const video = useRef<HTMLVideoElement>(null);
   const started = useRef(false);
+  // a video starts: the audio playlist waits (T057)
+  const audio = useAudio();
+  useEffect(() => audio?.pause(), [audio]);
   const lastTime = useRef(play.item.startS);
   const [needsTap, setNeedsTap] = useState(false);
   const [trouble, setTrouble] = useState<Trouble | null>(null);

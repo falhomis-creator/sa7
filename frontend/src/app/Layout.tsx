@@ -1,10 +1,22 @@
 // T028 — The frame of every page: top bar, content, bottom bar on phones.
+// T057: the audio player lives here, outside every page, so a playlist goes on while browsing.
 import { Outlet, ScrollRestoration } from 'react-router';
+import { AudioBar, AudioProvider, useAudioState } from '../player/AudioPlayer';
 import { BottomNav } from './BottomNav';
 import { OfflineBanner } from './OfflineBanner';
 import { TopBar } from './TopBar';
 
 export function Layout() {
+  return (
+    <AudioProvider>
+      <Frame />
+    </AudioProvider>
+  );
+}
+
+function Frame() {
+  // the audio bar takes about 4.5rem above the bottom bar: the page ends above it
+  const audio = useAudioState().items.length > 0;
   return (
     <>
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-50 focus:rounded focus:bg-accent focus:px-3 focus:py-2 focus:text-accent-ink">
@@ -14,10 +26,15 @@ export function Layout() {
       <OfflineBanner />
       <main
         id="main"
-        className="mx-auto max-w-7xl px-4 pt-[calc(var(--spacing-topbar)+env(safe-area-inset-top)+1rem)] pb-[calc(var(--spacing-bottomnav)+env(safe-area-inset-bottom)+1.5rem)] md:pb-10"
+        className={`mx-auto max-w-7xl px-4 pt-[calc(var(--spacing-topbar)+env(safe-area-inset-top)+1rem)] ${
+          audio
+            ? 'pb-[calc(var(--spacing-bottomnav)+env(safe-area-inset-bottom)+6rem)] md:pb-28'
+            : 'pb-[calc(var(--spacing-bottomnav)+env(safe-area-inset-bottom)+1.5rem)] md:pb-10'
+        }`}
       >
         <Outlet />
       </main>
+      <AudioBar />
       <BottomNav />
       <ScrollRestoration />
     </>

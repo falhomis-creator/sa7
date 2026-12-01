@@ -4,9 +4,9 @@
 //   series            its seasons, then the episodes of the chosen one, each with its own play
 // "Play" opens /watch/{id}: the player (T053) lives there, so this page does not change with it.
 // The chosen season and version are kept in the address, so the back button returns to them.
-import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { BackIcon, PlayIcon } from '../app/icons';
 import { EmptyState, ErrorState, Skeleton } from '../app/states';
 import { HIGH_BITRATE, HighBitrateMark, HighBitrateNote } from '../components/HighBitrate';
@@ -15,6 +15,7 @@ import { imageUrl, Poster } from '../components/Poster';
 import { ApiError, api } from '../lib/api';
 import { counted, duration, EPISODES, num, rating, SEASONS } from '../lib/format';
 import type { EpisodeInfo, FileInfo, SeasonEpisodes, SeasonInfo, TitleDetail } from '../lib/types';
+import { queueFromSection, useAudio, useAudioState } from '../player/AudioPlayer';
 
 export const titleQuery = (id: string) => ({
   queryKey: ['title', id] as const,
@@ -185,13 +186,17 @@ function PlayArea({ t, source, onSource }: { t: TitleDetail; source: string | nu
   const chosen = t.files.length > 1 && file !== t.files[0] ? file.sourceId : null;
   return (
     <section className="space-y-3" aria-label="المشاهدة">
-      <Link
-        to={watchPath(t.id, chosen)}
-        className="flex w-full items-center justify-center gap-2 rounded-full bg-accent px-8 py-3 text-lg font-bold text-accent-ink hover:brightness-110 sm:inline-flex sm:w-auto"
-      >
-        <PlayIcon className="size-5" />
-        {t.kind === 'audio' ? 'استماع' : 'تشغيل'}
-      </Link>
+      {t.kind === 'audio' ? (
+        <ListenButton t={t} />
+      ) : (
+        <Link
+          to={watchPath(t.id, chosen)}
+          className="flex w-full items-center justify-center gap-2 rounded-full bg-accent px-8 py-3 text-lg font-bold text-accent-ink hover:brightness-110 sm:inline-flex sm:w-auto"
+        >
+          <PlayIcon className="size-5" />
+          تشغيل
+        </Link>
+      )}
       {t.files.length > 1 && (
         <div role="group" aria-label="النسخة" className="flex flex-wrap gap-2">
           {t.files.map((f) => (
@@ -236,6 +241,49 @@ function PlayArea({ t, source, onSource }: { t: TitleDetail; source: string | nu
         </p>
       )}
     </section>
+  );
+}
+
+/**
+ * T057, FR-109: a song plays in the audio bar, which goes on with the screen off, not in /watch.
+ * The playlist is its section as the subscriber saw it (player/AudioPlayer.tsx, queueFromSection).
+ * The song already in the bar: the button pauses and resumes it.
+ */
+function ListenButton({ t }: { t: TitleDetail }) {
+  const audio = useAudio();
+  const state = useAudioState();
+  const qc = useQueryClient();
+  const current = state.items[state.index]?.id === t.id;
+  const playing = current && state.playing;
+  const start = () => {
+    if (!audio) return;
+    const q = queueFromSection(qc, t.sectionId, { id: t.id, name: t.name, sub: t.artist ?? t.section.name, posterTag: t.posterTag });
+    audio.play(q.items, q.index, q.more);
+  };
+  // sent here by /watch (a shared link to a song): start it once, then forget the request
+  const location = useLocation();
+  const navigate = useNavigate();
+  const sent = (location.state as { listen?: boolean } | null)?.listen === true;
+  const done = useRef(false);
+  useEffect(() => {
+    if (!sent || done.current) return;
+    done.current = true;
+    start();
+    void navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  });
+  return (
+    <button
+      type="button"
+      onClick={() => (current ? audio?.toggle() : start())}
+      className="flex w-full items-center justify-center gap-2 rounded-full bg-accent px-8 py-3 text-lg font-bold text-accent-ink hover:brightness-110 sm:inline-flex sm:w-auto"
+    >
+      {playing ? (
+        <svg viewBox="0 0 24 24" className="size-5" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
+      ) : (
+        <PlayIcon className="size-5" />
+      )}
+      {playing ? 'إيقاف مؤقت' : 'استماع'}
+    </button>
   );
 }
 

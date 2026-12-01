@@ -111,7 +111,7 @@ describe('a film', () => {
   it('a song says "استماع"; a title without a file says it is not available', async () => {
     serve({ [MOVIE]: detail({ kind: 'audio', artist: 'فرقة', album: 'شيلات' }), ['c'.repeat(32)]: detail({ id: 'c'.repeat(32), files: [] }) });
     open(`/title/${MOVIE}`);
-    expect(await screen.findByRole('link', { name: 'استماع' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'استماع' })).toBeTruthy(); // the audio player, not /watch (T057)
     expect(screen.getByText('فرقة · شيلات')).toBeTruthy();
     open(`/title/${'c'.repeat(32)}`);
     expect(await screen.findByText('هذا العمل غير متاح حالياً')).toBeTruthy();
