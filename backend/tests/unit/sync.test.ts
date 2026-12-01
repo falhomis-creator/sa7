@@ -248,8 +248,20 @@ describe('episodes from files (T058c)', () => {
     s.Path = '\\\\NAS-BY-NAME\\s\\مسلسل 7';
     const r = await sync.run('full', { source: 'boot' });
     expect(r?.status).toBe('partial');
-    expect(r?.message).toContain('none of its 2 files is under its folder');
+    expect(r?.message).toContain('2 of its files are outside its folder');
+    expect(r?.message).toContain('it has no episode');
     expect(one('SELECT episode_count FROM titles WHERE kind = ?', 'series')).toEqual({ episode_count: 0 });
+  });
+
+  it('a series that also returns another folder\'s files keeps its own and makes the run partial (T058d)', async () => {
+    jf.series(7, [[1, 2]]);
+    const eps = jf.episodes_.get(hex(7, 'b')) as Item[];
+    eps.push({ ...(eps[0] as Item), Id: hex(98, 'd'), MediaSources: [{ ...(eps[0] as Item).MediaSources?.[0], Id: hex(98, 'd'), Path: '\\\\nas\\s\\2023\\مسلسل 7\\S1\\1.mp4' }] });
+    const r = await sync.run('full', { source: 'boot' });
+    expect(r?.status).toBe('partial');
+    expect(r?.message).toContain('"مسلسل 7": 1 of its files are outside its folder');
+    expect(r?.message).not.toContain('no episode');
+    expect(one('SELECT episode_count FROM titles WHERE kind = ?', 'series')).toEqual({ episode_count: 2 });
   });
 
   it('episodes point to the seasons made from the files', async () => {

@@ -351,8 +351,13 @@ export class CatalogSync {
     if (row.kind === 'series') {
       // T058c: episodes from the files under this series' folder, not Jellyfin's episode items.
       split = children ? splitEpisodes(item, children.episodes) : null;
-      if (split && !split.episodes.length && split.outside > 0) {
-        st.notes.push(`series "${row.name}": none of its ${split.outside} files is under its folder (${item.Path ?? 'no path'})`);
+      // Files outside the series' folder are left out (rule 2). Jellyfin returns them when it merges a
+      // series in two folders (T058d: EnableAutomaticSeriesGrouping off), or when the paths differ.
+      if (split && split.outside > 0) {
+        st.notes.push(
+          `series "${row.name}": ${split.outside} of its files are outside its folder (${item.Path ?? 'no path'}) and were left out` +
+            (split.episodes.length ? '' : '; it has no episode'),
+        );
       }
       const firsts = (split?.episodes ?? []).map((e) => e.files[0] as FileRow);
       quality = mostCommon(firsts.map((f) => f.quality));

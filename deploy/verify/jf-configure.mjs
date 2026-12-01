@@ -5,7 +5,7 @@
 //      %LOCALAPPDATA%\jellyfin) that are missing here. The old folder is only read, never changed.
 //   3. Every library: no trickplay or chapter images (heavy daily work on an 80 TB NAS, not used by the
 //      portal), no real-time folder watching (unreliable on network shares), nothing written to the NAS,
-//      Arabic metadata first.
+//      Arabic metadata first, and series in two folders not merged into one (T058d).
 //   4. Starts a library scan if anything was added.
 //   5. Route b (T043): Jellyfin's temporary folder for HLS moves to SA7_TRANSCODE_DIR (default
 //      F:\Sa7Temp\transcodes, an internal HDD, not the system SSD), created if missing; and Jellyfin
@@ -141,7 +141,7 @@ async function main() {
       const r = await jfFetch('/Library/VirtualFolders/LibraryOptions', { method: 'POST', token: key, body: { Id: l.ItemId, LibraryOptions: { ...cur, ...LIBRARY_OPTIONS } } });
       return r.ok || (fail(`Options "${l.Name}"`, `HTTP ${r.status}`), false);
     });
-    if (ok) pass(`Options "${l.Name}"`, 'no trickplay/chapter images, no folder watching, nothing written to the NAS, Arabic metadata');
+    if (ok) pass(`Options "${l.Name}"`, 'no trickplay/chapter images, no folder watching, nothing written to the NAS, Arabic metadata, series in two folders not merged');
   }
 
   // ---------------------------------------------------------------- 4. scan
