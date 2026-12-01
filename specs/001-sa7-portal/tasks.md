@@ -65,9 +65,9 @@ description: "قائمة مهام تنفيذ بوابة «استراحة نت ص
 
 **⚠️ CRITICAL**: لا تبدأ أي قصة قبل اكتمال هذه المرحلة.
 
-- [ ] T018 [P] [كود] كتابة `specs/001-sa7-portal/data-model.md`: كل جدول بأعمدته وفهارسه وعلاقاته. *(مكتوب 2026-12-01، بانتظار مراجعة المالك: القرارات د1–د5)*
-- [ ] T019 [P] [كود] كتابة `specs/001-sa7-portal/contracts/portal-api.md`: كل مسار بمدخلاته ومخرجاته وأخطائه. *(مكتوب 2026-12-01، بانتظار مراجعة المالك: القرارات ع1–ع5)*
-- [ ] T020 [كود] هيكل الخلفية في `backend/`: `package.json`، `tsconfig.json`، ESLint، Vitest، سكربتات `build` و`test` و`start`.
+- [x] T018 [P] [كود] كتابة `specs/001-sa7-portal/data-model.md`: كل جدول بأعمدته وفهارسه وعلاقاته. *(اعتمده المالك 2026-12-01 مع القرارات د1–د5)*
+- [x] T019 [P] [كود] كتابة `specs/001-sa7-portal/contracts/portal-api.md`: كل مسار بمدخلاته ومخرجاته وأخطائه. *(اعتمده المالك 2026-12-01 مع القرارات ع1–ع5)*
+- [x] T020 [كود] هيكل الخلفية في `backend/`: `package.json`، `tsconfig.json`، ESLint، Vitest، سكربتات `build` و`test` و`start`. *(2026-12-01: TypeScript 6.0، Fastify 5، Vitest 5؛ خادم مبدئي بـ `GET /api/health` على 127.0.0.1)*
 - [ ] T021 [كود] قراءة الإعدادات والأسرار في `backend/src/config.ts` (من `.env`) مع فحص صحتها عند الإقلاع ورفض التشغيل إن نقص سر.
 - [ ] T022 [كود] طبقة القاعدة والترحيلات: `backend/src/db/db.ts`، `backend/src/db/migrate.ts`، `backend/src/db/migrations/001_init.sql`.
 - [ ] T023 [P] [كود] تطبيع النص العربي مع اختباراته: `backend/src/db/normalize.ts` و`backend/tests/unit/normalize.test.ts`.
@@ -77,7 +77,7 @@ description: "قائمة مهام تنفيذ بوابة «استراحة نت ص
 - [ ] T027 [كود] هيكل الواجهة في `frontend/`: Vite + React + TypeScript + Tailwind باتجاه RTL، الخط العربي المحلي في `frontend/public/fonts/`، التنقل، وعميل الواجهة البرمجية `frontend/src/lib/api.ts`.
 - [ ] T028 [P] [كود] السمة الداكنة والهيكل العام في `frontend/src/app/`: الشريط العلوي، شريط التنقل السفلي للجوال، خانة البحث، حالات التحميل.
 - [ ] T029 [كود] ملف Nginx النهائي `deploy/nginx/nginx.conf` وقوالب `deploy/nginx/sa7-dynamic.conf.tpl` و`sa7-dynamic-dl.conf.tpl` و`sa7-dynamic-live.conf.tpl` و`sa7-secrets.conf.tpl`، وصفحة `frontend/public/maintenance.html`.
-- [ ] T030 [كود] سكربت التنصيب الأول `deploy/install.ps1`: تسجيل الخدمات الثلاث، توليد الأسرار العشوائية في `.env` وملف أسرار Nginx منه، قواعد الجدار الأولية (لكل تصنيفات الشبكة، لأن ويندوز يصنّف منفذ الاستراحة «شبكة عامة»)، تشغيل Nginx على 8088.
+- [ ] T030 [كود] سكربت التنصيب الأول `deploy/install.ps1`: تسجيل الخدمات الثلاث، توليد الأسرار العشوائية في `.env` وملف أسرار Nginx منه، قواعد الجدار الأولية (لكل تصنيفات الشبكة، لأن ويندوز يصنّف منفذ الاستراحة «شبكة عامة»)، تشغيل Nginx على 8088. **خدمتا `Sa7Nginx` و`Sa7Jellyfin` تعملان بحساب ويندوز الذي يملك صلاحية قراءة الـ QNAP (`Administrator`، بيانات الدخول المحفوظة بـ `cmdkey`)**، لأن Nginx يقرأ ملفات الـ NAS مباشرة عبر مسارات UNC (R11، ع1)؛ بحساب SYSTEM تُرفض القراءة. السكربت يتحقق بعد التنصيب أن Nginx يقرأ ملفاً من الـ NAS.
 - [ ] T031 [كود] سكربت النشر `deploy/deploy.ps1` بخطواته الإحدى عشرة كما في الخطة (فحص، سحب، بناء جانبي، نسخة احتياطية، ترحيل، `nginx -t`، تبديل، إعادة تشغيل `Sa7Backend`، `nginx -s reload`، فحص ختامي، تراجع تلقائي).
 - [ ] T032 [P] [كود] سكربت الرجوع `deploy/rollback.ps1`: يعيد آخر نسخة من `releases\` للواجهة والخلفية والقاعدة.
 - [ ] T033 [كود] سكربت `deploy/verify/verify-foundation.ps1`: الخدمات تعمل، الصحة سليمة، عدد الأعمال في الفهرس يطابق Jellyfin، الرئيسية تفتح على 8088.
