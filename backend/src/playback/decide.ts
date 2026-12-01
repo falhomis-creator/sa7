@@ -77,7 +77,7 @@ const NEEDS_C: ReadonlySet<Reason> = new Set<Reason>(['image_subtitles', 'video_
 /**
  * What route b can carry: Jellyfin copies the picture into HLS, and its profile names only these
  * (jellyfin/sessions.ts remuxProfile). VP9 or AV1 would be encoded again, which Jellyfin is not
- * allowed to do, so such a file goes to c instead of failing (approved with T052, pending).
+ * allowed to do, so such a file goes to c instead of failing (approved with T052, contract 3.9).
  */
 const REMUXABLE: ReadonlySet<string> = new Set(['h264', 'hevc']);
 

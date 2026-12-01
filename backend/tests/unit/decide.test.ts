@@ -18,7 +18,7 @@
 //      bit_depth = H.264 deeper than 8 bits (no browser decodes it). HEVC follows Caps alone.
 //      Route b carries only H.264 or HEVC (Jellyfin copies the picture into HLS, jellyfin/sessions.ts):
 //      VP9 or AV1 that the browser plays, in a container or with a sound it does not, goes to c
-//      with video_codec first (approved with T052, pending).
+//      with video_codec first (approved with T052, contract 3.9).
 //      audio_track = the subscriber chose an audio track other than the file's default: a browser
 //      plays the default track of a progressive file, so only route b can switch.
 //   4. The audio track heard: the one asked for if the file has it, else the default, else the first.
