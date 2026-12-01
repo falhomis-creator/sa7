@@ -1,0 +1,377 @@
+// T045 — Browsing the catalogue (contract 3.2 to 3.7, FR-002, FR-004, FR-1602). SQLite only:
+// browsing never waits for Jellyfin (plan R5).
+//
+//   GET /api/home                     one request for the whole home page (SC-001)
+//   GET /api/sections                 active sections and the tabs that hold them
+//   GET /api/sections/{id}/items      a section page by page, sorted, by genre
+//   GET /api/titles/{id}              the title page
+//   GET /api/titles?ids=a,b           cards for "continue watching" and favourites kept on the phone
+//   GET /api/seasons/{id}/episodes    a season's episodes
+//
+// Every answer carries an ETag (contract 1.4): a phone that sends it back gets 304 without a body
+// until a sync changes something, the owner edits sections, settings or corrections, a temporary
+// hiding ends, or the hour turns ("new" badges).
+
+import { createHash } from 'node:crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { normalizeJellyfinId } from '../config.js';
+import type { Db } from '../db/db.js';
+import type { TitleKind } from '../jellyfin/mapping.js';
+import { clientKey } from '../lib/clientKey.js';
+import { AppError } from '../lib/errors.js';
+import { RateLimiter } from '../lib/rateLimit.js';
+import type { StreamPolicy } from '../stream/authorize.js';
+import { BADGE_COLUMNS, FILE_INFO_COLUMNS, badges, episodeFileBadges, fileInfo, readNewDays, type BadgeRow, type Badges, type FileInfoRow } from './badges.js';
+import { VISIBLE_JOINS, VISIBLE_SQL } from './visibility.js';
+
+// ---- Shapes (contract 2) ----
+
+export interface TitleCard {
+  id: string;
+  kind: TitleKind;
+  name: string;
+  year: number | null;
+  rating: number | null;
+  sectionId: number;
+  posterTag: string | null;
+  badges: Badges;
+  seasonCount: number | null;
+  episodeCount: number | null;
+}
+
+const CARD_COLUMNS = `t.id AS tid, t.jf_id, t.kind, t.name, t.year, t.rating, t.section_id, t.poster_tag, t.season_count, t.episode_count, ${BADGE_COLUMNS}`;
+interface CardRow extends BadgeRow {
+  tid: number;
+  jf_id: string;
+  kind: TitleKind;
+  name: string;
+  year: number | null;
+  rating: number | null;
+  section_id: number;
+  poster_tag: string | null;
+  season_count: number;
+  episode_count: number;
+}
+
+function card(r: CardRow, nowS: number, newDays: number): TitleCard {
+  const series = r.kind === 'series';
+  return {
+    id: r.jf_id,
+    kind: r.kind,
+    name: r.name,
+    year: r.year,
+    rating: r.rating,
+    sectionId: r.section_id,
+    posterTag: r.poster_tag,
+    badges: badges(r, nowS, newDays),
+    seasonCount: series ? r.season_count : null,
+    episodeCount: series ? r.episode_count : null,
+  };
+}
+
+// ---- The catalogue version behind the ETags ----
+
+/**
+ * Everything the answers depend on, read in one small query and kept 2 seconds. No new table: the
+ * sync records what it changed, and the owner's edits stamp updated_at on their rows.
+ */
+export class CatalogVersion {
+  private readonly db: Db;
+  private readonly build: string;
+  private readonly now: () => number;
+  private value = '';
+  private readAt = -Infinity;
+
+  constructor(db: Db, build: string, now: () => number) {
+    this.db = db;
+    this.build = build;
+    this.now = now;
+  }
+
+  get(): string {
+    const ms = this.now();
+    if (ms - this.readAt < 2000) return this.value;
+    const nowS = Math.floor(ms / 1000);
+    const r = this.db
+      .prepare(
+        `SELECT
+           (SELECT coalesce(max(id), 0) FROM sync_runs WHERE items_changed > 0 OR items_removed > 0) AS sync,
+           (SELECT coalesce(group_concat(id || ':' || items_seen), '') FROM sync_runs WHERE status = 'running') AS running,
+           (SELECT coalesce(max(updated_at), 0) || ':' || count(*) FROM sections) AS sections,
+           (SELECT coalesce(max(updated_at), 0) || ':' || count(*) FROM title_overrides) AS overrides,
+           (SELECT coalesce(min(hidden_until), 0) FROM title_overrides WHERE hidden_until > ?) AS unhide,
+           (SELECT coalesce(max(updated_at), 0) || ':' || count(*) FROM settings) AS settings,
+           (SELECT count(*) || ':' || coalesce(sum(visible), 0) || ':' || coalesce(sum(sort_order), 0) FROM tabs) AS tabs,
+           (SELECT count(*) FROM genres) AS genres`,
+      )
+      .get(nowS) as Record<string, string | number>;
+    this.value = [this.build, Math.floor(nowS / 3600), ...Object.values(r)].join('|');
+    this.readAt = ms;
+    return this.value;
+  }
+}
+
+// ---- Requests ----
+
+const SORTS = { added: 't.added_at', name: 't.sort_name', year: 't.year', rating: 't.rating' } as const;
+type SortKey = keyof typeof SORTS;
+const intIn = (v: string | undefined, min: number, max: number): number | null => {
+  if (v === undefined) return null;
+  if (!/^\d{1,9}$/.test(v)) throw new AppError('BAD_REQUEST');
+  const n = Number(v);
+  if (n < min || n > max) throw new AppError('BAD_REQUEST');
+  return n;
+};
+
+export interface CatalogDeps {
+  db: Db;
+  build: string;
+  policy: () => StreamPolicy;
+  /** Milliseconds; injected by the tests. */
+  now?: () => number;
+  /** contract 1.6: 300 a minute per address for the rest of /api/*. */
+  limiter?: RateLimiter;
+}
+
+export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
+  const now = d.now ?? Date.now;
+  const limiter = d.limiter ?? new RateLimiter(300, { now });
+  const version = new CatalogVersion(d.db, d.build, now);
+  const db = d.db;
+
+  /** Limits and maintenance, then the ETag: a 304 costs one small query, never the answer itself. */
+  function guard(req: FastifyRequest, reply: FastifyReply): { done: true } | { done: false; nowS: number; newDays: number } {
+    const lim = limiter.hit(clientKey(req));
+    if (!lim.ok) {
+      reply.header('Retry-After', String(lim.retryAfterS));
+      throw new AppError('RATE_LIMITED');
+    }
+    if (d.policy().maintenance) throw new AppError('MAINTENANCE');
+    const tag = `"${createHash('sha1').update(`${version.get()}|${req.url}`).digest('base64url').slice(0, 22)}"`;
+    reply.header('ETag', tag).header('Cache-Control', 'no-cache');
+    const sent = req.headers['if-none-match'];
+    if (sent && sent.split(',').some((t) => t.trim().replace(/^W\//, '') === tag)) {
+      void reply.code(304).send();
+      return { done: true };
+    }
+    return { done: false, nowS: Math.floor(now() / 1000), newDays: readNewDays(db) };
+  }
+
+  const sectionName = 'coalesce(s.display_name, s.jf_name)';
+
+  // 3.2 — the home page
+  app.get('/api/home', async (req, reply) => {
+    const g = guard(req, reply);
+    if (g.done) return reply;
+    const sections = db
+      .prepare(`SELECT s.id, ${sectionName} AS name, s.kind FROM sections s WHERE s.status = 'active' AND s.home_row = 1 ORDER BY s.sort_order, s.id`)
+      .all() as { id: number; name: string; kind: string }[];
+    const latest = db.prepare(
+      `SELECT ${CARD_COLUMNS} FROM titles t ${VISIBLE_JOINS} WHERE t.section_id = ? AND ${VISIBLE_SQL} ORDER BY t.added_at DESC, t.id DESC LIMIT 20`,
+    );
+    const rows = sections
+      .map((s) => ({ section: s, items: (latest.all(s.id, g.nowS) as unknown as CardRow[]).map((r) => card(r, g.nowS, g.newDays)) }))
+      .filter((r) => r.items.length > 0);
+    return reply.send({ announcements: [], matches: null, trending: null, suggestEnabled: false, rows });
+  });
+
+  // 3.3 — sections and tabs
+  app.get('/api/sections', async (req, reply) => {
+    const g = guard(req, reply);
+    if (g.done) return reply;
+    const counts = new Map(
+      (
+        db.prepare(`SELECT t.section_id AS id, count(*) AS n FROM titles t ${VISIBLE_JOINS} WHERE ${VISIBLE_SQL} GROUP BY t.section_id`).all(g.nowS) as {
+          id: number;
+          n: number;
+        }[]
+      ).map((r) => [r.id, r.n]),
+    );
+    const sections = (
+      db.prepare(`SELECT s.id, ${sectionName} AS name, s.icon, s.kind, s.tab_id FROM sections s WHERE s.status = 'active' ORDER BY s.sort_order, s.id`).all() as {
+        id: number;
+        name: string;
+        icon: string | null;
+        kind: string;
+        tab_id: number | null;
+      }[]
+    ).map((s) => ({ id: s.id, name: s.name, icon: s.icon, kind: s.kind, tabId: s.tab_id, itemCount: counts.get(s.id) ?? 0 }));
+    const tabs = (db.prepare('SELECT id, name, icon FROM tabs WHERE visible = 1 ORDER BY sort_order, id').all() as { id: number; name: string; icon: string | null }[])
+      .map((t) => ({ ...t, sectionIds: sections.filter((s) => s.tabId === t.id).map((s) => s.id) }))
+      .filter((t) => t.sectionIds.length > 0);
+    return reply.send({ tabs, sections });
+  });
+
+  // 3.4 — one section, page by page
+  app.get<{ Params: { id: string }; Querystring: Record<string, string | undefined> }>('/api/sections/:id/items', async (req, reply) => {
+    const q = req.query;
+    const sort = (q.sort ?? 'added') as SortKey;
+    if (!(sort in SORTS)) throw new AppError('BAD_REQUEST');
+    const order = q.order ?? (sort === 'name' ? 'asc' : 'desc');
+    if (order !== 'asc' && order !== 'desc') throw new AppError('BAD_REQUEST');
+    const genre = intIn(q.genre, 1, 1e9);
+    const offset = intIn(q.offset, 0, 1e6) ?? 0;
+    const limit = Math.min(intIn(q.limit, 1, 1e6) ?? 40, 100);
+    const sectionId = /^\d{1,9}$/.test(req.params.id) ? Number(req.params.id) : null;
+
+    const g = guard(req, reply);
+    if (g.done) return reply;
+    const section = sectionId === null ? undefined : (db
+      .prepare(`SELECT s.id, ${sectionName} AS name, s.icon, s.kind FROM sections s WHERE s.id = ? AND s.status = 'active'`)
+      .get(sectionId) as { id: number; name: string; icon: string | null; kind: string } | undefined);
+    if (!section) throw new AppError('NOT_FOUND');
+
+    const where = `t.section_id = ? AND ${VISIBLE_SQL}${genre === null ? '' : ' AND t.id IN (SELECT title_id FROM title_genres WHERE genre_id = ?)'}`;
+    const args: (number | string)[] = genre === null ? [section.id, g.nowS] : [section.id, g.nowS, genre];
+    const total = (db.prepare(`SELECT count(*) AS n FROM titles t ${VISIBLE_JOINS} WHERE ${where}`).get(...args) as { n: number }).n;
+    // Unknown years and ratings last whatever the order; the id keeps pages stable between requests.
+    const dir = order === 'asc' ? 'ASC' : 'DESC';
+    const items = (
+      db
+        .prepare(`SELECT ${CARD_COLUMNS} FROM titles t ${VISIBLE_JOINS} WHERE ${where} ORDER BY ${SORTS[sort]} ${dir} NULLS LAST, t.id ${dir} LIMIT ? OFFSET ?`)
+        .all(...args, limit, offset) as unknown as CardRow[]
+    ).map((r) => card(r, g.nowS, g.newDays));
+    return reply.send({ section, items, total, nextOffset: offset + items.length < total ? offset + items.length : null });
+  });
+
+  // 3.6 — several cards at once (registered before 3.5 is irrelevant: different paths)
+  app.get<{ Querystring: { ids?: string } }>('/api/titles', async (req, reply) => {
+    const raw = (req.query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (raw.length > 60) throw new AppError('BAD_REQUEST');
+    const g = guard(req, reply);
+    if (g.done) return reply;
+    const ids = raw.map((r) => ({ raw: r, id: normalizeJellyfinId(r) }));
+    const valid = [...new Set(ids.map((x) => x.id).filter((x): x is string => x !== null))];
+    const marks = valid.map(() => '?').join(',');
+    const titles = new Map<string, CardRow>();
+    const episodeTitle = new Map<string, string>();
+    if (valid.length) {
+      for (const r of db.prepare(`SELECT ${CARD_COLUMNS} FROM titles t ${VISIBLE_JOINS} WHERE t.jf_id IN (${marks}) AND ${VISIBLE_SQL}`).all(...valid, g.nowS) as unknown as CardRow[])
+        titles.set(r.jf_id, r);
+      const eps = db
+        .prepare(`SELECT e.jf_id AS ep, ${CARD_COLUMNS} FROM episodes e JOIN titles t ON t.id = e.title_id ${VISIBLE_JOINS} WHERE e.jf_id IN (${marks}) AND ${VISIBLE_SQL}`)
+        .all(...valid, g.nowS) as unknown as (CardRow & { ep: string })[];
+      for (const r of eps) {
+        episodeTitle.set(r.ep, r.jf_id);
+        titles.set(r.jf_id, r);
+      }
+    }
+    const items: TitleCard[] = [];
+    const seen = new Set<string>();
+    const missing: string[] = [];
+    for (const x of ids) {
+      const tid = x.id === null ? undefined : titles.has(x.id) ? x.id : episodeTitle.get(x.id);
+      if (!tid) {
+        missing.push(x.raw);
+        continue;
+      }
+      if (seen.has(tid)) continue;
+      seen.add(tid);
+      items.push(card(titles.get(tid) as CardRow, g.nowS, g.newDays));
+    }
+    return reply.send({ items, missing });
+  });
+
+  // 3.5 — the title page
+  app.get<{ Params: { id: string } }>('/api/titles/:id', async (req, reply) => {
+    const g = guard(req, reply);
+    if (g.done) return reply;
+    const id = normalizeJellyfinId(req.params.id);
+    const r = id
+      ? (db
+          .prepare(
+            `SELECT ${CARD_COLUMNS}, t.original_title, t.overview, t.runtime_s, t.official_rating, t.premiere_date, t.backdrop_tag, t.album, t.artist,
+                    ${sectionName} AS section_name
+             FROM titles t ${VISIBLE_JOINS} WHERE t.jf_id = ? AND ${VISIBLE_SQL}`,
+          )
+          .get(id, g.nowS) as
+          | (CardRow & {
+              original_title: string | null; overview: string | null; runtime_s: number | null; official_rating: string | null;
+              premiere_date: string | null; backdrop_tag: string | null; album: string | null; artist: string | null; section_name: string;
+            })
+          | undefined)
+      : undefined;
+    if (!r) throw new AppError('NOT_FOUND');
+    const policy = d.policy();
+    const genres = db
+      .prepare('SELECT g.id, coalesce(g.label, g.name) AS label FROM title_genres tg JOIN genres g ON g.id = tg.genre_id WHERE tg.title_id = ? ORDER BY label')
+      .all(r.tid) as { id: number; label: string }[];
+    const series = r.kind === 'series';
+    const files = series
+      ? []
+      : (db.prepare(`SELECT ${FILE_INFO_COLUMNS} FROM media_files WHERE title_id = ? AND episode_id IS NULL ORDER BY version_index`).all(r.tid) as unknown as FileInfoRow[]).map(
+          (f) => fileInfo(f, policy.rate),
+        );
+    const seasons = series
+      ? (
+          db.prepare('SELECT jf_id, name, number, episode_count, poster_tag FROM seasons WHERE title_id = ? ORDER BY number IS NULL, number, id').all(r.tid) as {
+            jf_id: string; name: string; number: number | null; episode_count: number; poster_tag: string | null;
+          }[]
+        ).map((s) => ({ id: s.jf_id, name: s.name, number: s.number, episodeCount: s.episode_count, posterTag: s.poster_tag }))
+      : [];
+    return reply.send({
+      ...card(r, g.nowS, g.newDays),
+      originalTitle: r.original_title,
+      overview: r.overview,
+      genres,
+      runtimeS: r.runtime_s,
+      officialRating: r.official_rating,
+      premiereDate: r.premiere_date,
+      backdropTag: r.backdrop_tag,
+      section: { id: r.section_id, name: r.section_name },
+      files,
+      seasons,
+      album: r.album,
+      artist: r.artist,
+    });
+  });
+
+  // 3.7 — a season's episodes
+  app.get<{ Params: { id: string } }>('/api/seasons/:id/episodes', async (req, reply) => {
+    const g = guard(req, reply);
+    if (g.done) return reply;
+    const id = normalizeJellyfinId(req.params.id);
+    const season = id
+      ? (db
+          .prepare(
+            `SELECT se.id AS sid, se.jf_id, se.name, se.number, se.episode_count, se.poster_tag, t.jf_id AS title_jf
+             FROM seasons se JOIN titles t ON t.id = se.title_id ${VISIBLE_JOINS} WHERE se.jf_id = ? AND ${VISIBLE_SQL}`,
+          )
+          .get(id, g.nowS) as { sid: number; jf_id: string; name: string; number: number | null; episode_count: number; poster_tag: string | null; title_jf: string } | undefined)
+      : undefined;
+    if (!season) throw new AppError('NOT_FOUND');
+    const rate = d.policy().rate;
+    const eps = db
+      .prepare(
+        `SELECT e.id, e.jf_id, e.season_no, e.number, e.number_end, e.name, e.overview, e.runtime_s, e.image_tag
+         FROM episodes e WHERE e.season_id = ? ORDER BY e.sort_key, e.id`,
+      )
+      .all(season.sid) as {
+      id: number; jf_id: string; season_no: number | null; number: number | null; number_end: number | null;
+      name: string; overview: string | null; runtime_s: number | null; image_tag: string | null;
+    }[];
+    // The first version of each episode, in one query.
+    const firsts = new Map<number, { quality: string | null; compat: string; bitrate: number | null }>();
+    for (const f of db
+      .prepare('SELECT episode_id, quality, compat, bitrate FROM media_files WHERE episode_id IN (SELECT id FROM episodes WHERE season_id = ?) ORDER BY version_index DESC')
+      .all(season.sid) as { episode_id: number; quality: string | null; compat: string; bitrate: number | null }[])
+      firsts.set(f.episode_id, f);
+    return reply.send({
+      season: { id: season.jf_id, name: season.name, number: season.number, episodeCount: season.episode_count, posterTag: season.poster_tag },
+      titleId: season.title_jf,
+      items: eps.map((e) => ({
+        id: e.jf_id,
+        titleId: season.title_jf,
+        seasonId: season.jf_id,
+        seasonNumber: e.season_no,
+        number: e.number,
+        numberEnd: e.number_end,
+        name: e.name,
+        overview: e.overview,
+        runtimeS: e.runtime_s,
+        imageTag: e.image_tag,
+        ...episodeFileBadges(firsts.get(e.id), rate),
+      })),
+    });
+  });
+}
