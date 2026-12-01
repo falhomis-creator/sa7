@@ -531,7 +531,8 @@ burst = stream.burst_kb × 1024   لأول طلب لهذا الإذن، أو ل�
 1. عند `POST /api/play` بقرار ب: الخلفية تطلب `POST /Items/{id}/PlaybackInfo` من Jellyfin بملف جهاز ينسخ الفيديو ويحوّل الصوت إلى AAC، ثم **تتبع `TranscodingUrl` كما هو** (R7: نسخة 12.4 لا تصف مسارات HLS في OpenAPI). تحفظ في الذاكرة جلسة: رقمها، `PlaySessionId`، معرّف العنصر، الاستعلام الأساسي للقائمة **بعد حذف `ApiKey` و`api_key`**، العنوان، وآخر نشاط.
 2. `GET /s/{grant}/index.m3u8`: الخلفية تجلب القائمة الرئيسية ثم قائمة الجودة الوحيدة من Jellyfin (بالمفتاح في الرأس)، وترد بقائمة الجودة مباشرة بعد إعادة كتابة كل سطر مقطع إلى `hls/<مسار المقطع>?<مفاتيح المقطع فقط>`. نوع الرد `application/vnd.apple.mpegurl` و`Cache-Control: no-cache`.
 3. `GET /s/{grant}/hls/{segment}`: الخلفية تقبل المسار إن طابق `^hls1/[A-Za-z0-9_-]+/\d+\.(ts|mp4|m4s)$`، وتأخذ من استعلام الطالب `runtimeTicks` و`actualSegmentLengthTicks` فقط، وتبني الباقي من الاستعلام المحفوظ في الجلسة. ثم `X-Accel-Redirect: /_jf/videos/{item}/{segment}?{query}`. الجوال لا يستطيع إذاً تغيير أي معامل تحويل.
-4. **إنهاء الجلسة**: `POST /api/play/stop`، أو مرور 90 ثانية بلا طلب مقطع، أو إعادة تشغيل الخلفية. الإنهاء = `DELETE /Videos/ActiveEncodings?deviceId=sa7-portal-backend&playSessionId=…` ثم حذف مجلد الجلسة المؤقت إن بقي.
+4. **إنهاء الجلسة**: `POST /api/play/stop`، أو انتهاء الإذن، أو إعادة تشغيل الخلفية. الإنهاء = `DELETE /Videos/ActiveEncodings?deviceId=sa7-portal-backend&playSessionId=…`، وملفات الجلسة المؤقتة يحذفها Jellyfin ثم منظِّف المجلد.
+   **التوقف المؤقت** *(اعتُمد مع T043)*: بعد 90 ثانية بلا طلب يُوقَف عمل Jellyfin بنفس الطلب، ولا تُحسب الجلسة في السقف، لكن سجلها يبقى في الخلفية حتى ينتهي الإذن. فإن عاد المشترك بعد إيقاف طويل، يعيد أول طلب مقطع تشغيل Jellyfin من ذلك الموضع بدل خطأ. جلسات ما قبل إعادة تشغيل الخلفية تُنسى، وجوالاتها تطلب `POST /api/play` من جديد.
 5. **السقف**: عدد الجلسات الحية < `stream.remux_max_sessions`، وإلا يذهب الطلب للمسار ج.
 
 ### 5.6 الصور
