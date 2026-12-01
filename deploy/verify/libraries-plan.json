@@ -1,5 +1,5 @@
 {
-  "about": "The owner's approved plan of Jellyfin libraries (portal sections), 2026-12-01: specs/001-sa7-portal/libraries-plan.md. Batch 1: done. Batch 2: the film libraries. The series, audio and clip libraries come as later batches. Paths are relative to \\\\<host>\\ and resolved on the server (tatweel and extra spaces in folder names do not matter). Run by deploy/verify/jf-libraries.mjs, one batch at a time.",
+  "about": "The owner's approved plan of Jellyfin libraries (portal sections), 2026-12-01: specs/001-sa7-portal/libraries-plan.md. Batch 1: done. Batch 2: the film libraries. Batch 3: three year folders of the Indian series, as a sample of how Jellyfin reads the episode file names (run with --stop-after=scan: not activated); the library gets its other folders later. The other series, audio and clip libraries come as later batches. Paths are relative to \\\\<host>\\ and resolved on the server (tatweel and extra spaces in folder names do not matter). Run by deploy/verify/jf-libraries.mjs, one batch at a time.",
   "host": "192.168.50.233",
   "batches": {
     "1": [
@@ -16,6 +16,9 @@
       {"name": "الأفلام الوثائقية", "type": "movies", "paths": ["sa7-02/الافلام/الافلام الوثائقية"]},
       {"name": "طلبات المشتركين", "type": "movies", "paths": ["sa7-02/الافلام/طلبات الزبائن"]},
       {"name": "المسرحيات", "type": "movies", "paths": ["sa7-05/SA7/sa7/المسرحيات"]}
+    ],
+    "3": [
+      {"name": "المسلسلات الهندية", "type": "tvshows", "paths": ["sa7-04/مسلسلات/المسلسلات الهندية/2020", "sa7-04/مسلسلات/المسلسلات الهندية/2022", "sa7-04/مسلسلات/المسلسلات الهندية/2023"]}
     ]
   }
 }
