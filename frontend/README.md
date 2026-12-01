@@ -31,7 +31,7 @@ src/
   app/                الهيكل: الشريط العلوي، الشريط السفلي، البحث، حالات التحميل والخطأ، المسارات
   components/         البطاقة (Poster، BadgeChips، TitleCardView) والصف الأفقي PosterRow
   pages/              الصفحات
-  player/             المشغل: كشف قدرات المتصفح (capabilities.ts) يُرسل مع كل طلب تشغيل
+  player/             المشغل (Player.tsx على /watch/:id)، وطلبات التشغيل (play.ts)، وكشف قدرات المتصفح (capabilities.ts). hls.js (نسخته الخفيفة) يُحمَّل فقط حين يحتاجه المسار ب
   lib/                عميل الواجهة البرمجية، أنواع العقد، إعدادات TanStack Query، تنسيق الأرقام والمعدود (format.ts)
 public/fonts/         الخط ورخصته
 tests/                Vitest + Testing Library في jsdom

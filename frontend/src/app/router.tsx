@@ -8,6 +8,7 @@ import { Placeholder } from '../pages/Placeholder';
 import Search from '../pages/Search';
 import Section from '../pages/Section';
 import Title from '../pages/Title';
+import Watch from '../player/Player';
 import { Layout } from './Layout';
 
 export const routes = [
@@ -22,7 +23,7 @@ export const routes = [
       { path: 'more', element: <More /> },
       { path: 'section/:id', element: <Section /> },
       { path: 'title/:id', element: <Title /> },
-      { path: 'watch/:id', element: <Placeholder title="المشغل" text="التشغيل يظهر هنا (T053)." /> },
+      { path: 'watch/:id', element: <Watch /> },
       { path: '*', element: <NotFound /> },
     ],
   },

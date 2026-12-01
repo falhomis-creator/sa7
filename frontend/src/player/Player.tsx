@@ -1,0 +1,446 @@
+// T053 — The player at /watch/{id}?source=&t= (contract 3.9, 3.10, 5.5; FR-102, FR-103, FR-107).
+//
+// The page asks POST /api/play/{id} with what this browser can play (T052) and shows the answer:
+//   route a  the file itself in a <video>
+//   route b  the HLS list: hls.js on Android and computers, the browser's own player on iPhones
+//   route c  a sentence saying why, and the VLC button (T054 opens VLC by itself and remembers)
+//
+//   - Text subtitles are <track>s of the video; switching between them, or to none, is local.
+//     An image subtitle is marked "في VLC"; choosing it asks again and the answer is route c.
+//   - Another sound track asks again from the same moment (contract 3.9: only route b can switch).
+//   - A route b session is ended as soon as the player closes, the page closes, or another answer
+//     replaces it (sendBeacon, contract 3.10), instead of waiting for the 90-second sweep.
+//   - When playback breaks after it started (the address changed, the permission ran out, the
+//     backend restarted and forgot the session: 403/404/410), the page asks again from where it
+//     stopped, silently, up to twice in a row. A file that never started offers VLC instead of a
+//     black screen (spec, edge cases).
+//   - Phones may refuse to start with sound without a tap (iPhone): one button asks for it.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router';
+import { BackIcon, PlayIcon } from '../app/icons';
+import { ErrorState, Skeleton, Spinner } from '../app/states';
+import type { Caps, PlayRequest, PlayResponse } from '../lib/types';
+import { browserCaps } from './capabilities';
+import { externalReason, srclang, startPlay, stopPlay, streamStatus } from './play';
+
+/** Silent renewals in a row before the page gives up and says so. */
+export const MAX_RENEWALS = 2;
+/** Playing this long after a renewal counts as working again. */
+const RENEWAL_RESET_S = 30;
+
+const ID = /^[0-9a-f]{32}$/;
+const startFrom = (t: string | null): number => {
+  const n = Number(t);
+  return Number.isInteger(n) && n > 0 && n <= 1_000_000 ? n : 0;
+};
+
+/** The VLC link for this device (T054 adds the fallbacks and the remembered preference). */
+export function vlcLink(external: PlayResponse['external'], device: Caps['device']): string {
+  return device === 'android' ? external.android : device === 'ios' ? external.ios : external.url;
+}
+
+/** Why playback cannot go on, and what the page says. VLC is offered for the first two only: it would hit the same limit or stop. */
+type Trouble = 'failed' | 'stopped' | 'busy' | 'down';
+const TROUBLE: Record<Trouble, string> = {
+  failed: 'لم يشتغل هذا العمل في متصفحك. جرّبه في VLC، أو حاول مرة أخرى.',
+  stopped: 'توقف التشغيل أكثر من مرة. جرّبه في VLC، أو حاول مرة أخرى.',
+  busy: 'هناك مشاهدات كثيرة من جهازك أو من شبكتك الآن. أغلق التشغيل في الصفحات الأخرى، ثم حاول مرة أخرى.',
+  down: 'التشغيل متوقف مؤقتاً. حاول بعد قليل.',
+};
+
+type Ask = Pick<PlayRequest, 'audioIndex' | 'subtitleIndex' | 'prefer' | 'startS'> & { n: number };
+/** The answer to one request (`for`); while `for` is not the current request, the page is loading. */
+type Answer = { for: Ask; kind: 'error'; error: unknown } | { for: Ask; kind: 'ready'; play: PlayResponse };
+
+/** Shows the chosen text subtitle and hides the others (<track> elements become TextTracks). */
+function showSubtitle(v: HTMLVideoElement | null, index: number): void {
+  const list = v?.textTracks;
+  if (!list) return;
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    if (t) t.mode = t.id === `sub-${index}` ? 'showing' : 'disabled';
+  }
+}
+
+/** What the player does when playback breaks after it started: ask again (true) or give up (false). */
+interface Recovery {
+  renew(at: number): boolean;
+  /** Playback reached `t` seconds: long enough after a renewal, the count starts again. */
+  progress(t: number): void;
+}
+
+export default function Watch() {
+  const { id = '' } = useParams();
+  const [params] = useSearchParams();
+  const raw = params.get('source');
+  const sourceId = raw && ID.test(raw) ? raw : null;
+  // A new title or version starts the player afresh.
+  return <Player key={`${id}/${sourceId ?? ''}`} id={id} sourceId={sourceId} startS={startFrom(params.get('t'))} />;
+}
+
+function Player({ id, sourceId, startS }: { id: string; sourceId: string | null; startS: number }) {
+  const caps = browserCaps();
+  const [ask, setAsk] = useState<Ask>({ audioIndex: null, subtitleIndex: null, prefer: 'auto', startS, n: 0 });
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const current = useRef<PlayResponse | null>(null);
+  // Kept across answers: each renewal brings a new answer, and the count must survive it.
+  const renewals = useRef({ count: 0, at: 0 });
+  const [recovery] = useState<Recovery>(() => ({
+    renew(at) {
+      const r = renewals.current;
+      if (r.count >= MAX_RENEWALS) return false;
+      r.count += 1;
+      r.at = at;
+      setAsk((a) => ({ ...a, startS: Math.floor(at), n: a.n + 1 }));
+      return true;
+    },
+    progress(t) {
+      const r = renewals.current;
+      if (r.count > 0 && t - r.at > RENEWAL_RESET_S) r.count = 0;
+    },
+  }));
+
+  useEffect(() => {
+    const ac = new AbortController();
+    const body: PlayRequest = { sourceId, caps, prefer: ask.prefer, audioIndex: ask.audioIndex, subtitleIndex: ask.subtitleIndex, startS: ask.startS };
+    startPlay(id, body, ac.signal).then(
+      (play) => {
+        if (ac.signal.aborted) return;
+        // the new answer replaces the old one: its route b session is no longer wanted
+        const old = current.current;
+        if (old?.route === 'b' && old.playId !== play.playId) stopPlay(old.playId);
+        current.current = play;
+        setAnswer({ for: ask, kind: 'ready', play });
+      },
+      (error: unknown) => {
+        if (!ac.signal.aborted) setAnswer({ for: ask, kind: 'error', error });
+      },
+    );
+    return () => ac.abort();
+  }, [id, sourceId, caps, ask]);
+
+  // Closing the player or the page ends a route b session at once.
+  useEffect(() => {
+    const end = () => {
+      const p = current.current;
+      if (p?.route === 'b') stopPlay(p.playId);
+      current.current = null;
+    };
+    window.addEventListener('pagehide', end);
+    return () => {
+      window.removeEventListener('pagehide', end);
+      end();
+    };
+  }, []);
+
+  const again = (more: Partial<Ask>) => setAsk((a) => ({ ...a, ...more, n: a.n + 1 }));
+
+  const waiting = answer?.for !== ask;
+  // The first answer, or a new try after an error: placeholders. Otherwise the last answer stays
+  // on screen while the next one comes (a renewal, another sound): the same video element, so a
+  // phone in full screen stays there.
+  if (!answer || (waiting && answer.kind === 'error')) {
+    return (
+      <div className="space-y-4">
+        <div className="relative -mx-4 sm:mx-0">
+          <Skeleton className="aspect-video w-full !rounded-none sm:!rounded-card" />
+          <div className="absolute inset-0 grid place-items-center">
+            <Spinner label="جارٍ تجهيز التشغيل…" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (answer.kind === 'error') return <ErrorState error={answer.error} onRetry={() => again({})} />;
+  return <Ready play={answer.play} caps={caps} again={again} recovery={recovery} waiting={waiting} />;
+}
+
+function Ready({ play, caps, again, recovery, waiting }: {
+  play: PlayResponse;
+  caps: Caps;
+  again: (more: Partial<Ask>) => void;
+  recovery: Recovery;
+  waiting: boolean;
+}) {
+  const vlc = vlcLink(play.external, caps.device);
+
+  if (play.route === 'c') {
+    const back = wayBack(play.reasons);
+    return (
+      <div className="mx-auto max-w-lg space-y-5 py-6 text-center">
+        <Heading play={play} />
+        <p className="text-muted">{externalReason(play.reasons)}</p>
+        <a href={vlc} className="inline-flex items-center justify-center gap-2 rounded-full bg-accent px-8 py-3 text-lg font-bold text-accent-ink hover:brightness-110">
+          <PlayIcon className="size-5" />
+          افتح في VLC
+        </a>
+        {back && (
+          <div>
+            <button type="button" disabled={waiting} onClick={() => again(back.ask)} className="rounded-full bg-surface-2 px-6 py-2.5 font-medium hover:bg-line disabled:opacity-50">
+              {back.label}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+  return <Watching play={play} caps={caps} again={again} vlc={vlc} recovery={recovery} waiting={waiting} />;
+}
+
+/**
+ * Route c that the browser could still play another way: the subscriber chose VLC, or only an
+ * image subtitle stands in the way (the picture and sound play here without it).
+ */
+function wayBack(reasons: PlayResponse['reasons']): { label: string; ask: Partial<Ask> } | null {
+  if (reasons.length === 1 && reasons[0] === 'prefer_external') return { label: 'شاهده هنا', ask: { prefer: 'auto' } };
+  const onlySubtitles = reasons.includes('image_subtitles') && !reasons.some((r) => r === 'video_codec' || r === 'bit_depth' || r === 'unknown_streams');
+  return onlySubtitles ? { label: 'شاهده هنا بلا ترجمة', ask: { subtitleIndex: -1, prefer: 'auto' } } : null;
+}
+
+function Heading({ play }: { play: PlayResponse }) {
+  return (
+    <div className="space-y-1">
+      <h1 className="text-lg font-bold sm:text-xl">{play.item.name}</h1>
+      <Link to={`/title/${play.item.titleId}`} className="inline-flex items-center gap-1 text-sm text-muted hover:text-ink">
+        <BackIcon className="size-4" />
+        صفحة العمل
+      </Link>
+    </div>
+  );
+}
+
+function Watching({ play, caps, again, vlc, recovery, waiting }: {
+  play: PlayResponse;
+  caps: Caps;
+  again: (more: Partial<Ask>) => void;
+  vlc: string;
+  recovery: Recovery;
+  waiting: boolean;
+}) {
+  const video = useRef<HTMLVideoElement>(null);
+  const started = useRef(false);
+  const lastTime = useRef(play.item.startS);
+  const [needsTap, setNeedsTap] = useState(false);
+  const [trouble, setTrouble] = useState<Trouble | null>(null);
+  const [subtitle, setSubtitle] = useState<number>(() => play.subtitles.find((s) => s.default && s.text)?.index ?? -1);
+  const viaHlsJs = play.stream.type === 'hls' && caps.hls === 'mse';
+
+  // A new answer in the same element: it has not started yet, and nothing is wrong with it so far.
+  const [shownPlay, setShownPlay] = useState(play.playId);
+  if (shownPlay !== play.playId) {
+    setShownPlay(play.playId);
+    setTrouble(null);
+    setNeedsTap(false);
+  }
+  useEffect(() => {
+    started.current = false;
+  }, [play.playId]);
+
+  const now = () => Math.floor(video.current?.currentTime ?? lastTime.current);
+
+  /** Playback broke, with the status of the stream when known: ask again from where it stopped, or say why. */
+  const broken = useCallback(
+    (status: number | null) => {
+      const renew = () => {
+        if (!recovery.renew(lastTime.current)) setTrouble('stopped');
+      };
+      if (status === 403 || status === 404 || status === 410) renew();
+      else if (status === 429) setTrouble('busy');
+      else if (status === 503) setTrouble('down');
+      else if (!started.current) setTrouble('failed'); // the file is there: the browser cannot play it
+      else renew();
+    },
+    [recovery],
+  );
+  /** The stream on screen now: a late answer about an older one is ignored. */
+  const shownUrl = useRef(play.stream.url);
+  useEffect(() => {
+    shownUrl.current = play.stream.url;
+  }, [play.stream.url]);
+  /** The <video> failed: look at the stream to learn why. */
+  const mediaFailed = useCallback(() => {
+    const url = play.stream.url;
+    void streamStatus(url).then((status) => {
+      if (shownUrl.current === url) broken(status);
+    });
+  }, [play.stream.url, broken]);
+
+  const start = useCallback(() => {
+    const v = video.current;
+    if (!v) return;
+    v.play().then(
+      () => setNeedsTap(false),
+      (e: unknown) => {
+        if (e instanceof DOMException && e.name === 'NotAllowedError') setNeedsTap(true);
+      },
+    );
+  }, []);
+
+  // hls.js (route b on Android and computers), loaded only when needed.
+  useEffect(() => {
+    const v = video.current;
+    if (!viaHlsJs || !v) return;
+    let hls: { destroy(): void } | null = null;
+    let gone = false;
+    void import('hls.js/light').then(({ default: Hls }) => {
+      if (gone) return;
+      const h = new Hls({ startPosition: play.item.startS, maxBufferLength: 30, backBufferLength: 30 });
+      let mediaRetried = false;
+      let given = false;
+      const giveUp = (status: number | null) => {
+        if (given) return; // several errors may come before the page moves on
+        given = true;
+        broken(status);
+      };
+      h.on(Hls.Events.ERROR, (_e, data) => {
+        // 403, 404 or 410 from /s/: the permission or the route b session is gone (contract 4.2,
+        // 5.2, 5.5). hls.js treats a missing segment as not fatal and goes on trying (seen in
+        // Chrome), so the page asks again at once instead of letting the picture freeze.
+        const code = data.response?.code ?? null;
+        if (code === 403 || code === 404 || code === 410 || code === 429) return giveUp(code);
+        if (!data.fatal) return; // hls.js retries these by itself
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRetried) {
+          mediaRetried = true;
+          h.recoverMediaError();
+          return;
+        }
+        giveUp(code);
+      });
+      h.loadSource(play.stream.url);
+      h.attachMedia(v);
+      hls = h;
+    });
+    return () => {
+      gone = true;
+      hls?.destroy();
+    };
+  }, [viaHlsJs, play.stream.url, play.item.startS, broken]);
+
+  // Show the chosen text subtitle, hide the others.
+  useEffect(() => showSubtitle(video.current, subtitle), [subtitle, play.playId]);
+
+  const textSubs = play.subtitles.filter((s) => s.text && s.vtt);
+
+  if (trouble) {
+    return (
+      <div className="mx-auto max-w-lg space-y-5 py-6 text-center" role="alert">
+        <Heading play={play} />
+        <p className="text-muted">{TROUBLE[trouble]}</p>
+        {waiting ? (
+          <Spinner />
+        ) : (
+          <div className="flex flex-wrap justify-center gap-3">
+            {(trouble === 'failed' || trouble === 'stopped') && (
+              <button type="button" onClick={() => again({ prefer: 'external', startS: now() })} className="rounded-full bg-accent px-6 py-2.5 font-bold text-accent-ink hover:brightness-110">
+                افتح في VLC
+              </button>
+            )}
+            <button type="button" onClick={() => again({ startS: now() })} className="rounded-full bg-surface-2 px-6 py-2.5 font-medium hover:bg-line">
+              حاول مرة أخرى
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="relative -mx-4 bg-black sm:mx-0 sm:overflow-hidden sm:rounded-card">
+        <video
+          ref={video}
+          src={viaHlsJs ? undefined : play.stream.url}
+          controls
+          playsInline
+          preload="auto"
+          aria-label={play.item.name}
+          className="mx-auto aspect-video max-h-[75vh] w-full bg-black"
+          onLoadedMetadata={() => {
+            const v = video.current;
+            if (v && !viaHlsJs && play.item.startS > 0 && v.currentTime < 1) v.currentTime = play.item.startS;
+            start();
+          }}
+          onPlaying={() => {
+            started.current = true;
+            setNeedsTap(false);
+          }}
+          onTimeUpdate={() => {
+            const t = video.current?.currentTime ?? 0;
+            lastTime.current = t;
+            recovery.progress(t);
+          }}
+          onError={mediaFailed}
+        >
+          {textSubs.map((s) => (
+            <track key={s.index} id={`sub-${s.index}`} kind="subtitles" src={s.vtt ?? undefined} srcLang={srclang(s.lang)} label={s.label} default={s.index === subtitle} />
+          ))}
+        </video>
+        {waiting && (
+          <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/40">
+            <Spinner label="جارٍ الاستئناف…" />
+          </div>
+        )}
+        {needsTap && !waiting && (
+          <button type="button" onClick={start} className="absolute inset-0 m-auto flex size-fit items-center gap-2 rounded-full bg-accent px-6 py-3 text-lg font-bold text-accent-ink shadow-lg">
+            <PlayIcon className="size-5" />
+            اضغط للتشغيل
+          </button>
+        )}
+      </div>
+
+      <Heading play={play} />
+
+      {play.audio.length > 1 && (
+        <Choices label="الصوت">
+          {play.audio.map((a) => (
+            <Choice key={a.index} on={a.selected} onClick={() => !a.selected && again({ audioIndex: a.index, startS: now() })}>
+              {a.label}
+            </Choice>
+          ))}
+        </Choices>
+      )}
+
+      {play.subtitles.length > 0 && (
+        <Choices label="الترجمة">
+          <Choice on={subtitle === -1} onClick={() => setSubtitle(-1)}>بلا ترجمة</Choice>
+          {play.subtitles.map((s) =>
+            s.text ? (
+              <Choice key={s.index} on={subtitle === s.index} onClick={() => setSubtitle(s.index)}>{s.label}</Choice>
+            ) : (
+              <Choice key={s.index} on={false} onClick={() => again({ subtitleIndex: s.index, startS: now() })}>
+                {s.label} <span className="text-faint">· في VLC</span>
+              </Choice>
+            ),
+          )}
+        </Choices>
+      )}
+
+      <p className="text-sm text-muted">
+        لا يشتغل جيداً على جهازك؟{' '}
+        <a href={vlc} className="font-medium text-accent hover:underline">افتح في VLC</a>
+      </p>
+    </div>
+  );
+}
+
+function Choices({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="me-1 text-sm text-muted">{label}</span>
+      <div role="group" aria-label={label} className="flex flex-wrap gap-2">{children}</div>
+    </div>
+  );
+}
+
+function Choice({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${on ? 'bg-accent text-accent-ink' : 'bg-surface-2 text-muted hover:text-ink'}`}
+    >
+      {children}
+    </button>
+  );
+}

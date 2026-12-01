@@ -77,6 +77,50 @@ export interface Caps {
   device: 'android' | 'ios' | 'desktop' | 'other';
 }
 
+/** §3.9 POST /api/play/{id} */
+export interface PlayRequest {
+  sourceId: string | null;
+  caps: Caps;
+  prefer: 'auto' | 'external';
+  /** null = the file's default track. */
+  audioIndex: number | null;
+  /** -1 = none; null = automatic. */
+  subtitleIndex: number | null;
+  startS: number;
+}
+export type PlayReason =
+  | 'direct' | 'container' | 'audio_codec' | 'video_codec' | 'bit_depth' | 'image_subtitles' | 'remux_cap'
+  | 'remux_disabled' | 'prefer_external' | 'unknown_streams' | 'no_hls' | 'audio_track';
+export interface PlayAudio {
+  index: number;
+  lang: string | null;
+  label: string;
+  selected: boolean;
+}
+export interface PlaySubtitle {
+  index: number;
+  lang: string | null;
+  label: string;
+  default: boolean;
+  /** false = an image subtitle: VLC only, and vtt/srt are null. */
+  text: boolean;
+  vtt: string | null;
+  srt: string | null;
+}
+export interface PlayResponse {
+  playId: string;
+  route: 'a' | 'b' | 'c';
+  reasons: PlayReason[];
+  item: { id: string; titleId: string; name: string; durationS: number | null; startS: number };
+  stream: { type: 'file' | 'hls'; url: string; mime: string };
+  audio: PlayAudio[];
+  subtitles: PlaySubtitle[];
+  external: { url: string; android: string; ios: string; subtitle: string | null };
+  next: { id: string; name: string } | null;
+  warnings: 'high_bitrate'[];
+  expiresAt: string;
+}
+
 /** §3.8 GET /api/search: `q` is the text as the backend searched it (normalised). */
 export interface SearchResponse {
   q: string;
