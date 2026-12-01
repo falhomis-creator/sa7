@@ -9,12 +9,13 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-migrations.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "npm run typecheck && npm run lint && npm test",
+    "migrate": "node --env-file-if-exists=../.env dist/cli/migrate.js",
     "start": "node --env-file-if-exists=../.env dist/server.js"
   },
   "dependencies": {

@@ -69,7 +69,7 @@ description: "قائمة مهام تنفيذ بوابة «استراحة نت ص
 - [x] T019 [P] [كود] كتابة `specs/001-sa7-portal/contracts/portal-api.md`: كل مسار بمدخلاته ومخرجاته وأخطائه. *(اعتمده المالك 2026-12-01 مع القرارات ع1–ع5)*
 - [x] T020 [كود] هيكل الخلفية في `backend/`: `package.json`، `tsconfig.json`، ESLint، Vitest، سكربتات `build` و`test` و`start`. *(2026-12-01: TypeScript 6.0، Fastify 5، Vitest 5؛ خادم مبدئي بـ `GET /api/health` على 127.0.0.1)*
 - [x] T021 [كود] قراءة الإعدادات والأسرار في `backend/src/config.ts` (من `.env`) مع فحص صحتها عند الإقلاع ورفض التشغيل إن نقص سر. *(2026-12-01: zod؛ الأخطاء بأسماء المتغيرات لا قيمها؛ الأسرار لا تظهر في JSON ولا السجلات)*
-- [ ] T022 [كود] طبقة القاعدة والترحيلات: `backend/src/db/db.ts`، `backend/src/db/migrate.ts`، `backend/src/db/migrations/001_init.sql`.
+- [x] T022 [كود] طبقة القاعدة والترحيلات: `backend/src/db/db.ts`، `backend/src/db/migrate.ts`، `backend/src/db/migrations/001_init.sql`. *(2026-12-01: 16 جدولاً من `data-model.md`؛ كل ترحيل في معاملة؛ بصمات تمنع تعديل المطبَّق؛ نسخة احتياطية قبل كل تغيير؛ أداة `npm run migrate`؛ اختبار يطابق الترحيل بالوثيقة)*
 - [ ] T023 [P] [كود] تطبيع النص العربي مع اختباراته: `backend/src/db/normalize.ts` و`backend/tests/unit/normalize.test.ts`.
 - [ ] T024 [كود] عميل Jellyfin المبني على العقد المنزَّل: `backend/src/jellyfin/client.ts`.
 - [ ] T025 [كود] مزامنة الفهرس في `backend/src/jellyfin/sync.ts`: المكتبات إلى `sections` (بحالة «بانتظار التفعيل»)، الأعمال والمواسم والحلقات وخصائص الملفات، فهرس البحث، مزامنة دورية كل 15 دقيقة وأخرى كاملة ليلاً.

@@ -27,7 +27,7 @@ export default tseslint.config(
   },
   {
     // Command-line tools run on the server by the owner (e.g. set-password) print to the console.
-    files: ['src/cli/**/*.ts', 'tests/**/*.ts', '*.config.{js,ts}'],
+    files: ['src/cli/**/*.ts', 'scripts/**/*.mjs', 'tests/**/*.ts', '*.config.{js,ts}'],
     rules: { 'no-console': 'off' },
   },
 );

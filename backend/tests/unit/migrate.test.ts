@@ -1,0 +1,173 @@
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { openDatabase, type Db } from '../../src/db/db.js';
+import { checksumOf, loadMigrations, migrate, MIGRATIONS_DIR, MigrationError } from '../../src/db/migrate.js';
+
+const open: Db[] = [];
+const tmp = (p: string): string => mkdtempSync(join(tmpdir(), p));
+const newDb = (): Db => {
+  const db = openDatabase(join(tmp('sa7-m-'), 'sa7.db'));
+  open.push(db);
+  return db;
+};
+afterEach(() => {
+  while (open.length) open.pop()?.close();
+});
+
+/** A migrations folder with the given files. */
+const dirWith = (files: Record<string, string>): string => {
+  const d = tmp('sa7-mig-');
+  for (const [name, sql] of Object.entries(files)) writeFileSync(join(d, name), sql);
+  return d;
+};
+const tables = (db: Db): string[] =>
+  (db.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'titles_fts_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
+
+describe('001_init', () => {
+  it('creates the foundation tables listed in data-model.md', () => {
+    const db = newDb();
+    const r = migrate(db);
+    expect(r.applied.map((m) => m.version)).toEqual([1]);
+    expect(r.current).toBe(1);
+    expect(tables(db)).toEqual([
+      'admin_sessions', 'admin_users', 'blocked_log', 'episodes', 'genres', 'media_files', 'schema_migrations', 'seasons',
+      'sections', 'settings', 'settings_audit', 'sync_runs', 'tabs', 'title_genres', 'title_overrides', 'titles', 'titles_fts',
+    ]);
+    expect(db.prepare('SELECT name FROM tabs ORDER BY sort_order').all()).toEqual([
+      { name: 'أفلام' }, { name: 'مسلسلات' }, { name: 'منوعات' }, { name: 'صوتيات' },
+    ]);
+    const triggers = db.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all();
+    expect(triggers).toEqual([{ name: 'titles_fts_ad' }, { name: 'titles_fts_ai' }, { name: 'titles_fts_au' }]);
+  });
+
+  it('keeps the search index in step with titles and cascades from sections', () => {
+    const db = newDb();
+    migrate(db);
+    db.raw.exec(`INSERT INTO sync_runs (kind, source) VALUES ('full', 'boot');
+      INSERT INTO sections (jf_id, jf_name, kind, status) VALUES ('${'a'.repeat(32)}', 'الأفلام العربية', 'movies', 'active');`);
+    db.prepare(`INSERT INTO titles (jf_id, section_id, kind, name, sort_name, added_at, search_text, seen_run)
+                VALUES (?, 1, 'movie', 'سهرة كوميدية', 'سهرة كوميدية', unixepoch(), 'سهره كوميديه كوميد', 1)`).run('b'.repeat(32));
+    const hits = (q: string) => db.prepare('SELECT rowid FROM titles_fts WHERE titles_fts MATCH ?').all(q).length;
+    expect(hits('"كوميد"*')).toBe(1);
+    db.raw.exec("UPDATE titles SET search_text = 'اكشن' WHERE id = 1");
+    expect(hits('"كوميد"*')).toBe(0);
+    expect(hits('"اكشن"*')).toBe(1);
+    db.raw.exec('DELETE FROM sections WHERE id = 1');
+    expect(db.prepare('SELECT count(*) AS n FROM titles').get()).toEqual({ n: 0 });
+    db.raw.exec("INSERT INTO titles_fts (titles_fts) VALUES ('integrity-check')");
+  });
+
+  it('rejects values of the wrong type or outside the allowed set', () => {
+    const db = newDb();
+    migrate(db);
+    expect(() => db.raw.exec("INSERT INTO tabs (name, sort_order) VALUES ('x', 'first')")).toThrow();
+    expect(() => db.raw.exec("INSERT INTO sections (jf_id, jf_name, kind, status) VALUES ('x', 'x', 'movies', 'deleted')")).toThrow();
+    expect(() => db.raw.exec("INSERT INTO settings (key, value) VALUES ('k', 'not json')")).toThrow();
+  });
+});
+
+describe('migrate', () => {
+  it('is a no-op the second time', () => {
+    const db = newDb();
+    migrate(db);
+    const again = migrate(db);
+    expect(again.applied).toEqual([]);
+    expect(again.current).toBe(1);
+  });
+
+  it('applies new files in number order and records each', () => {
+    const db = newDb();
+    const dir = dirWith({
+      '001_a.sql': 'CREATE TABLE a (x INTEGER) STRICT;',
+      '002_b.sql': 'CREATE TABLE b (x INTEGER) STRICT;',
+    });
+    expect(migrate(db, { dir }).applied.map((m) => m.name)).toEqual(['a', 'b']);
+    writeFileSync(join(dir, '003_c.sql'), 'CREATE TABLE c (x INTEGER) STRICT;');
+    expect(migrate(db, { dir }).applied.map((m) => m.name)).toEqual(['c']);
+    expect(db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all()).toEqual([
+      { version: 1, name: 'a' }, { version: 2, name: 'b' }, { version: 3, name: 'c' },
+    ]);
+  });
+
+  it('undoes a failing file completely and stops there', () => {
+    const db = newDb();
+    const dir = dirWith({
+      '001_a.sql': 'CREATE TABLE a (x INTEGER) STRICT;',
+      '002_bad.sql': 'CREATE TABLE b (x INTEGER) STRICT;\nINSERT INTO nowhere VALUES (1);',
+      '003_c.sql': 'CREATE TABLE c (x INTEGER) STRICT;',
+    });
+    expect(() => migrate(db, { dir })).toThrow(/002_bad\.sql failed and was undone/);
+    expect(tables(db)).toEqual(['a', 'schema_migrations']);
+    expect(db.raw.isTransaction).toBe(false);
+  });
+
+  it('refuses to start if an applied file was edited', () => {
+    const db = newDb();
+    const dir = dirWith({ '001_a.sql': 'CREATE TABLE a (x INTEGER) STRICT;' });
+    migrate(db, { dir });
+    writeFileSync(join(dir, '001_a.sql'), 'CREATE TABLE a (x INTEGER, y TEXT) STRICT;');
+    expect(() => migrate(db, { dir })).toThrow(/001_a\.sql was changed after it ran/);
+  });
+
+  it('accepts the same file checked out with Windows line endings', () => {
+    const db = newDb();
+    const dir = dirWith({ '001_a.sql': 'CREATE TABLE a (\n  x INTEGER\n) STRICT;\n' });
+    migrate(db, { dir });
+    writeFileSync(join(dir, '001_a.sql'), 'CREATE TABLE a (\r\n  x INTEGER\r\n) STRICT;\r\n');
+    expect(migrate(db, { dir }).applied).toEqual([]);
+  });
+
+  it('refuses a database newer than the code', () => {
+    const db = newDb();
+    const dir = dirWith({ '001_a.sql': 'CREATE TABLE a (x INTEGER) STRICT;', '002_b.sql': 'CREATE TABLE b (x INTEGER) STRICT;' });
+    migrate(db, { dir });
+    const older = dirWith({ '001_a.sql': 'CREATE TABLE a (x INTEGER) STRICT;' });
+    expect(() => migrate(db, { dir: older })).toThrow(/database is newer than the code/);
+  });
+
+  it('refuses files that manage their own transaction, but not triggers', () => {
+    expect(() => loadMigrations(dirWith({ '001_a.sql': 'BEGIN;\nCREATE TABLE a (x INTEGER);\nCOMMIT;' }))).toThrow(MigrationError);
+    expect(() => loadMigrations(dirWith({ '001_a.sql': 'CREATE TABLE a (x INTEGER);\nCOMMIT;' }))).toThrow(/BEGIN\/COMMIT/);
+    const ok = dirWith({
+      '001_a.sql': "-- BEGIN in a comment\nCREATE TABLE a (x TEXT DEFAULT 'COMMIT');\nCREATE TRIGGER a_t AFTER INSERT ON a BEGIN\n  SELECT 1;\nEND;\n",
+    });
+    expect(loadMigrations(ok)).toHaveLength(1);
+  });
+
+  it('refuses badly named or duplicated files', () => {
+    expect(() => loadMigrations(dirWith({ '1_a.sql': 'SELECT 1;' }))).toThrow(/must look like 001_name\.sql/);
+    expect(() => loadMigrations(dirWith({ '001_a.sql': 'SELECT 1;', '001_b.sql': 'SELECT 1;' }))).toThrow(/two migration files/);
+  });
+
+  it('takes a safety copy before changing a database that holds data, not a new one', () => {
+    const db = newDb();
+    const backups = tmp('sa7-bk-');
+    const dir = dirWith({ '001_a.sql': 'CREATE TABLE a (x INTEGER) STRICT;\nINSERT INTO a VALUES (7);' });
+    expect(migrate(db, { dir, backupDir: backups }).backupFile).toBeNull();
+    writeFileSync(join(dir, '002_b.sql'), 'CREATE TABLE b (x INTEGER) STRICT;');
+    const r = migrate(db, { dir, backupDir: backups, now: () => new Date('2026-12-01T03:15:09Z') });
+    expect(r.backupFile).toMatch(/sa7-20261201-031509-before-002\.db$/);
+    expect(readdirSync(backups)).toEqual(['sa7-20261201-031509-before-002.db']);
+    const copy = openDatabase(r.backupFile as string, { readOnly: true });
+    open.push(copy);
+    expect(copy.prepare('SELECT x FROM a').all()).toEqual([{ x: 7 }]);
+    expect(copy.prepare('SELECT max(version) AS v FROM schema_migrations').get()).toEqual({ v: 1 });
+  });
+
+  it('only reports with dryRun', () => {
+    const db = newDb();
+    const r = migrate(db, { dryRun: true });
+    expect(r.pending.map((m) => m.version)).toEqual([1]);
+    expect(r.applied).toEqual([]);
+    expect(tables(db)).toEqual([]);
+  });
+
+  it('ships the real migrations with LF line endings and stable checksums', () => {
+    for (const m of loadMigrations(MIGRATIONS_DIR)) {
+      expect(m.sql.includes('\r')).toBe(false);
+      expect(m.checksum).toBe(checksumOf(m.sql));
+    }
+  });
+});

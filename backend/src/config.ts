@@ -119,6 +119,30 @@ const schema = z.object({
   // JELLYFIN_PORTAL_PASSWORD is in .env for the setup scripts only; the backend does not read it.
 });
 
+/**
+ * File locations only, without the secrets. Used by loadConfig() and by command-line tools such as
+ * the migration runner, which must work before install.ps1 has generated the secrets.
+ */
+export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Config['paths'] {
+  const val = (k: string): string | undefined => {
+    const v = env[k];
+    return v === undefined || v.trim() === '' ? undefined : v.trim();
+  };
+  // Paths are Windows paths on the server; use the win32 rules there and the native ones in tests.
+  const p = process.platform === 'win32' ? path.win32 : path;
+  const root = p.resolve(val('SA7_ROOT') ?? DEFAULT_ROOT);
+  const data = p.resolve(root, val('SA7_DATA_DIR') ?? 'data');
+  return {
+    root,
+    data,
+    db: p.join(data, 'sa7.db'),
+    logs: p.join(root, 'logs'),
+    nginxDir: p.resolve(root, val('SA7_NGINX_DIR') ?? 'nginx'),
+    transcodeDir: val('SA7_TRANSCODE_DIR') ?? 'F:\\Sa7Temp\\transcodes',
+    liveDirInitial: val('SA7_LIVE_DIR') ?? 'C:\\media\\30-11-2025\\live',
+  };
+}
+
 /** Jellyfin ids come with or without dashes and in either case; the portal uses 32 lowercase hex. */
 export function normalizeJellyfinId(id: string): string | null {
   const v = id.replace(/-/g, '').toLowerCase();
@@ -139,10 +163,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (problems.length || !parsed.success) throw new ConfigError([...new Set(problems)]);
 
   const e = parsed.data;
-  // Paths are Windows paths on the server; use the win32 rules there and the native ones in tests.
-  const p = process.platform === 'win32' ? path.win32 : path;
-  const root = p.resolve(e.SA7_ROOT ?? DEFAULT_ROOT);
-  const data = p.resolve(root, e.SA7_DATA_DIR ?? 'data');
 
   const secrets: Secrets = {
     grantSecret: e.SA7_GRANT_SECRET as string,
@@ -155,15 +175,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const config = {
     port: e.SA7_PORT,
     logLevel: e.SA7_LOG_LEVEL,
-    paths: {
-      root,
-      data,
-      db: p.join(data, 'sa7.db'),
-      logs: p.join(root, 'logs'),
-      nginxDir: p.resolve(root, e.SA7_NGINX_DIR ?? 'nginx'),
-      transcodeDir: e.SA7_TRANSCODE_DIR ?? 'F:\\Sa7Temp\\transcodes',
-      liveDirInitial: e.SA7_LIVE_DIR ?? 'C:\\media\\30-11-2025\\live',
-    },
+    paths: resolvePaths(env),
     jellyfin: {
       url: e.JELLYFIN_URL.replace(/\/$/, ''),
       userId: normalizeJellyfinId(e.JELLYFIN_PORTAL_USER_ID as string) as string,

@@ -4,3 +4,4 @@
 *.md text eol=lf
 *.png binary
 *.woff2 binary
+*.sql text eol=lf
