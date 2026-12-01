@@ -24,6 +24,7 @@ out.push(`Created ${new Date().toISOString()} on ${os.hostname()} (${os.platform
 out.push('');
 
 const GATES = [
+  ['jf-setup', 'T006 sa7-portal account and API key (from the terminal)'],
   ['gate-sqlite', 'T008 SQLite and Arabic search'],
   ['gate-jellyfin', 'T007 Jellyfin probe (playback paths A/B/C, subtitles, images)'],
   ['gate-unc', 'T011 nginx reading the NAS (UNC path)'],
@@ -44,7 +45,7 @@ overview.push(`  ${(phone ? 'RAN' : 'NOT RUN').padEnd(8)} T010 phone test (Andro
 out.push('Overview', ...overview, '');
 
 const envh = readEnv();
-const keys = ['JELLYFIN_URL', 'JELLYFIN_PORTAL_TOKEN', 'JELLYFIN_PORTAL_USER_ID', 'JELLYFIN_ADMIN_API_KEY', 'SA7_LIVE_DIR', 'FOOTBALL_DATA_API_KEY'];
+const keys = ['JELLYFIN_URL', 'JELLYFIN_PORTAL_TOKEN', 'JELLYFIN_PORTAL_USER_ID', 'JELLYFIN_PORTAL_PASSWORD', 'JELLYFIN_ADMIN_API_KEY', 'SA7_LIVE_DIR', 'FOOTBALL_DATA_API_KEY'];
 out.push('.env (values hidden)');
 for (const k of keys) out.push(`  ${k.padEnd(26)} ${envh[k] ? 'set' : 'missing'}`);
 if (envh.SA7_LIVE_DIR) out.push(`  live folder exists: ${fs.existsSync(envh.SA7_LIVE_DIR) ? 'yes' : 'NO'}`);
