@@ -15,7 +15,6 @@
 import { buildServerVersion } from './shared.js';
 import { ConfigError, loadJellyfinSettings } from '../config.js';
 import { JellyfinClient, JellyfinError } from '../jellyfin/client.js';
-import { isArabicLanguage } from '../jellyfin/mapping.js';
 
 let failed = 0;
 const line = (status: 'OK' | 'FAIL' | 'WARN' | 'INFO', label: string, detail = ''): void => {
@@ -58,7 +57,6 @@ async function main(): Promise<void> {
 
   const types = ['Movie', 'Series', 'Video', 'MusicVideo', 'Audio'];
   let withPath = 0;
-  let withLang = 0;
   let sampled = 0;
   let onNas = 0;
   let example = '';
@@ -70,7 +68,6 @@ async function main(): Promise<void> {
         const r = await jf.items({ parentId: v.Id, recursive: true, includeItemTypes: ['Movie', 'Episode', 'Video', 'Audio'], fields: ['Path', 'MediaSources'], limit: 10 });
         for (const it of r.Items ?? []) {
           sampled++;
-          if (it.OriginalLanguage) withLang++;
           const p = it.MediaSources?.[0]?.Path ?? it.Path ?? null;
           if (p) {
             withPath++;
@@ -86,10 +83,8 @@ async function main(): Promise<void> {
   if (sampled === 0) line('WARN', 'File path given to the portal account', 'no playable item found to check');
   else if (withPath === sampled) line('OK', 'File path given to the portal account', `${withPath}/${sampled} items, ${onNas} on \\\\${s.nasHost}\\ (e.g. ${example})`);
   else line('FAIL', 'File path given to the portal account', `${withPath}/${sampled} items have it; the sync will read paths with the admin key instead`);
-  if (sampled) {
-    line('INFO', 'Original language known', `${withLang}/${sampled} items (used for the "dubbed" badge; without it only the sound tracks and file names decide)`);
-  }
-  // Every value Jellyfin gives as original language, over all titles (light: no file details).
+  // Original languages in Jellyfin's metadata, over all titles. Not used for badges; a foreign
+  // language in an Arabic library often means Jellyfin matched the wrong film (wrong poster/story).
   try {
     const counts = new Map<string, number>();
     for (const v of views) {
@@ -100,8 +95,8 @@ async function main(): Promise<void> {
         }
       }
     }
-    const list = [...counts].sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k}${isArabicLanguage(k) ? '*' : ''} ${n}`).join(', ');
-    line('INFO', 'Original languages (* = counted as Arabic)', list || 'none');
+    const list = [...counts].sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}`).join(', ');
+    line('INFO', 'Original languages in Jellyfin metadata', list || 'none');
   } catch (e) {
     line('WARN', 'Original languages', why(e));
   }

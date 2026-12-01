@@ -307,7 +307,7 @@ CREATE INDEX titles_added          ON titles (added_at DESC);
   والقيمة 'none' في أي مستوى تعني «بلا شارة» وتوقف البحث.
   ```
 
-  الاستنتاج من الملف: صوت عربي في عمل لغته الأصلية معروفة وغير عربية (حقل `OriginalLanguage` في Jellyfin؛ كل أشكال العربية تُعدّ عربية: `ar` و`ara` و`ar-EG`، واللهجات بترميز ISO 639-3 مثل `arz` المصرية و`apc` الشامية و`aeb` التونسية)، أو صوت عربي بجانب مسار صوت بلغة أخرى ← `dubbed`؛ ترجمة عربية نصية أو صورية بلا صوت عربي ← `subbed`. إن لم تحسم المسارات: كلمات في اسم الملف (`مدبلج`، `dubbed`، `مترجم`، `subbed`، `arabic sub`). **العنوان الأصلي لا يُستخدم**: الأفلام العربية كثيراً ما تحمل عنوانها الدولي فيه (Papicha، L'Insulte)، وقد أخطأ ذلك في 7 من 8 أفلام في أول مزامنة حقيقية.
+  الاستنتاج من الملف: صوت عربي بجانب مسار صوت بلغة أخرى ← `dubbed`؛ ترجمة عربية نصية أو صورية بلا صوت عربي ← `subbed`. إن لم تحسم المسارات: كلمات في اسم الملف (`مدبلج`، `dubbed`، `مترجم`، `subbed`، `arabic sub`). **بيانات Jellyfin الوصفية لا تُستخدم** (لا العنوان الأصلي ولا `OriginalLanguage`): على المكتبة الحقيقية أخطأ الاثنان في أفلام عربية (عناوين دولية مثل Papicha، ولغة أصلية تتبع بلد الإنتاج أو مطابقة خاطئة). الفيلم المدبلج بمسار صوت عربي وحيد يأخذ شارته من قسمه أو من المدير.
 - **التوافق** (`compat`)، أي ما يُتوقع من مسار التشغيل بصرف النظر عن الجهاز. يُستخدم لعلامة «يحتاج VLC» (FR-1003) وللإحصاءات (FR-009). القرار الفعلي لكل جهاز في `decide.ts` (T038):
 
   | القيمة | الشرط (للملف الأساسي) |
@@ -869,7 +869,7 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 | `titles.jf_id` | `Id` | يُوحَّد إلى 32 حرفاً صغيراً |
 | `titles.kind` | `Type`: `Movie`←movie، `Series`←series، `Video`/`MusicVideo`←video، `Audio`←audio | |
 | `name`، `original_title`، `sort_name` | `Name`، `OriginalTitle`، `SortName` | |
-| (شارة اللغة فقط، لا يُخزَّن) | `OriginalLanguage` | يأتي دون طلبه في `fields` حين يعرفه Jellyfin |
+| (لا يُخزَّن ولا يُستخدم للشارات) | `OriginalLanguage` | يعرضه `jf-check` فقط للكشف عن المطابقات الخاطئة |
 | `year`، `premiere_date` | `ProductionYear`، `PremiereDate` | |
 | `rating`، `official_rating` | `CommunityRating`، `OfficialRating` | |
 | `runtime_s` | `RunTimeTicks / 10^7` | |

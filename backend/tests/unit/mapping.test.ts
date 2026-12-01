@@ -77,21 +77,17 @@ describe('compat (data-model.md table)', () => {
 describe('language badge', () => {
   const f = (audio: MediaStream[], subs: MediaStream[] = [], path: string | null = null) => ({ audio, subs, path });
   it('Arabic subtitles without Arabic sound -> subbed', () => {
-    expect(language(f([a('ac3', 'eng')], [s('ara')]), 'en')).toEqual({ lang: 'subbed', source: 'tracks' });
+    expect(language(f([a('ac3', 'eng')], [s('ara')]))).toEqual({ lang: 'subbed', source: 'tracks' });
   });
   it('Arabic sound beside another language -> dubbed', () => {
-    expect(language(f([a('aac', 'ara'), a('aac', 'eng', 2)]), null)).toEqual({ lang: 'dubbed', source: 'tracks' });
+    expect(language(f([a('aac', 'ara'), a('aac', 'eng', 2)]))).toEqual({ lang: 'dubbed', source: 'tracks' });
   });
-  it('Arabic sound on a work whose original language is not Arabic -> dubbed (Transformers One)', () => {
-    expect(language(f([a('wmav2', 'ara')]), 'en')).toEqual({ lang: 'dubbed', source: 'tracks' });
-  });
-  it('Arabic films stay unbadged, whatever their international title (first real sync: Papicha, Mosul...)', () => {
-    expect(language(f([a('aac', 'ara')], [], '\\\\nas\\Papicha.2019.720p.WEB-DL.mkv'), 'ar')).toEqual({ lang: null, source: null });
-    expect(language(f([a('aac', 'ara')]), null)).toEqual({ lang: null, source: null });
-    expect(language(f([a('aac', 'ara')]), 'und')).toEqual({ lang: null, source: null });
+  it('a single Arabic sound track gets no badge, whatever the metadata says (real library: Papicha, 18 يوم, Mosul)', () => {
+    expect(language(f([a('aac', 'ara')], [], '\\\\nas\\Papicha.2019.720p.WEB-DL.mkv'))).toEqual({ lang: null, source: null });
+    expect(language(f([a('wmav2', 'ara')], [], '\\\\nas\\1.wmv'))).toEqual({ lang: null, source: null }); // Transformers One: set by the owner
   });
   it('an Arabic film with Arabic sound gets no badge', () => {
-    expect(language(f([a('aac', 'ara')], [], '\\\\nas\\sa7-02\\الافلام\\الافلام العربية\\عائلة زيزي.mkv'), null)).toEqual({ lang: null, source: null });
+    expect(language(f([a('aac', 'ara')], [], '\\\\nas\\sa7-02\\الافلام\\الافلام العربية\\عائلة زيزي.mkv'))).toEqual({ lang: null, source: null });
   });
   it('recognises every form of Arabic Jellyfin may give as the original language', () => {
     for (const code of ['ar', 'ara', 'AR', 'ar-EG', 'ar_SA', 'arz', 'apc', 'aeb', 'arq', 'acm', 'Arabic', 'Egyptian Arabic', 'العربية']) {
@@ -99,18 +95,14 @@ describe('language badge', () => {
     }
     for (const code of ['en', 'eng', 'fr', 'tr', 'hi', 'arn', 'are', null, '']) expect(isArabicLanguage(code), String(code)).toBe(false);
   });
-  it('an Egyptian film whose original language is Egyptian Arabic stays unbadged (second real sync: 18 يوم)', () => {
-    for (const code of ['arz', 'ar-EG', 'apc', 'aeb', 'xx', 'unknown']) expect(language(f([a('aac', 'ara')]), code).lang, code).toBeNull();
-    expect(language(f([a('aac', 'ara')]), 'tr').lang).toBe('dubbed');
-  });
 
   it('falls back to words in the path', () => {
-    expect(language(f([a('aac')], [], '\\\\nas\\sa7-02\\كرتون\\مدبلج\\x.mp4'), null)).toEqual({ lang: 'dubbed', source: 'filename' });
-    expect(language(f([a('aac')], [], '\\\\nas\\sa7-02\\افلام\\The.Movie.2019.Arabic.Sub.mkv'), null)).toEqual({ lang: 'subbed', source: 'filename' });
-    expect(language(f([a('aac')], [], '\\\\nas\\x\\مترجمة\\x.mkv'), null)).toEqual({ lang: 'subbed', source: 'filename' });
+    expect(language(f([a('aac')], [], '\\\\nas\\sa7-02\\كرتون\\مدبلج\\x.mp4'))).toEqual({ lang: 'dubbed', source: 'filename' });
+    expect(language(f([a('aac')], [], '\\\\nas\\sa7-02\\افلام\\The.Movie.2019.Arabic.Sub.mkv'))).toEqual({ lang: 'subbed', source: 'filename' });
+    expect(language(f([a('aac')], [], '\\\\nas\\x\\مترجمة\\x.mkv'))).toEqual({ lang: 'subbed', source: 'filename' });
   });
   it('does not read a badge from a word that only contains the keyword', () => {
-    expect(language(f([a('aac')], [], '\\\\nas\\x\\dubai nights.mkv'), null)).toEqual({ lang: null, source: null });
+    expect(language(f([a('aac')], [], '\\\\nas\\x\\dubai nights.mkv'))).toEqual({ lang: null, source: null });
   });
 });
 
@@ -132,7 +124,7 @@ describe('fileRows', () => {
     ],
   };
   it('describes each file for decide.ts and the badges, keeping the NAS path inside', () => {
-    const [r] = fileRows(item, null);
+    const [r] = fileRows(item);
     expect(r).toMatchObject({
       jf_source_id: 'aaaaaaaabbbbccccddddeeeeeeeeeeee',
       jf_item_id: 'aaaaaaaabbbbccccddddeeeeeeeeeeee',
@@ -153,11 +145,11 @@ describe('fileRows', () => {
     ]);
   });
   it('marks files whose streams Jellyfin has not read yet', () => {
-    const [r] = fileRows({ Id: 'a'.repeat(32), MediaSources: [{ Id: 'b'.repeat(32), Path: 'x.avi', MediaStreams: [] }] }, null);
+    const [r] = fileRows({ Id: 'a'.repeat(32), MediaSources: [{ Id: 'b'.repeat(32), Path: 'x.avi', MediaStreams: [] }] });
     expect(r).toMatchObject({ streams_known: 0, compat: 'unknown', quality: null, container: 'avi' });
   });
   it('skips items without a usable id', () => {
-    expect(fileRows({ Id: 'not-an-id', MediaSources: [{ Id: 'x' }] }, null)).toEqual([]);
+    expect(fileRows({ Id: 'not-an-id', MediaSources: [{ Id: 'x' }] })).toEqual([]);
   });
 });
 

@@ -155,8 +155,6 @@ export function isArabicLanguage(code: string | null | undefined): boolean {
 }
 const isArabic = (s: MediaStream): boolean =>
   isArabicLanguage(s.Language) || /\b(arabic|ara)\b|عربي/.test(normalize(`${s.Title ?? ''} ${s.DisplayTitle ?? ''}`));
-/** A known original language that is not Arabic (ISO 639-1 or -2 codes from the metadata). */
-const foreignOriginal = (lang: string | null | undefined): boolean => !!lang && !isArabicLanguage(lang) && !/^(und|unknown|xx|zxx|mul)\b/i.test(lang);
 
 /** Words in a path that say the language outright (data-model.md, FR-1002). */
 const DUB_WORDS = /(^| )(مدبلج|مدبلجه|dubbed|dub|arabic dub)( |$)/;
@@ -164,20 +162,21 @@ const SUB_WORDS = /(^| )(مترجم|مترجمه|subbed|arabic sub|arsub|ar sub)
 
 /**
  * Language badge from the file: the tracks first, then words in the path (data-model.md, FR-1002).
- *   Arabic subtitles and no Arabic sound                                  -> subbed
- *   Arabic sound next to another language, or Arabic sound on a work whose
- *   original language (Jellyfin OriginalLanguage) is known and not Arabic -> dubbed
+ *   Arabic subtitles and no Arabic sound          -> subbed
+ *   Arabic sound next to a sound in another language -> dubbed
  * An Arabic film with Arabic sound gets nothing: there is nothing to tell the viewer.
- * The original TITLE is not used: Arabic films often carry their international title there
- * (Papicha, L'Insulte), which marked 7 Arabic films as dubbed in the first real sync.
+ * Metadata is NOT used: on the real library both the original title (international titles such
+ * as Papicha) and Jellyfin's OriginalLanguage (production country, or a wrong metadata match:
+ * 88 "en" films in the Arabic library) marked Arabic films as dubbed. A dubbed film with only an
+ * Arabic sound track gets its badge from its section or from the owner (title_overrides).
  */
-export function language(file: { audio: MediaStream[]; subs: MediaStream[]; path: string | null }, originalLanguage: string | null | undefined): {
+export function language(file: { audio: MediaStream[]; subs: MediaStream[]; path: string | null }): {
   lang: Lang | null;
   source: 'tracks' | 'filename' | null;
 } {
   const arAudio = file.audio.filter(isArabic);
   const otherAudio = file.audio.filter((a) => !isArabic(a) && a.Language && !/^und/i.test(a.Language));
-  if (arAudio.length && (otherAudio.length || foreignOriginal(originalLanguage))) return { lang: 'dubbed', source: 'tracks' };
+  if (arAudio.length && otherAudio.length) return { lang: 'dubbed', source: 'tracks' };
   if (!arAudio.length && file.subs.some(isArabic)) return { lang: 'subbed', source: 'tracks' };
   const words = ` ${normalize(file.path)} `;
   if (DUB_WORDS.test(words)) return { lang: 'dubbed', source: 'filename' };
@@ -232,7 +231,7 @@ export interface FileRow {
 }
 
 /** The playable files of a movie, episode, video or audio item. */
-export function fileRows(item: BaseItemDto, originalLanguage: string | null | undefined): FileRow[] {
+export function fileRows(item: BaseItemDto): FileRow[] {
   const itemId = id(item.Id);
   if (!itemId) return [];
   const out: FileRow[] = [];
@@ -289,7 +288,7 @@ export function fileRows(item: BaseItemDto, originalLanguage: string | null | un
       streams_known: bool(known),
       quality: quality(video?.Width),
       compat: compat(c, video, defAudio, known),
-      lang: language({ audio, subs, path }, originalLanguage),
+      lang: language({ audio, subs, path }),
     });
   });
   return out;

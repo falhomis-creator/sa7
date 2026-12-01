@@ -51,7 +51,8 @@ export interface BaseItemDto {
   Id?: string;
   Name?: string | null;
   OriginalTitle?: string | null;
-  /** ISO 639 code from the metadata provider ("ar", "en"...), when known. */
+  /** ISO 639 code from the metadata provider ("ar", "en"...), when known. Shown by jf-check only:
+   *  it follows the production country or the metadata match, not the sound in the file. */
   OriginalLanguage?: string | null;
   SortName?: string | null;
   Type?: ItemKind | string;
