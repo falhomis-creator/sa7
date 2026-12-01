@@ -7,6 +7,7 @@ import type { Db } from './db/db.js';
 import { JellyfinError } from './jellyfin/client.js';
 import { AppError, errorBody } from './lib/errors.js';
 import { cached, healthRoutes, nasProbe, type ProbeState } from './routes/health.js';
+import { probeRoutes } from './routes/probe.js';
 
 export interface AppDeps {
   db: Db;
@@ -16,6 +17,8 @@ export interface AppDeps {
   syncRunning: () => boolean;
   /** Defaults to checking the folder of a catalogued NAS file. */
   nas?: () => Promise<ProbeState>;
+  /** NAS_HOST from .env, for turning catalogued paths into /_nas/ paths. */
+  nasHost?: string;
   logger?: FastifyServerOptions['logger'];
 }
 
@@ -80,6 +83,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
     nas: cached(d.nas ?? nasProbe(d.db), 30_000),
     syncRunning: d.syncRunning,
   });
+  probeRoutes(app, { db: d.db, nasHost: d.nasHost ?? '192.168.50.233' });
 
   return app;
 }

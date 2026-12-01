@@ -43,6 +43,7 @@ export async function main(): Promise<FastifyInstance> {
       build,
       jellyfinUp: () => jf.ping(1500).then(() => true, () => false),
       syncRunning: () => sync.running !== null,
+      nasHost: config.nasHost,
       logger: {
         level: config.logLevel,
         base: { svc: 'sa7-backend', build },
