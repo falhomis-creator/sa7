@@ -26,6 +26,7 @@ npm start           # تشغيل dist\server.js على 127.0.0.1:8787 (يقرأ 
 - **الإصدارات**: Node 26 على السيرفر (يكفي 22.13 فأحدث للتطوير). TypeScript مثبّت على 6.0 لأن `typescript-eslint` لا يدعم 7 بعد.
 - **رقم النسخة**: `deploy.ps1` يكتب `dist\build.json` برقم الـ commit، ويظهر في رأس `X-Sa7-Build` وفي `/api/health`. بدونه تظهر `dev`.
 - **الكود**: صيغة ESM، والاستيراد بامتداد `.js` حتى لملفات `.ts`. لا `enum` ولا `namespace` (الخيار `erasableSyntaxOnly`).
+- **الإعدادات** (`src/config.ts`): تُقرأ من `.env` وتُفحص كلها عند الإقلاع. إن نقص سر أو كان ضعيفاً ترفض الخلفية العمل وتكتب أسماء المتغيرات الناقصة فقط، لا قيمها. الأسرار لا تظهر في السجلات ولا في أي طباعة للإعدادات. ما يغيّره المدير من `/admin` في القاعدة لا هنا.
 - **الخدمة**: تشغّلها WinSW باسم `Sa7Backend` (`deploy/services/Sa7Backend.xml.tpl`)، وتمرّر `.env` بـ `--env-file`.
 
 ## الهيكل
@@ -33,6 +34,7 @@ npm start           # تشغيل dist\server.js على 127.0.0.1:8787 (يقرأ 
 ```text
 src/
   server.ts        نقطة البدء (Fastify على 127.0.0.1)
+  config.ts        الإعدادات والأسرار من .env، تُفحص عند الإقلاع
   buildInfo.ts     رقم النسخة من dist/build.json
 tests/unit/        اختبارات الوحدة (Vitest)
 ```

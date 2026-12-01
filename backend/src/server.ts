@@ -1,11 +1,12 @@
 // Sa7 backend entry point.
-// T020 skeleton: starts Fastify on 127.0.0.1 with a minimal GET /api/health so the build,
-// the service and nginx can be checked end to end. T021 adds config.ts (settings and secrets
-// from .env, checked at start-up), T026 the full health check, logging, errors and routes.
+// Starts Fastify on 127.0.0.1 with a minimal GET /api/health so the build, the service and nginx
+// can be checked end to end. Settings and secrets come from config.ts (T021): the backend refuses
+// to start if one is missing. T026 adds the full health check, logging, errors and routes.
 
 import Fastify, { type FastifyInstance } from 'fastify';
 import { pathToFileURL } from 'node:url';
 import { readBuildInfo, type BuildInfo } from './buildInfo.js';
+import { ConfigError, configNotices, loadConfig } from './config.js';
 
 export function buildServer(info: BuildInfo = readBuildInfo()): FastifyInstance {
   const app = Fastify({ logger: false });
@@ -24,11 +25,12 @@ export function buildServer(info: BuildInfo = readBuildInfo()): FastifyInstance 
 }
 
 async function main(): Promise<void> {
-  const port = Number(process.env.SA7_PORT ?? 8787);
+  const config = loadConfig();
+  for (const n of configNotices(config)) process.stdout.write(`notice: ${n}\n`);
   const app = buildServer();
   // 127.0.0.1 only: subscribers reach the backend through nginx, never directly (plan, contract §1.2).
-  await app.listen({ host: '127.0.0.1', port });
-  process.stdout.write(`sa7-backend ${readBuildInfo().build} listening on 127.0.0.1:${port}\n`);
+  await app.listen({ host: '127.0.0.1', port: config.port });
+  process.stdout.write(`sa7-backend ${readBuildInfo().build} listening on 127.0.0.1:${config.port}\n`);
 
   const stop = (): void => {
     app.close().then(
@@ -43,7 +45,9 @@ async function main(): Promise<void> {
 const isEntry = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isEntry) {
   main().catch((err: unknown) => {
-    process.stderr.write(`sa7-backend failed to start: ${err instanceof Error ? err.message : String(err)}\n`);
+    // ConfigError lists variable names only, never values.
+    const msg = err instanceof ConfigError || err instanceof Error ? err.message : String(err);
+    process.stderr.write(`sa7-backend failed to start: ${msg}\n`);
     process.exit(1);
   });
 }
