@@ -341,6 +341,7 @@
 - **المسار ب ينقل H.264 وHEVC فقط**: يعيد Jellyfin تغليف الصورة كما هي، وملفه لا يسمّي غيرهما. فإن احتاج ملف بترميز آخر يشغّله المتصفح (VP9، AV1، VP8) إلى المسار ب بسبب الحاوية أو الصوت أو اختيار مسار صوت، يذهب إلى المسار `c` وأول أسبابه `video_codec`، ولا يُذكر معه `no_hls` ولا `remux_disabled` ولا `remux_cap`. مثال: MKV بـ VP9 وOpus على أندرويد ← `c` [`video_codec`، `container`]؛ وWebM بـ VP9 وOpus يبقى `a` [`direct`]. وHEVC باسمه الآخر `h265` يُعامل كـ `hevc`. *(اعتُمد مع T052)*
 - **الأقسام الصوتية** (FR-109) لا تذهب للمسار ب ولا ج إلا بزر VLC: الترميز الذي لا يشغّله المتصفح يحوّله Jellyfin إلى MP3 (إذن `f` بالحقل الإضافي 1، §4.1)، والمسار `a` بالسبب `audio_codec`. *(اعتُمد مع T035)*
 - اسم الملف في الرابط (`عائلة-زيزي.mkv`) شكلي: يعطي VLC عنواناً وامتداداً صحيحاً، والخلفية لا تعتمد عليه.
+- `S.browser_fallback_url` في رابط أندرويد = `http://<Host>/get-vlc?item=<id العنصر>`: حين لا يجد Chrome تطبيق VLC يفتح صفحة التحميل صفحةً جديدة بلا سجل داخل التطبيق، فيأخذ منها `item` ويعرض زر «شغّل العمل الآن» إلى `/watch/<id>`. *(اعتُمد مع T055)*
 - رابط المسار ب يصلح للمتصفح فقط. لذلك في المسار ب يحمل `external` إذن ملف مستقلاً (النوع `f`، لاحظ اختلاف أول الإذن في المثال) يشير إلى الملف الأصلي، لأن VLC يشغّله كما هو.
 - **يُسجَّل حدث مشاهدة** (بعد US9) عند كل رد ناجح، مرة لكل جهاز وعمل كل 30 دقيقة.
 
@@ -400,7 +401,7 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 | `GET /api/suggest` | T107 · FR-901، FR-902 | `?genre=` أو `?section=`، و`exclude=` حتى 50 معرّفاً | `{ "item": TitleCard \| null, "poolSize": n }` |
 | `GET /api/downloads` | T111 · FR-1501 | `?root=&dir=&offset=&limit=` | `{ "roots": [{id, name}], "path": [{ "id", "name" }], "dirs": [{ "id", "name", "fileCount", "totalBytes" }], "files": [{ "id", "name", "sizeBytes", "modified", "url": "/dl/<grant>/<name>" }], "total", "nextOffset" }` |
 | `GET /api/downloads/search?q=` | T111 · FR-1501 | — | `{ "items": [نفس شكل الملف + "dir": "ألعاب/أكشن"] }` |
-| `GET /api/vlc` | T055 · FR-1502 | — | `{ "available": bool, "version": "3.6.x" \| null, "sizeBytes" \| null, "url": "/apps/vlc.apk" \| null }` |
+| `GET /api/vlc` | T055 · FR-1502 | — | `{ "available": bool, "version": "3.7.1" \| null, "sizeBytes" \| null, "url": "/apps/VLC-Android-3.7.1-arm64-v8a.apk" \| null, "files": [{ "abi": "arm64-v8a" \| "armeabi-v7a" \| "x86_64" \| "x86" \| null, "version", "sizeBytes", "url" }] }`. يقرأ `<root>/data/apps` (ما يقدّمه Nginx على `/apps/`). موقع VLC ينشر ملفاً لكل نوع معالج: `files` الأحدث من كل نوع (`arm64-v8a` ثم `armeabi-v7a` ثم غيرهما)، والحقول الأولى تصف الملف المقدَّم أولاً (64-بت إن وُجد). ملف أُعيدت تسميته يُقبل إن حمل اسمه VLC و`.apk`؛ والملف الفارغ والمجلد يُهملان. `Cache-Control: no-cache`، ونظرة واحدة للمجلد كل 30 ثانية، ويعمل في وضع الصيانة. *(اعتُمد مع T055)* |
 
 روابط التنزيل في الردود أذونات جاهزة (§4) صالحة 6 ساعات لعنوان الطالب.
 
