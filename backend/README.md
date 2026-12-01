@@ -44,6 +44,7 @@ src/
   buildInfo.ts     رقم النسخة من dist/build.json
   db/db.ts         الاتصال بالقاعدة، المعاملات، النسخ الاحتياطي
   db/migrate.ts    تشغيل الترحيلات والتحقق من بصماتها
+  db/normalize.ts  تطبيع العربية، الجذع الخفيف، تعبير البحث FTS5
   db/migrations/   ملفات SQL (001_init.sql = جداول الأساس)
   cli/migrate.ts   أداة سطر الأوامر (npm run migrate)
 scripts/           أدوات البناء (نسخ ملفات SQL إلى dist)
