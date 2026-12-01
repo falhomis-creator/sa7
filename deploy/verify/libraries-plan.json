@@ -1,11 +1,21 @@
 {
-  "about": "The owner's approved plan of Jellyfin libraries (portal sections), 2026-12-01. Paths are relative to \\\\<host>\\ and resolved on the server (tatweel and extra spaces in folder names do not matter). Run by deploy/verify/jf-libraries.mjs, one batch at a time.",
+  "about": "The owner's approved plan of Jellyfin libraries (portal sections), 2026-12-01: specs/001-sa7-portal/libraries-plan.md. Batch 1: done. Batch 2: the film libraries. The series, audio and clip libraries come as later batches. Paths are relative to \\\\<host>\\ and resolved on the server (tatweel and extra spaces in folder names do not matter). Run by deploy/verify/jf-libraries.mjs, one batch at a time.",
   "host": "192.168.50.233",
   "batches": {
     "1": [
-      { "name": "الشيلات", "type": "music", "paths": ["sa7-05/SA7/قسم الشيلات"] },
-      { "name": "قصائد وزوامل", "type": "music", "paths": ["sa7-05/SA7/sa7/قصائد و زوامل"] },
-      { "name": "جديد المسلسلات", "type": "tvshows", "paths": ["sa7-02/كل جديد"] }
+      {"name": "الشيلات", "type": "music", "paths": ["sa7-05/SA7/قسم الشيلات"]},
+      {"name": "قصائد وزوامل", "type": "music", "paths": ["sa7-05/SA7/sa7/قصائد و زوامل"]},
+      {"name": "جديد المسلسلات", "type": "tvshows", "paths": ["sa7-02/كل جديد"]}
+    ],
+    "2": [
+      {"name": "الأفلام الأجنبية", "type": "movies", "paths": ["sa7-02/الافلام الاجنبية"]},
+      {"name": "الأفلام الهندية", "type": "movies", "paths": ["sa7-02/الافلام/الافلام الهندية"]},
+      {"name": "الأفلام الآسيوية", "type": "movies", "paths": ["sa7-02/الافلام/الافلام الاسيوية"]},
+      {"name": "الأفلام التركية", "type": "movies", "paths": ["sa7-02/الافلام/الافلام التركية", "sa7-06/قسم التركي المترجم/وادي الذئاب/افلام"]},
+      {"name": "أفلام الأنميشن", "type": "movies", "paths": ["sa7-02/الافلام/افلام انميشن"]},
+      {"name": "الأفلام الوثائقية", "type": "movies", "paths": ["sa7-02/الافلام/الافلام الوثائقية"]},
+      {"name": "طلبات المشتركين", "type": "movies", "paths": ["sa7-02/الافلام/طلبات الزبائن"]},
+      {"name": "المسرحيات", "type": "movies", "paths": ["sa7-05/SA7/sa7/المسرحيات"]}
     ]
   }
 }
