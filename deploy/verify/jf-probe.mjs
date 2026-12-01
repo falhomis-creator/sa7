@@ -312,7 +312,7 @@ heading('Test B: HLS with the video copied, audio converted (path B)');
           try {
             const logs = await jfJson('/System/Logs', { token: adminKey });
             const ff = (logs || [])
-              .filter((l) => /^FFmpeg\.(Transcode|Remux)/i.test(l.Name))
+              .filter((l) => /^FFmpeg\.(Transcode|Remux|DirectStream)/i.test(l.Name))
               .sort((x, y) => new Date(y.DateModified) - new Date(x.DateModified))[0];
             if (ff) {
               const lr = await jfFetch(`/System/Logs/Log?name=${encodeURIComponent(ff.Name)}`, { token: adminKey, timeoutMs: 30000 });
