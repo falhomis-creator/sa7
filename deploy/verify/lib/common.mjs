@@ -200,6 +200,11 @@ export function jfFetch(p, { token, method = 'GET', body, headers = {}, timeoutM
     headers: h,
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
+  }).catch((e) => {
+    // "fetch failed" alone says nothing; add the network reason (ECONNREFUSED, ETIMEDOUT, ...).
+    const why = e.cause?.code || e.cause?.message || e.name;
+    const hint = why === 'ECONNREFUSED' ? ' (nothing listens there: is Jellyfin running, and on this address?)' : '';
+    throw new Error(`cannot reach ${JF_URL}: ${why}${hint}`);
   });
 }
 
