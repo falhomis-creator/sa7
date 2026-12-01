@@ -12,6 +12,8 @@
 //    a studio's or a shop's stamp (the same "title" on hundreds of files, with a phone number), or
 //    broken. So an audio title is its file name when that says something, otherwise the tag.
 
+import { normalize } from '../db/normalize.js';
+
 const TAH_ZAH_PAIR = /[\u0637\u0638][^\u0621-\u064A\s\d]/g;
 const ARABIC = /[\u0621-\u064A]/g;
 const LATIN_HIGH = /[\u0080-\u00FF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u2013-\u203A\u20AC\u2122]/g;
@@ -139,4 +141,29 @@ export function credit(value: string | null | undefined, tagTitle?: string | nul
   if (!v || isLostText(v) || STAMP.test(v)) return null;
   if (tagTitle && repairText(tagTitle.trim()).replace(/\s+/g, ' ').trim() === v) return null;
   return v;
+}
+
+// Genres (T058b). On the server the genre field of shop-stamped files held the stamp itself:
+// "ثري دي ماكس 775594833 شارع مازدا" on 1062 titles, "انترنت امل الشعوب" (no number) on 101.
+// Owner's decision (2026-12-01): audio titles keep no genre at all (their tags are the shops'),
+// films, series and clips keep theirs once repaired and cleared of stamps. A stamp without a
+// number is caught by the words a shop puts in its name (compared on the normalised text).
+const SHOP_WORDS = /(^| )(انترنت|انترنيت|نت|تسجيلات|استوديو|ستوديو|استديو|ستديو|موسسه|محل|محلات|شبكه|internet|studio|records)( |$)/;
+
+/** A genre to keep, or null: lost text, a stamp, or a shop's name. Repaired and with single spaces. */
+export function genreName(value: string | null | undefined): string | null {
+  const v = repairText((value ?? '').trim()).replace(/\s+/g, ' ').trim();
+  if (!v || isLostText(v) || STAMP.test(v) || SHOP_WORDS.test(normalize(v))) return null;
+  return v;
+}
+
+/** The genres of one title: none for audio, otherwise each kept genre once (case aside, as the database compares them). */
+export function genreNames(values: readonly (string | null | undefined)[] | null | undefined, audio: boolean): string[] {
+  if (audio) return [];
+  const out = new Map<string, string>();
+  for (const g of values ?? []) {
+    const v = genreName(g);
+    if (v && !out.has(v.toLowerCase())) out.set(v.toLowerCase(), v);
+  }
+  return [...out.values()];
 }

@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { titleRow } from '../../src/jellyfin/mapping.js';
-import { audioTitle, credit, isLostText, repairText, saysSomething, titleFromFile } from '../../src/jellyfin/names.js';
+import { audioTitle, credit, genreName, genreNames, isLostText, repairText, saysSomething, titleFromFile } from '../../src/jellyfin/names.js';
 
 const chars = (hex: string): string => String.fromCodePoint(...hex.trim().split(/\s+/).map((h) => parseInt(h, 16)));
 const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
@@ -143,5 +143,44 @@ describe('titleRow with these rules', () => {
     expect(clip?.name).toBe('حضور الزعيم ميدان السبعين');
     const film = titleRow({ Id: 'c'.repeat(32), Type: 'Movie', Name: 'سهرة كوميدية', SortName: 'سهره', DateCreated: '2026-12-01T00:00:00Z' }, 0);
     expect(film).toMatchObject({ name: 'سهرة كوميدية', sort_name: 'سهره' });
+  });
+});
+
+describe('genres (T058b): stamps out, encodings put back, none for audio', () => {
+  it('the two stamps found on the server are dropped, with or without a phone number', () => {
+    for (const s of ['ثري دي ماكس 775594833 شارع مازدا', 'انترنت امل الشعوب', kindA('انترنت امل الشعوب'), kindU('ثري دي ماكس 775594833 شارع مازدا')]) {
+      expect(genreName(s), s).toBeNull();
+    }
+  });
+  it("a shop's name is known by its words, whatever the spelling of the letters", () => {
+    for (const s of ['تسجيلات الكوماني', 'أستوديو النجم', 'ستديو الامل', 'مؤسسة الفن', 'محلات السعيد', 'شبكة صح نت', 'إنترنت الريان', 'Al Amal Studio', 'Records']) {
+      expect(genreName(s), s).toBeNull();
+    }
+  });
+  it('accounts, sites, a bare year and lost text are dropped as for credits', () => {
+    for (const s of ['@shilat', 'www.zwamel.net', 'zwamel.com', '2017', '????? ????', '', '   ', null, undefined]) expect(genreName(s), String(s)).toBeNull();
+  });
+  it('real genres stay: English from metadata, Arabic, and Arabic in a broken encoding put back', () => {
+    expect(genreName(' Science  Fiction ')).toBe('Science Fiction');
+    expect(genreName('دراما')).toBe('دراما');
+    expect(genreName(kindA('كوميديا'))).toBe('كوميديا');
+    expect(genreName(kindL('تاريخي'))).toBe('تاريخي');
+    expect(genreName('Internetional')).toBe('Internetional'); // a shop word only counts as a whole word
+    expect(genreName('نتفليكس')).toBe('نتفليكس');
+    expect(genreName('حكاية بنت')).toBe('حكاية بنت'); // nor at the end of a longer word
+    expect(genreName('Superstudio')).toBe('Superstudio');
+  });
+  it('each kept genre once, case aside (the database compares them without case), in Jellyfin order', () => {
+    expect(genreNames(['Comedy', 'comedy ', 'Drama', 'ثري دي ماكس 775594833 شارع مازدا', kindA('دراما'), 'دراما'], false)).toEqual(['Comedy', 'Drama', 'دراما']);
+    expect(genreNames(undefined, false)).toEqual([]);
+  });
+  it('audio keeps no genre at all (owner, 2026-12-01): its tags are the shops\'', () => {
+    expect(genreNames(['Comedy', 'شيلات', 'زوامل'], true)).toEqual([]);
+  });
+  it('titleRow: audio has no genres, a film keeps its clean ones', () => {
+    const base = { Id: 'd'.repeat(32), DateCreated: '2026-12-01T00:00:00Z', Genres: ['انترنت امل الشعوب', 'Drama', 'شيلات'] };
+    expect(titleRow({ ...base, Type: 'Audio', Name: 'زامل', Path: 'x\\زامل الجبهات.mp3' }, 0)?.genres).toEqual([]);
+    expect(titleRow({ ...base, Type: 'Movie', Name: 'فيلم' }, 0)?.genres).toEqual(['Drama', 'شيلات']);
+    expect(titleRow({ ...base, Type: 'Series', Name: 'مسلسل' }, 0)?.genres).toEqual(['Drama', 'شيلات']);
   });
 });

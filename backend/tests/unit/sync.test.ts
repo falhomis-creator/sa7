@@ -214,6 +214,34 @@ describe('later full syncs', () => {
   });
 });
 
+describe('genres (T058b)', () => {
+  it('stamps never reach the genres table, and genres no title uses any more leave it', async () => {
+    jf.movie(1, { Genres: ['Comedy', 'ثري دي ماكس 775594833 شارع مازدا', 'انترنت امل الشعوب'] });
+    jf.movie(2, { Genres: ['Drama'] });
+    await sync.run('full', { source: 'boot' });
+    expect(q('SELECT name, label FROM genres ORDER BY name')).toEqual([{ name: 'Comedy', label: 'كوميدي' }, { name: 'Drama', label: 'دراما' }]);
+
+    // the stamp rows left by the sync before T058b, and a genre the film no longer has
+    db.raw.exec("INSERT INTO genres (name) VALUES ('ثري دي ماكس 775594833 شارع مازدا')");
+    db.raw.exec("INSERT INTO title_genres (title_id, genre_id) SELECT t.id, g.id FROM titles t, genres g WHERE g.name LIKE 'ثري%'");
+    Object.assign(jf.items_[1] as Item, { Genres: ['History'], Etag: 'e2' });
+    jf.clock += 100;
+    const r = await sync.run('full', { source: 'nightly' });
+    expect(r?.status).toBe('ok');
+    expect(q('SELECT name FROM genres ORDER BY name')).toEqual([{ name: 'Comedy' }, { name: 'History' }]);
+    expect(one('SELECT count(*) AS n FROM title_genres')).toEqual({ n: 2 });
+  });
+
+  it('a failed run removes no genre', async () => {
+    jf.movie(1, { Genres: ['Comedy'] });
+    await sync.run('full', { source: 'boot' });
+    db.raw.exec("INSERT INTO genres (name) VALUES ('Unused')");
+    jf.down = true;
+    expect((await sync.run('full', { source: 'nightly' }))?.status).toBe('failed');
+    expect(q('SELECT name FROM genres ORDER BY name')).toEqual([{ name: 'Comedy' }, { name: 'Unused' }]);
+  });
+});
+
 describe('libraries that disappear', () => {
   it('become gone, keep their titles, and come back as pending', async () => {
     jf.movie(1);

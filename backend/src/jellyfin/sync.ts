@@ -197,6 +197,9 @@ export class CatalogSync {
         this.db.prepare('UPDATE sections SET item_count = (SELECT count(*) FROM titles WHERE section_id = ?), last_synced_at = ?, updated_at = ? WHERE id = ?')
           .run(s.id, this.nowS(), this.nowS(), s.id);
       }
+      // Genres no title uses any more (stamps dropped by names.ts, T058b, or titles gone) leave the
+      // filters. A genre that comes back is written again with its default label.
+      this.db.prepare('DELETE FROM genres WHERE NOT EXISTS (SELECT 1 FROM title_genres tg WHERE tg.genre_id = genres.id)').run();
       if (st.notes.length) status = 'partial';
     } catch (err) {
       status = 'failed';

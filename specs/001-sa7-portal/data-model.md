@@ -365,6 +365,13 @@ CREATE TABLE title_genres (
 CREATE INDEX title_genres_genre ON title_genres (genre_id, title_id);
 ```
 
+**التنظيف عند المزامنة** *(T058b، قرار المالك 2026-12-01)*: المزامنة على السيرفر أظهرت أختام المحلات في حقل التصنيف («ثري دي ماكس 775594833 شارع مازدا» على 1062 عملاً، و«انترنت امل الشعوب» على 101). لذلك (`backend/src/jellyfin/names.ts`، `genreNames`):
+
+- **الصوت بلا تصنيفات إطلاقاً**: وسوم الملفات الصوتية للمحلات لا للتصنيف.
+- الأفلام والمسلسلات والمقاطع: يُصلَّح ترميز التصنيف (كأسماء T058a)، ويُحذف ما كان نصاً ضائعاً أو ختماً (رقم هاتف، حساب، موقع، سنة مجردة) أو اسم محل بكلمة من كلماته كاملةً بعد التطبيع: انترنت، انترنيت، نت، تسجيلات، استوديو (بصيغها)، مؤسسة، محل، محلات، شبكة، `internet`، `studio`، `records`.
+- التصنيف الواحد مرة واحدة لكل عمل بغض النظر عن حالة الأحرف.
+- بعد كل مزامنة لم تفشل يُحذف من `genres` كل تصنيف لا يستخدمه أي عمل؛ إن عاد كُتب من جديد باسمه العربي الافتراضي. *(عند إضافة تعديل الأسماء من الإدارة: يُراجَع هذا الحذف حتى لا يضيع اسم عدّله المالك.)*
+
 الأسماء العربية الأولية للتصنيفات الشائعة (Action، Comedy، Drama، Horror، Romance، Thriller، Animation، Family، Crime، Adventure، Documentary، History، War، Science Fiction، Fantasy، Mystery) تُكتب عند أول ظهور لكل تصنيف من جدول ثابت في الكود. تعديلها من الإدارة لاحقاً (خارج P1).
 
 ### `seasons`
@@ -884,7 +891,7 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 | `poster_tag`، `backdrop_tag`، `poster_ratio` | `ImageTags.Primary`، `BackdropImageTags[0]`، `PrimaryImageAspectRatio` | |
 | `added_at` | `DateCreated`؛ للمسلسل `DateLastMediaAdded` إن وُجد | |
 | `jf_etag` | `Etag` | تطابقه يعني تخطي العمل في المزامنة الجزئية |
-| `title_genres` | `Genres[]` | |
+| `title_genres` | `Genres[]` | **لا شيء للصوت**؛ وللبقية بعد إصلاح الترميز وحذف الأختام (T058b، انظر `genres`) |
 | `seasons.*` | `Id`، `IndexNumber`، `Name`، `ImageTags.Primary`، `ChildCount` | |
 | `episodes.*` | `Id`، `SeasonId`، `ParentIndexNumber`، `IndexNumber`، `IndexNumberEnd`، `Name`، `RunTimeTicks`، `ImageTags.Primary`، `DateCreated` | |
 | `media_files.jf_source_id`، `container`، `size`، `bitrate` | `MediaSources[i].Id`، `.Container`، `.Size`، `.Bitrate` | الحاوية تُختصر لاسم واحد |

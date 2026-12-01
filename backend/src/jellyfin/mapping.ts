@@ -7,7 +7,7 @@
 
 import { normalizeJellyfinId } from '../config.js';
 import { normalize, searchText } from '../db/normalize.js';
-import { audioTitle, credit, repairText } from './names.js';
+import { audioTitle, credit, genreNames, repairText } from './names.js';
 import type { BaseItemDto, MediaSourceInfo, MediaStream } from './types.js';
 
 export type TitleKind = 'movie' | 'series' | 'video' | 'audio';
@@ -351,7 +351,7 @@ export function titleRow(item: BaseItemDto, now: number): TitleRow | null {
     premiere_date: item.PremiereDate ? item.PremiereDate.slice(0, 10) : null,
     search_text: searchText(name, item.OriginalTitle, item.ProductionYear, artist, album),
     jf_etag: item.Etag ?? null,
-    genres: [...new Set((item.Genres ?? []).map((g) => g.trim()).filter(Boolean))],
+    genres: genreNames(item.Genres, kind === 'audio'), // names.ts, T058b
   };
 }
 
