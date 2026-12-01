@@ -10,6 +10,9 @@ import { readBuildInfo, type BuildInfo } from './buildInfo.js';
 import { ConfigError, configNotices, loadConfig } from './config.js';
 import { openDatabase } from './db/db.js';
 import { migrate } from './db/migrate.js';
+import { JellyfinClient } from './jellyfin/client.js';
+import { SyncScheduler } from './jellyfin/schedule.js';
+import { CatalogSync } from './jellyfin/sync.js';
 
 export function buildServer(info: BuildInfo = readBuildInfo()): FastifyInstance {
   const app = Fastify({ logger: false });
@@ -37,11 +40,30 @@ async function main(): Promise<void> {
   if (m.backupFile) process.stdout.write(`database backup: ${m.backupFile}\n`);
   process.stdout.write(`database ${config.paths.db} at version ${m.current}${m.applied.length ? ` (${m.applied.length} applied)` : ''}\n`);
 
+  // Catalogue sync (T025): Jellyfin -> SQLite at start-up, every 15 minutes and every night.
+  const build = readBuildInfo().build;
+  const jf = new JellyfinClient({
+    url: config.jellyfin.url,
+    token: config.secrets.jellyfinToken,
+    userId: config.jellyfin.userId,
+    adminKey: config.secrets.jellyfinAdminKey,
+    version: build,
+  });
+  const log = { info: (m: string) => process.stdout.write(`${m}\n`), warn: (m: string) => process.stdout.write(`warning: ${m}\n`) };
+  const sync = new CatalogSync(db, jf, { log });
+  const interrupted = sync.recoverInterrupted();
+  if (interrupted) log.warn(`${interrupted} catalogue sync(s) were interrupted by the last stop`);
+  const scheduler = new SyncScheduler(sync, db);
+
   const app = buildServer();
-  app.addHook('onClose', async () => db.close());
+  app.addHook('onClose', async () => {
+    scheduler.stop();
+    db.close();
+  });
   // 127.0.0.1 only: subscribers reach the backend through nginx, never directly (plan, contract §1.2).
   await app.listen({ host: '127.0.0.1', port: config.port });
-  process.stdout.write(`sa7-backend ${readBuildInfo().build} listening on 127.0.0.1:${config.port}\n`);
+  process.stdout.write(`sa7-backend ${build} listening on 127.0.0.1:${config.port}\n`);
+  scheduler.start();
 
   const stop = (): void => {
     app.close().then(

@@ -1,0 +1,321 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { openDatabase, type Db } from '../../src/db/db.js';
+import { migrate } from '../../src/db/migrate.js';
+import { matchQuery } from '../../src/db/normalize.js';
+import { JellyfinError, type ItemsQuery } from '../../src/jellyfin/client.js';
+import { CatalogSync, type CatalogSource } from '../../src/jellyfin/sync.js';
+import type { BaseItemDto, ItemsResult } from '../../src/jellyfin/types.js';
+
+const hex = (n: number, prefix = 'a'): string => (prefix + n.toString(16)).padStart(32, '0');
+const LIB_AR = hex(1, 'f1');
+const LIB_TV = hex(2, 'f2');
+
+type Item = BaseItemDto & { _lib: string; _saved: number };
+
+/** In-memory Jellyfin with the calls the sync uses. */
+class FakeJellyfin implements CatalogSource {
+  views_: BaseItemDto[] = [
+    { Id: LIB_AR, Name: 'الأفلام العربية', CollectionType: 'movies' },
+    { Id: LIB_TV, Name: 'مسلسلات', CollectionType: 'tvshows' },
+  ];
+  items_: Item[] = [];
+  seasons_ = new Map<string, BaseItemDto[]>();
+  episodes_ = new Map<string, Item[]>();
+  down = false;
+  /** Fail after this many calls (simulates Jellyfin stopping mid-run). */
+  failAfter = Infinity;
+  calls: string[] = [];
+  clock = 1_000;
+
+  private hit(what: string): void {
+    this.calls.push(what);
+    if (this.down || this.calls.length > this.failAfter) throw new JellyfinError('unreachable', 'cannot reach Jellyfin: ECONNREFUSED');
+  }
+  movie(n: number, extra: Partial<Item> = {}): Item {
+    const it: Item = {
+      Id: hex(n), Type: 'Movie', Name: `فيلم ${n}`, DateCreated: '2026-11-01T00:00:00Z', Etag: 'e1', _lib: LIB_AR, _saved: this.clock,
+      Genres: ['Comedy'],
+      MediaSources: [{ Id: hex(n), Path: `\\\\192.168.50.233\\sa7-02\\الافلام\\فيلم ${n}.mkv`, Container: 'mkv', Bitrate: 900_000,
+        MediaStreams: [{ Type: 'Video', Codec: 'h264', Width: 1280, BitDepth: 8 }, { Type: 'Audio', Codec: 'ac3', Index: 1, Language: 'ara' }] }],
+      ...extra,
+    };
+    this.items_.push(it);
+    return it;
+  }
+  series(n: number, seasons: number[][]): Item {
+    const sid = hex(n, 'b');
+    const it: Item = { Id: sid, Type: 'Series', Name: `مسلسل ${n}`, DateCreated: '2026-10-01T00:00:00Z', _lib: LIB_TV, _saved: this.clock };
+    this.items_.push(it);
+    const ss: BaseItemDto[] = [];
+    const eps: Item[] = [];
+    seasons.forEach((epNums, si) => {
+      const seasonId = hex(n * 100 + si, 'c');
+      ss.push({ Id: seasonId, Type: 'Season', Name: `الموسم ${si + 1}`, IndexNumber: si + 1 });
+      for (const e of epNums) {
+        eps.push({
+          Id: hex(n * 10000 + si * 100 + e, 'd'), Type: 'Episode', Name: `الحلقة ${e}`, SeriesId: sid, SeasonId: seasonId,
+          ParentIndexNumber: si + 1, IndexNumber: e, _lib: LIB_TV, _saved: this.clock,
+          MediaSources: [{ Id: hex(n * 10000 + si * 100 + e, 'd'), Path: `\\\\nas\\s\\${n}\\${si}\\${e}.mp4`, Container: 'mp4',
+            MediaStreams: [{ Type: 'Video', Codec: 'h264', Width: 720 }, { Type: 'Audio', Codec: 'aac', Index: 1 }] }],
+        });
+      }
+    });
+    this.seasons_.set(sid, ss);
+    this.episodes_.set(sid, eps);
+    return it;
+  }
+  private match(q: ItemsQuery): Item[] {
+    const since = q.minDateLastSaved ? new Date(q.minDateLastSaved).getTime() / 1000 : -Infinity;
+    const types = new Set(q.includeItemTypes ?? []);
+    const all = [...this.items_, ...[...this.episodes_.values()].flat()];
+    return all.filter((i) => (!q.parentId || i._lib === q.parentId) && (!types.size || types.has(i.Type as string)) && i._saved >= since && (!q.ids || q.ids.includes(i.Id as string)));
+  }
+  async views(): Promise<BaseItemDto[]> {
+    this.hit('views');
+    return this.views_;
+  }
+  async items(q: ItemsQuery = {}): Promise<ItemsResult> {
+    this.hit('items');
+    const m = this.match(q);
+    return { Items: q.limit === 0 ? [] : m, TotalRecordCount: m.length };
+  }
+  async *pages(q: ItemsQuery = {}, size = 500): AsyncGenerator<BaseItemDto[]> {
+    const m = this.match(q);
+    for (let i = 0; i < m.length; i += size) {
+      this.hit('page');
+      yield m.slice(i, i + size);
+    }
+  }
+  async seasons(id: string): Promise<BaseItemDto[]> {
+    this.hit('seasons');
+    return this.seasons_.get(id) ?? [];
+  }
+  async episodes(id: string): Promise<BaseItemDto[]> {
+    this.hit('episodes');
+    return this.episodes_.get(id) ?? [];
+  }
+}
+
+let db: Db;
+let jf: FakeJellyfin;
+let sync: CatalogSync;
+const q = <T>(sql: string, ...p: (string | number)[]): T[] => db.prepare(sql).all(...p) as T[];
+const one = <T>(sql: string, ...p: (string | number)[]): T => db.prepare(sql).get(...p) as T;
+const search = (text: string): string[] =>
+  q<{ name: string }>('SELECT t.name FROM titles_fts f JOIN titles t ON t.id = f.rowid WHERE titles_fts MATCH ? ORDER BY t.name', matchQuery(text) as string).map((r) => r.name);
+
+beforeEach(() => {
+  db = openDatabase(':memory:');
+  migrate(db);
+  jf = new FakeJellyfin();
+  sync = new CatalogSync(db, jf, { now: () => jf.clock * 1000, pageSize: 3, guardMin: 4 });
+});
+
+describe('first full sync', () => {
+  beforeEach(() => {
+    for (let n = 1; n <= 5; n++) jf.movie(n);
+    jf.series(7, [[1, 2, 3], [1, 2]]);
+  });
+
+  it('adds new libraries as pending, under the tab for their kind', async () => {
+    const r = await sync.run('full', { source: 'boot' });
+    expect(r).toMatchObject({ kind: 'full', status: 'ok', seen: 6, changed: 6, removed: 0, message: null });
+    expect(q('SELECT jf_name, kind, status, item_count, (SELECT name FROM tabs WHERE id = tab_id) AS tab FROM sections ORDER BY id')).toEqual([
+      { jf_name: 'الأفلام العربية', kind: 'movies', status: 'pending', item_count: 5, tab: 'أفلام' },
+      { jf_name: 'مسلسلات', kind: 'series', status: 'pending', item_count: 1, tab: 'مسلسلات' },
+    ]);
+    expect(one('SELECT status, progress, items_seen FROM sync_runs')).toEqual({ status: 'ok', progress: 100, items_seen: 6 });
+  });
+
+  it('stores files with their NAS path, badges and genres, and indexes the names', async () => {
+    await sync.run('full', { source: 'boot' });
+    expect(one('SELECT kind, quality, compat, lang_derived FROM titles WHERE jf_id = ?', hex(1))).toEqual({
+      kind: 'movie', quality: '720p', compat: 'remux', lang_derived: null,
+    });
+    expect(one<{ nas_path: string }>('SELECT nas_path FROM media_files WHERE jf_item_id = ?', hex(1)).nas_path).toContain('\\\\192.168.50.233\\sa7-02\\');
+    expect(q('SELECT g.name, g.label FROM genres g')).toEqual([{ name: 'Comedy', label: 'كوميدي' }]);
+    expect(one('SELECT count(*) AS n FROM title_genres')).toEqual({ n: 5 });
+    expect(search('فيلم 3')).toEqual(['فيلم 3']);
+  });
+
+  it('stores seasons and episodes in Jellyfin order, with series badges and counts', async () => {
+    await sync.run('full', { source: 'boot' });
+    expect(one('SELECT season_count, episode_count, quality, compat FROM titles WHERE kind = ?', 'series')).toEqual({
+      season_count: 2, episode_count: 5, quality: 'SD', compat: 'web',
+    });
+    expect(q('SELECT season_no, number, sort_key FROM episodes ORDER BY sort_key').map((e) => Object.values(e as object).join('.'))).toEqual([
+      '1.1.0', '1.2.1', '1.3.2', '2.1.3', '2.2.4',
+    ]);
+    expect(one('SELECT count(*) AS n FROM media_files WHERE episode_id IS NOT NULL')).toEqual({ n: 5 });
+  });
+});
+
+describe('later full syncs', () => {
+  beforeEach(async () => {
+    for (let n = 1; n <= 6; n++) jf.movie(n);
+    jf.series(7, [[1, 2, 3]]);
+    await sync.run('full', { source: 'boot' });
+    db.raw.exec("UPDATE sections SET status = 'active'");
+    jf.clock += 100;
+  });
+
+  it('change nothing when nothing changed, and keep the owner\'s section settings', async () => {
+    const r = await sync.run('full', { source: 'nightly' });
+    expect(r).toMatchObject({ status: 'ok', seen: 7, changed: 0, removed: 0 });
+    expect(q("SELECT status FROM sections WHERE status <> 'active'")).toEqual([]);
+  });
+
+  it('update a renamed title and its search entry', async () => {
+    Object.assign(jf.items_[0] as Item, { Name: 'سهرة كوميدية', Etag: 'e2' });
+    const r = await sync.run('full', { source: 'nightly' });
+    expect(r?.changed).toBe(1);
+    expect(search('كوميديا')).toEqual(['سهرة كوميدية']);
+    expect(search('فيلم 1')).toEqual([]);
+    db.raw.exec("INSERT INTO titles_fts (titles_fts) VALUES ('integrity-check')");
+  });
+
+  it('remove titles and episodes that are gone, but keep the owner\'s corrections by Jellyfin id', async () => {
+    db.prepare("INSERT INTO title_overrides (title_jf_id, lang_badge) VALUES (?, 'dubbed')").run(hex(2));
+    jf.items_ = jf.items_.filter((i) => i.Id !== hex(2));
+    (jf.episodes_.get(hex(7, 'b')) as Item[]).pop();
+    const r = await sync.run('full', { source: 'nightly' });
+    expect(r).toMatchObject({ status: 'ok', removed: 1 });
+    expect(one('SELECT count(*) AS n FROM titles WHERE jf_id = ?', hex(2))).toEqual({ n: 0 });
+    expect(one('SELECT episode_count FROM titles WHERE kind = ?', 'series')).toEqual({ episode_count: 2 });
+    expect(one('SELECT count(*) AS n FROM media_files WHERE episode_id IS NOT NULL')).toEqual({ n: 2 });
+    expect(one('SELECT count(*) AS n FROM title_overrides')).toEqual({ n: 1 });
+  });
+
+  it('remove nothing when a library comes back less than half full (NAS hiccup)', async () => {
+    jf.items_ = jf.items_.filter((i) => i._lib !== LIB_AR || i.Id === hex(1) || i.Id === hex(2));
+    const r = await sync.run('full', { source: 'nightly' });
+    expect(r?.status).toBe('partial');
+    expect(r?.message).toContain('returned 2 of 6 titles; nothing was removed');
+    expect(one('SELECT count(*) AS n FROM titles WHERE section_id = 1')).toEqual({ n: 6 });
+  });
+
+  it('keep the catalogue as it was when Jellyfin stops mid-run', async () => {
+    jf.calls = [];
+    jf.failAfter = 3;
+    jf.items_ = jf.items_.filter((i) => i.Id !== hex(2));
+    const r = await sync.run('full', { source: 'nightly' });
+    expect(r?.status).toBe('failed');
+    expect(r?.message).toContain('ECONNREFUSED');
+    expect(one('SELECT count(*) AS n FROM titles')).toEqual({ n: 7 });
+    expect(one('SELECT status FROM sync_runs ORDER BY id DESC LIMIT 1')).toEqual({ status: 'failed' });
+  });
+
+  it('a section run touches only that library', async () => {
+    jf.items_ = jf.items_.filter((i) => i.Id !== hex(2));
+    jf.views_ = jf.views_.slice(0, 1);
+    const r = await sync.run('section', { source: 'admin', sectionId: 1 });
+    expect(r).toMatchObject({ kind: 'section', status: 'ok', removed: 1 });
+    expect(q('SELECT status FROM sections ORDER BY id')).toEqual([{ status: 'active' }, { status: 'active' }]);
+  });
+});
+
+describe('libraries that disappear', () => {
+  it('become gone, keep their titles, and come back as pending', async () => {
+    jf.movie(1);
+    await sync.run('full', { source: 'boot' });
+    db.raw.exec("UPDATE sections SET status = 'active', display_name = 'أفلام عربية'");
+    jf.views_ = jf.views_.slice(1);
+    await sync.run('full', { source: 'nightly' });
+    expect(one('SELECT status, display_name FROM sections WHERE id = 1')).toEqual({ status: 'gone', display_name: 'أفلام عربية' });
+    expect(one('SELECT count(*) AS n FROM titles')).toEqual({ n: 1 });
+    jf.views_ = new FakeJellyfin().views_;
+    await sync.run('full', { source: 'nightly' });
+    expect(one('SELECT status FROM sections WHERE id = 1')).toEqual({ status: 'pending' });
+  });
+
+  it('are all kept if Jellyfin suddenly lists none (account problem, not an empty server)', async () => {
+    jf.movie(1);
+    await sync.run('full', { source: 'boot' });
+    jf.views_ = [];
+    const r = await sync.run('full', { source: 'nightly' });
+    expect(r?.status).toBe('partial');
+    expect(q("SELECT status FROM sections WHERE status = 'gone'")).toEqual([]);
+    expect(one('SELECT count(*) AS n FROM titles')).toEqual({ n: 1 });
+  });
+});
+
+describe('incremental sync', () => {
+  beforeEach(async () => {
+    for (let n = 1; n <= 3; n++) jf.movie(n);
+    jf.series(7, [[1, 2]]);
+    jf.clock += 1000; // the full run starts well after these were saved, as on the server
+    await sync.run('full', { source: 'boot' });
+    jf.clock += 1000;
+  });
+
+  it('is a full run when there is no earlier good run', async () => {
+    const fresh = new CatalogSync(openDatabase(':memory:'), jf);
+    const db2 = (fresh as unknown as { db: Db }).db;
+    migrate(db2);
+    expect((await fresh.run('incremental', { source: 'boot' }))?.kind).toBe('full');
+  });
+
+  it('fetches only what changed since the last good run', async () => {
+    jf.movie(4);
+    const r = await sync.run('incremental', { source: 'timer' });
+    expect(r).toMatchObject({ kind: 'incremental', status: 'ok', seen: 1, changed: 1, removed: 0 });
+    expect(one('SELECT count(*) AS n FROM titles')).toEqual({ n: 5 });
+  });
+
+  it('refreshes the whole series when one of its episodes changed', async () => {
+    const eps = jf.episodes_.get(hex(7, 'b')) as Item[];
+    eps.push({ ...(eps[0] as Item), Id: hex(99, 'd'), Name: 'الحلقة 3', IndexNumber: 3, _saved: jf.clock,
+      MediaSources: [{ ...(eps[0] as Item).MediaSources?.[0], Id: hex(99, 'd') }] });
+    const r = await sync.run('incremental', { source: 'timer' });
+    expect(r).toMatchObject({ status: 'ok', seen: 1 });
+    expect(one('SELECT episode_count FROM titles WHERE kind = ?', 'series')).toEqual({ episode_count: 3 });
+  });
+
+  it('reads again what was saved just before the last run started (2-minute margin)', async () => {
+    (jf.items_[0] as Item)._saved = jf.clock - 1000 - 60;
+    const r = await sync.run('incremental', { source: 'timer' });
+    expect(r).toMatchObject({ seen: 1, changed: 0 });
+  });
+
+  it('never removes titles', async () => {
+    jf.items_ = jf.items_.filter((i) => i.Id !== hex(1));
+    const r = await sync.run('incremental', { source: 'timer' });
+    expect(r?.removed).toBe(0);
+    expect(one('SELECT count(*) AS n FROM titles')).toEqual({ n: 4 });
+  });
+});
+
+describe('runs', () => {
+  it('one at a time: a second start while running gets null', async () => {
+    jf.movie(1);
+    const a = sync.start('full', { source: 'admin' });
+    expect(a).not.toBeNull();
+    expect(sync.running).toMatchObject({ kind: 'full' });
+    expect(sync.start('full', { source: 'admin' })).toBeNull();
+    await a?.done;
+    expect(sync.running).toBeNull();
+  });
+
+  it('ends with a failed summary, not an error, if the database closes under a run (shutdown)', async () => {
+    jf.movie(1);
+    const a = sync.start('full', { source: 'boot' });
+    db.close();
+    await expect(a?.done).resolves.toMatchObject({ status: 'failed' });
+    expect(sync.running).toBeNull();
+    db = openDatabase(':memory:');
+    migrate(db);
+  });
+
+  it('marks runs left over from a crash as failed', () => {
+    db.raw.exec("INSERT INTO sync_runs (kind, source) VALUES ('full', 'boot')");
+    expect(sync.recoverInterrupted()).toBe(1);
+    expect(one('SELECT status, message FROM sync_runs')).toEqual({ status: 'failed', message: 'interrupted: the backend stopped during the run' });
+  });
+
+  it('reports a failed run when Jellyfin is down from the start', async () => {
+    jf.down = true;
+    const r = await sync.run('full', { source: 'boot' });
+    expect(r).toMatchObject({ status: 'failed', seen: 0 });
+    expect(sync.watermark()).toBeNull();
+  });
+});

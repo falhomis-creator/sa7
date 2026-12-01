@@ -1,0 +1,491 @@
+// T025 — Catalogue sync: Jellyfin -> SQLite (FR-005, FR-1601, data-model.md "sync_runs").
+//
+// Three kinds of run, one at a time:
+//   full         every library, every item. Items not seen in this run are deleted afterwards,
+//                unless a library came back with less than half of its items (NAS hiccup guard).
+//   incremental  only what Jellyfin saved since the last good run; never deletes titles.
+//   section      a full run of one library (after "scan library now", T073).
+//
+// Browsing and search never wait for Jellyfin: they read SQLite only. Each page of items is
+// written in its own short transaction, so readers keep answering during a run, and a run that
+// fails half-way leaves good rows (it just never reaches the deletion step).
+//
+// Libraries: a new one appears as 'pending' (hidden from subscribers until the owner turns it on,
+// FR-1601) under the tab that matches its kind. One that disappears becomes 'gone' and keeps its
+// settings; if it comes back it returns as 'pending' so the owner confirms it.
+
+import type { Db } from '../db/db.js';
+import { JellyfinError, type JellyfinClient } from './client.js';
+import {
+  EPISODE_FIELDS, GENRE_LABELS, TAB_FOR_KIND, TITLE_FIELDS, TITLE_TYPES, fileRows, id, mostCommon, sectionKind, seconds, titleRow,
+  unixTime, worstCompat, type Compat, type FileRow, type Lang, type Quality,
+} from './mapping.js';
+import type { BaseItemDto } from './types.js';
+
+export type CatalogSource = Pick<JellyfinClient, 'views' | 'pages' | 'items' | 'seasons' | 'episodes'>;
+export type RunKind = 'full' | 'incremental' | 'section';
+export type RunSource = 'boot' | 'timer' | 'nightly' | 'admin';
+export type RunStatus = 'ok' | 'partial' | 'failed';
+
+export interface RunSummary {
+  runId: number;
+  kind: RunKind;
+  status: RunStatus;
+  seen: number;
+  changed: number;
+  removed: number;
+  message: string | null;
+}
+
+export interface SyncLog {
+  info(msg: string): void;
+  warn(msg: string): void;
+}
+
+export interface SyncOptions {
+  log?: SyncLog;
+  /** Milliseconds since 1970; tests move the clock. */
+  now?: () => number;
+  pageSize?: number;
+  /** A library that comes back with fewer than this share of its titles is not pruned. */
+  keepRatio?: number;
+  /** The guard applies only to libraries with at least this many titles. */
+  guardMin?: number;
+}
+
+interface SectionRow {
+  id: number;
+  jf_id: string;
+  jf_name: string;
+  status: 'pending' | 'active' | 'hidden' | 'gone';
+}
+
+/** Seasons and episodes of one series, fetched before its transaction (node:sqlite is synchronous). */
+interface SeriesChildren {
+  seasons: BaseItemDto[];
+  episodes: BaseItemDto[];
+}
+
+class RunState {
+  seen = 0;
+  changed = 0;
+  removed = 0;
+  notes: string[] = [];
+  readonly id: number;
+  readonly total: number;
+  constructor(runId: number, total: number) {
+    this.id = runId;
+    this.total = total;
+  }
+}
+
+const silent: SyncLog = { info: () => undefined, warn: () => undefined };
+const MARGIN_S = 120; // incremental runs look back a little further than the last start
+
+export class CatalogSync {
+  private readonly log: SyncLog;
+  private readonly now: () => number;
+  private readonly pageSize: number;
+  private readonly keepRatio: number;
+  private readonly guardMin: number;
+  private current: { runId: number; kind: RunKind; done: Promise<RunSummary> } | null = null;
+  private readonly db: Db;
+  private readonly source: CatalogSource;
+
+  constructor(db: Db, source: CatalogSource, o: SyncOptions = {}) {
+    this.db = db;
+    this.source = source;
+    this.log = o.log ?? silent;
+    this.now = o.now ?? Date.now;
+    this.pageSize = o.pageSize ?? 500;
+    this.keepRatio = o.keepRatio ?? 0.5;
+    this.guardMin = o.guardMin ?? 20;
+  }
+
+  get running(): { runId: number; kind: RunKind } | null {
+    return this.current ? { runId: this.current.runId, kind: this.current.kind } : null;
+  }
+
+  private nowS(): number {
+    return Math.floor(this.now() / 1000);
+  }
+
+  /** Runs left as 'running' by a backend that stopped mid-run. Called once at start-up. */
+  recoverInterrupted(): number {
+    return Number(
+      this.db
+        .prepare("UPDATE sync_runs SET status = 'failed', finished_at = ?, message = 'interrupted: the backend stopped during the run' WHERE status = 'running'")
+        .run(this.nowS()).changes,
+    );
+  }
+
+  /** Start time of the last full or incremental run that finished well, or null. */
+  watermark(): number | null {
+    const r = this.db
+      .prepare("SELECT max(started_at) AS t FROM sync_runs WHERE kind IN ('full', 'incremental') AND status IN ('ok', 'partial')")
+      .get() as { t: number | null };
+    return r.t;
+  }
+
+  /** Start time of the last full run that finished well, or null (the boot check uses it). */
+  lastFullAt(): number | null {
+    const r = this.db.prepare("SELECT max(started_at) AS t FROM sync_runs WHERE kind = 'full' AND status IN ('ok', 'partial')").get() as {
+      t: number | null;
+    };
+    return r.t;
+  }
+
+  /**
+   * Starts a run and returns its id at once (the admin API answers 202 with it), or null if a
+   * run is already going. An incremental run with no earlier good run becomes a full one.
+   */
+  start(kind: RunKind, o: { source: RunSource; sectionId?: number }): { runId: number; kind: RunKind; done: Promise<RunSummary> } | null {
+    if (this.current) return null;
+    if (kind === 'section' && o.sectionId === undefined) throw new Error('a section run needs sectionId');
+    if (kind === 'incremental' && this.watermark() === null) kind = 'full';
+    const since = kind === 'incremental' ? (this.watermark() as number) - MARGIN_S : null;
+    const runId = Number(
+      (
+        this.db
+          .prepare('INSERT INTO sync_runs (kind, section_id, source, started_at, progress) VALUES (?, ?, ?, ?, 0) RETURNING id')
+          .get(kind, kind === 'section' ? (o.sectionId as number) : null, o.source, this.nowS()) as { id: number }
+      ).id,
+    );
+    // Never rejects: a run that breaks (even the database closing under it at shutdown) ends as a
+    // failed summary; the next start-up marks a run it could not record as interrupted.
+    const done = this.execute(runId, kind, o.sectionId ?? null, since)
+      .catch((err: unknown): RunSummary => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.log.warn(`catalogue ${kind} sync #${runId} could not finish: ${message}`);
+        return { runId, kind, status: 'failed', seen: 0, changed: 0, removed: 0, message };
+      })
+      .finally(() => {
+        this.current = null;
+      });
+    this.current = { runId, kind, done };
+    return { runId, kind, done };
+  }
+
+  /** start() and wait; null if another run is going. */
+  async run(kind: RunKind, o: { source: RunSource; sectionId?: number }): Promise<RunSummary | null> {
+    return (await this.start(kind, o)?.done) ?? null;
+  }
+
+  // ------------------------------------------------------------------ the run
+
+  private async execute(runId: number, kind: RunKind, sectionId: number | null, since: number | null): Promise<RunSummary> {
+    let st = new RunState(runId, 0);
+    let status: RunStatus = 'ok';
+    try {
+      const sections = await this.syncSections(st, sectionId);
+      const targets = sections.filter((s) => s.status !== 'gone' && (sectionId === null || s.id === sectionId));
+      if (sectionId !== null && !targets.length) throw new Error(`section ${sectionId} is not in Jellyfin any more`);
+
+      // Counts first, for the progress bar in /admin.
+      let total = 0;
+      if (kind !== 'incremental') {
+        for (const s of targets) {
+          const r = await this.source.items({ parentId: s.jf_id, recursive: true, includeItemTypes: TITLE_TYPES, limit: 0 });
+          total += r?.TotalRecordCount ?? 0;
+        }
+      }
+      st = Object.assign(new RunState(runId, total), { notes: st.notes });
+
+      for (const s of targets) {
+        if (kind === 'incremental') await this.incrementalSection(st, s, since as number);
+        else await this.fullSection(st, s);
+        this.db.prepare('UPDATE sections SET item_count = (SELECT count(*) FROM titles WHERE section_id = ?), last_synced_at = ?, updated_at = ? WHERE id = ?')
+          .run(s.id, this.nowS(), this.nowS(), s.id);
+      }
+      if (st.notes.length) status = 'partial';
+    } catch (err) {
+      status = 'failed';
+      st.notes.push(err instanceof Error ? err.message : String(err));
+    }
+
+    const message = st.notes.length ? st.notes.join(' | ').slice(0, 1000) : null;
+    this.db
+      .prepare(`UPDATE sync_runs SET finished_at = ?, status = ?, progress = CASE WHEN ? = 'failed' THEN progress ELSE 100 END,
+                items_seen = ?, items_changed = ?, items_removed = ?, message = ? WHERE id = ?`)
+      .run(this.nowS(), status, status, st.seen, st.changed, st.removed, message, runId);
+    if (kind === 'full' && status !== 'failed') {
+      this.db.prepare('DELETE FROM sync_runs WHERE id NOT IN (SELECT id FROM sync_runs ORDER BY id DESC LIMIT 500)').run();
+    }
+    const summary: RunSummary = { runId, kind, status, seen: st.seen, changed: st.changed, removed: st.removed, message };
+    (status === 'ok' ? this.log.info : this.log.warn)(
+      `catalogue ${kind} sync #${runId} ${status}: ${st.seen} seen, ${st.changed} changed, ${st.removed} removed${message ? ` (${message})` : ''}`,
+    );
+    return summary;
+  }
+
+  /** Libraries from Jellyfin -> sections. Returns every section row after the update. */
+  private async syncSections(st: RunState, onlyId: number | null): Promise<SectionRow[]> {
+    const views = await this.source.views();
+    const now = this.nowS();
+    const seen = new Set<string>();
+    this.db.tx(() => {
+      for (const v of views) {
+        const jfId = id(v.Id);
+        if (!jfId) continue;
+        seen.add(jfId);
+        const kind = sectionKind(v.CollectionType);
+        this.db
+          .prepare(`INSERT INTO sections (jf_id, jf_name, jf_collection_type, kind, tab_id, sort_order, status, first_seen_at, updated_at)
+                    VALUES (?, ?, ?, ?, (SELECT id FROM tabs WHERE name = ?), (SELECT coalesce(max(sort_order), 0) + 1 FROM sections), 'pending', ?, ?)
+                    ON CONFLICT (jf_id) DO UPDATE SET
+                      jf_name = excluded.jf_name,
+                      jf_collection_type = excluded.jf_collection_type,
+                      status = CASE WHEN sections.status = 'gone' THEN 'pending' ELSE sections.status END,
+                      updated_at = excluded.updated_at`)
+          .run(jfId, v.Name ?? jfId, v.CollectionType ?? null, kind, TAB_FOR_KIND[kind], now, now);
+      }
+      // No library at all is more likely an account or Jellyfin problem than an empty server.
+      if (seen.size === 0) {
+        const active = this.db.prepare("SELECT count(*) AS n FROM sections WHERE status <> 'gone'").get() as { n: number };
+        if (active.n > 0) {
+          st.notes.push('Jellyfin listed no library for the portal account; libraries were kept as they were');
+          return;
+        }
+      }
+      if (onlyId === null) {
+        const mark = this.db.prepare("UPDATE sections SET status = 'gone', updated_at = ? WHERE id = ?");
+        for (const s of this.db.prepare("SELECT id, jf_id FROM sections WHERE status <> 'gone'").all() as { id: number; jf_id: string }[]) {
+          if (!seen.has(s.jf_id)) mark.run(now, s.id);
+        }
+      }
+    });
+    return this.db.prepare('SELECT id, jf_id, jf_name, status FROM sections ORDER BY sort_order, id').all() as unknown as SectionRow[];
+  }
+
+  private async fullSection(st: RunState, s: SectionRow): Promise<void> {
+    const before = (this.db.prepare('SELECT count(*) AS n FROM titles WHERE section_id = ?').get(s.id) as { n: number }).n;
+    let seenHere = 0;
+    for await (const page of this.source.pages(
+      { parentId: s.jf_id, recursive: true, includeItemTypes: TITLE_TYPES, fields: TITLE_FIELDS },
+      this.pageSize,
+    )) {
+      seenHere += await this.writePage(st, s, page);
+    }
+
+    if (before >= this.guardMin && seenHere < before * this.keepRatio) {
+      st.notes.push(`"${s.jf_name}": Jellyfin returned ${seenHere} of ${before} titles; nothing was removed (is the NAS reachable?)`);
+      return;
+    }
+    const removed = this.db.prepare('DELETE FROM titles WHERE section_id = ? AND seen_run <> ?').run(s.id, st.id).changes;
+    st.removed += Number(removed);
+  }
+
+  private async incrementalSection(st: RunState, s: SectionRow, since: number): Promise<void> {
+    const seriesIds = new Set<string>();
+    for await (const page of this.source.pages(
+      {
+        parentId: s.jf_id,
+        recursive: true,
+        includeItemTypes: [...TITLE_TYPES, 'Season', 'Episode'],
+        fields: TITLE_FIELDS,
+        minDateLastSaved: new Date(since * 1000),
+      },
+      this.pageSize,
+    )) {
+      const direct: BaseItemDto[] = [];
+      for (const it of page) {
+        if (it.Type === 'Episode' || it.Type === 'Season') {
+          const sid = it.SeriesId ?? (it.Type === 'Season' ? it.ParentId : null);
+          if (sid) seriesIds.add(sid);
+        } else if (it.Type === 'Series') {
+          if (it.Id) seriesIds.add(it.Id);
+        } else direct.push(it);
+      }
+      if (direct.length) await this.writePage(st, s, direct);
+    }
+    // A changed episode refreshes its whole series (the series item itself may be unchanged).
+    const ids = [...seriesIds];
+    for (let i = 0; i < ids.length; i += 50) {
+      const r = await this.source.items({ ids: ids.slice(i, i + 50), fields: TITLE_FIELDS });
+      const series = (r?.Items ?? []).filter((x) => x.Type === 'Series');
+      if (series.length) await this.writePage(st, s, series);
+    }
+  }
+
+  /** Writes one page of titles in one transaction. Returns how many titles were written. */
+  private async writePage(st: RunState, s: SectionRow, items: BaseItemDto[]): Promise<number> {
+    const children = new Map<string, SeriesChildren | null>();
+    for (const it of items) {
+      if (it.Type !== 'Series' || !it.Id) continue;
+      try {
+        const [seasons, episodes] = [await this.source.seasons(it.Id, []), await this.source.episodes(it.Id, EPISODE_FIELDS)];
+        children.set(it.Id, { seasons, episodes });
+      } catch (err) {
+        if (err instanceof JellyfinError && err.isDown) throw err;
+        children.set(it.Id, null);
+        st.notes.push(`series "${it.Name ?? it.Id}": episodes could not be read (${err instanceof Error ? err.message : String(err)})`);
+      }
+    }
+    let written = 0;
+    this.db.tx(() => {
+      for (const it of items) if (this.writeTitle(st, s, it, it.Id ? children.get(it.Id) : undefined)) written++;
+    });
+    st.seen += written;
+    this.db.prepare('UPDATE sync_runs SET items_seen = ?, progress = ? WHERE id = ?')
+      .run(st.seen, st.total ? Math.min(99, Math.round((st.seen / st.total) * 1000) / 10) : null, st.id);
+    return written;
+  }
+
+  /**
+   * One title with its files (and for a series: seasons, episodes and their files).
+   * children === null: the series' episodes could not be read; its old ones are kept as they are.
+   */
+  private writeTitle(st: RunState, s: SectionRow, item: BaseItemDto, children: SeriesChildren | null | undefined): boolean {
+    const now = this.nowS();
+    const row = titleRow(item, now);
+    if (!row) return false;
+
+    let files: FileRow[] = [];
+    let quality: Quality | null;
+    let compat: Compat;
+    let lang: { lang: Lang | null; source: 'tracks' | 'filename' | null };
+    const episodeFiles: { ep: BaseItemDto; index: number; files: FileRow[] }[] = [];
+
+    if (row.kind === 'series') {
+      (children?.episodes ?? []).forEach((ep, index) => {
+        const f = fileRows(ep, row.original_title);
+        if (f.length) episodeFiles.push({ ep, index, files: f });
+      });
+      const firsts = episodeFiles.map((e) => e.files[0] as FileRow);
+      quality = mostCommon(firsts.map((f) => f.quality));
+      compat = worstCompat(firsts.map((f) => f.compat));
+      const l = mostCommon(firsts.map((f) => f.lang.lang));
+      lang = { lang: l, source: l ? (firsts.find((f) => f.lang.lang === l)?.lang.source ?? null) : null };
+    } else {
+      files = fileRows(item, row.original_title);
+      if (!files.length) return false; // nothing to play (missing or virtual item)
+      const order: Quality[] = ['SD', '720p', '1080p', '4K'];
+      quality = files.map((f) => f.quality).reduce<Quality | null>((best, q) => (q && (!best || order.indexOf(q) > order.indexOf(best)) ? q : best), null);
+      compat = (files[0] as FileRow).compat;
+      lang = (files[0] as FileRow).lang;
+    }
+
+    const old = this.db.prepare('SELECT id, jf_etag, search_text FROM titles WHERE jf_id = ?').get(row.jf_id) as
+      | { id: number; jf_etag: string | null; search_text: string }
+      | undefined;
+
+    // search_text is left out of the UPDATE: rewriting it would rewrite the search index row.
+    const titleId = Number(
+      (
+        this.db
+          .prepare(`INSERT INTO titles (jf_id, section_id, kind, name, original_title, sort_name, year, overview, rating, official_rating,
+                      runtime_s, album, artist, poster_tag, backdrop_tag, poster_ratio, added_at, premiere_date, season_count, episode_count,
+                      quality, lang_derived, lang_source, compat, search_text, jf_etag, seen_run, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (jf_id) DO UPDATE SET
+                      section_id = excluded.section_id, kind = excluded.kind, name = excluded.name, original_title = excluded.original_title,
+                      sort_name = excluded.sort_name, year = excluded.year, overview = excluded.overview, rating = excluded.rating,
+                      official_rating = excluded.official_rating, runtime_s = excluded.runtime_s, album = excluded.album, artist = excluded.artist,
+                      poster_tag = excluded.poster_tag, backdrop_tag = excluded.backdrop_tag, poster_ratio = excluded.poster_ratio,
+                      added_at = excluded.added_at, premiere_date = excluded.premiere_date, quality = excluded.quality,
+                      lang_derived = excluded.lang_derived, lang_source = excluded.lang_source, compat = excluded.compat,
+                      jf_etag = excluded.jf_etag, seen_run = excluded.seen_run, updated_at = excluded.updated_at
+                    RETURNING id`)
+          .get(
+            row.jf_id, s.id, row.kind, row.name, row.original_title, row.sort_name, row.year, row.overview, row.rating, row.official_rating,
+            row.runtime_s, row.album, row.artist, row.poster_tag, row.backdrop_tag, row.poster_ratio, row.added_at, row.premiere_date,
+            quality, lang.lang, lang.source, compat, row.search_text, row.jf_etag, st.id, now,
+          ) as { id: number }
+      ).id,
+    );
+    if (old && old.search_text !== row.search_text) this.db.prepare('UPDATE titles SET search_text = ? WHERE id = ?').run(row.search_text, titleId);
+    if (!old || old.jf_etag !== row.jf_etag || old.search_text !== row.search_text) st.changed++;
+
+    this.writeGenres(titleId, row.genres);
+
+    if (row.kind === 'series') {
+      if (children) this.writeSeries(st, titleId, children, episodeFiles);
+    } else {
+      for (const f of files) this.writeFile(st, titleId, null, f);
+      this.db.prepare('DELETE FROM media_files WHERE title_id = ? AND seen_run <> ?').run(titleId, st.id);
+    }
+    return true;
+  }
+
+  private writeSeries(st: RunState, titleId: number, c: SeriesChildren, episodeFiles: { ep: BaseItemDto; index: number; files: FileRow[] }[]): void {
+    const now = this.nowS();
+    const perSeason = new Map<string, number>();
+    for (const e of episodeFiles) {
+      const sid = id(e.ep.SeasonId);
+      if (sid) perSeason.set(sid, (perSeason.get(sid) ?? 0) + 1);
+    }
+    const seasonRow = new Map<string, number>();
+    for (const se of c.seasons) {
+      const sid = id(se.Id);
+      if (!sid || !perSeason.has(sid)) continue; // seasons without any real episode are not shown
+      const r = this.db
+        .prepare(`INSERT INTO seasons (jf_id, title_id, number, name, poster_tag, episode_count, seen_run, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT (jf_id) DO UPDATE SET title_id = excluded.title_id, number = excluded.number, name = excluded.name,
+                    poster_tag = excluded.poster_tag, episode_count = excluded.episode_count, seen_run = excluded.seen_run, updated_at = excluded.updated_at
+                  RETURNING id`)
+        .get(sid, titleId, se.IndexNumber ?? null, se.Name ?? `الموسم ${se.IndexNumber ?? ''}`.trim(), se.ImageTags?.Primary ?? null, perSeason.get(sid) ?? 0, st.id, now) as {
+        id: number;
+      };
+      seasonRow.set(sid, Number(r.id));
+    }
+
+    const epStmt = this.db.prepare(`INSERT INTO episodes (jf_id, title_id, season_id, season_no, number, number_end, name, overview, runtime_s,
+                                      image_tag, added_at, sort_key, seen_run, updated_at)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    ON CONFLICT (jf_id) DO UPDATE SET title_id = excluded.title_id, season_id = excluded.season_id,
+                                      season_no = excluded.season_no, number = excluded.number, number_end = excluded.number_end, name = excluded.name,
+                                      overview = excluded.overview, runtime_s = excluded.runtime_s, image_tag = excluded.image_tag,
+                                      added_at = excluded.added_at, sort_key = excluded.sort_key, seen_run = excluded.seen_run, updated_at = excluded.updated_at
+                                    RETURNING id`);
+    for (const { ep, index, files } of episodeFiles) {
+      const epId = id(ep.Id) as string;
+      const sid = id(ep.SeasonId);
+      const r = epStmt.get(
+        epId, titleId, sid ? (seasonRow.get(sid) ?? null) : null, ep.ParentIndexNumber ?? null, ep.IndexNumber ?? null, ep.IndexNumberEnd ?? null,
+        (ep.Name ?? '').trim() || `الحلقة ${ep.IndexNumber ?? index + 1}`, ep.Overview ?? null, seconds(ep.RunTimeTicks), ep.ImageTags?.Primary ?? null,
+        unixTime(ep.DateCreated) ?? now, index, st.id, now,
+      ) as { id: number };
+      for (const f of files) this.writeFile(st, titleId, Number(r.id), f);
+    }
+
+    // What the series no longer has (episodes and their files cascade with their rows).
+    this.db.prepare('DELETE FROM media_files WHERE title_id = ? AND seen_run <> ?').run(titleId, st.id);
+    this.db.prepare('DELETE FROM episodes WHERE title_id = ? AND seen_run <> ?').run(titleId, st.id);
+    this.db.prepare('DELETE FROM seasons WHERE title_id = ? AND seen_run <> ?').run(titleId, st.id);
+    this.db.prepare('UPDATE titles SET season_count = ?, episode_count = ? WHERE id = ?').run(seasonRow.size, episodeFiles.length, titleId);
+  }
+
+  private writeFile(st: RunState, titleId: number, episodeId: number | null, f: FileRow): void {
+    this.db
+      .prepare(`INSERT INTO media_files (jf_source_id, jf_item_id, title_id, episode_id, version_index, file_name, nas_path, container, size,
+                  bitrate, duration_s, video_codec, video_profile, width, height, bit_depth, video_range, interlaced, audio_tracks, subtitle_tracks,
+                  streams_known, quality, compat, seen_run, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (jf_source_id) DO UPDATE SET jf_item_id = excluded.jf_item_id, title_id = excluded.title_id,
+                  episode_id = excluded.episode_id, version_index = excluded.version_index, file_name = excluded.file_name,
+                  nas_path = excluded.nas_path, container = excluded.container, size = excluded.size, bitrate = excluded.bitrate,
+                  duration_s = excluded.duration_s, video_codec = excluded.video_codec, video_profile = excluded.video_profile,
+                  width = excluded.width, height = excluded.height, bit_depth = excluded.bit_depth, video_range = excluded.video_range,
+                  interlaced = excluded.interlaced, audio_tracks = excluded.audio_tracks, subtitle_tracks = excluded.subtitle_tracks,
+                  streams_known = excluded.streams_known, quality = excluded.quality, compat = excluded.compat,
+                  seen_run = excluded.seen_run, updated_at = excluded.updated_at`)
+      .run(
+        f.jf_source_id, f.jf_item_id, titleId, episodeId, f.version_index, f.file_name, f.nas_path, f.container, f.size, f.bitrate, f.duration_s,
+        f.video_codec, f.video_profile, f.width, f.height, f.bit_depth, f.video_range, f.interlaced, f.audio_tracks, f.subtitle_tracks,
+        f.streams_known, f.quality, f.compat, st.id, this.nowS(),
+      );
+  }
+
+  private writeGenres(titleId: number, names: string[]): void {
+    this.db.prepare('DELETE FROM title_genres WHERE title_id = ?').run(titleId);
+    for (const name of names) {
+      const g = this.db
+        .prepare(`INSERT INTO genres (name, label) VALUES (?, ?)
+                  ON CONFLICT (name) DO UPDATE SET name = genres.name
+                  RETURNING id`)
+        .get(name, GENRE_LABELS[name.toLowerCase()] ?? null) as { id: number };
+      this.db.prepare('INSERT OR IGNORE INTO title_genres (title_id, genre_id) VALUES (?, ?)').run(titleId, g.id);
+    }
+  }
+}
