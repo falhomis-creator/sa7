@@ -143,7 +143,6 @@ describe.skipIf(!NGINX)('nginx.conf with a real nginx', () => {
       dlConn: 2,
       downloadFolders: [],
       jellyfinToken: TOKEN,
-      generatedAt: new Date(),
     });
     for (const [name, text] of files) writeFileSync(path.join(root, 'nginx/conf', name), text);
     // Workers run as "nobody" when the tests run as root.

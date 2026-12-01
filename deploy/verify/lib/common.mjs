@@ -56,9 +56,9 @@ export function heading(title) {
   console.log(l);
 }
 
-/** Writes logs/phase0/<gate>.json and .txt, prints the RESULT line, returns true when nothing failed. */
-export function finish(gate, extra = {}) {
-  ensureDir(OUT_DIR);
+/** Writes <outDir>/<gate>.json and .txt (default logs/phase0), prints the RESULT line, returns true when nothing failed. */
+export function finish(gate, extra = {}, outDir = OUT_DIR) {
+  ensureDir(outDir);
   const failed = records.filter((r) => r.status === 'FAIL').length;
   const warned = records.filter((r) => r.status === 'WARN').length;
   const result = failed ? 'FAILED' : 'PASSED';
@@ -66,8 +66,8 @@ export function finish(gate, extra = {}) {
   lines.push(footer);
   console.log(footer);
   const doc = { ...extra, gate, result, time: new Date().toISOString(), node: process.version, records };
-  fs.writeFileSync(path.join(OUT_DIR, `${gate}.json`), JSON.stringify(doc, null, 2));
-  fs.writeFileSync(path.join(OUT_DIR, `${gate}.txt`), lines.join('\n') + '\n');
+  fs.writeFileSync(path.join(outDir, `${gate}.json`), JSON.stringify(doc, null, 2));
+  fs.writeFileSync(path.join(outDir, `${gate}.txt`), lines.join('\n') + '\n');
   return failed === 0;
 }
 

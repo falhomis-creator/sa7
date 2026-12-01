@@ -113,3 +113,44 @@ powershell -ExecutionPolicy Bypass -File deploy\verify\gate-jellyfin-service.ps1
 ```powershell
 powershell -ExecutionPolicy Bypass -File deploy\verify\gate-jellyfin-service.ps1 -Rollback
 ```
+
+---
+
+## T034 — التنصيب والنشر والتحقق (المرحلة 2)
+
+ثلاثة أوامر بالترتيب، كلٌّ منها في PowerShell **كمسؤول** (Run as administrator). كل أمر يحفظ ناتجه بنفسه، فلا داعي للنسخ من الشاشة.
+
+```powershell
+cd C:\Sa7Portal
+git pull
+powershell -ExecutionPolicy Bypass -File deploy\install.ps1
+```
+
+- يولّد سرّي البوابة في `.env` إن غابا (لا يظهران على الشاشة ولا في السجل)، ويبني الخلفية، ويكتب ملفات Nginx ويفحصها، ثم يسجّل خدمتي `Sa7Backend` و`Sa7Nginx`.
+- **سيسألك WinSW مرتين** (مرة لكل خدمة) عن الحساب وكلمة مروره: اكتب `.\Administrator` ثم كلمة مرور ويندوز لهذا الحساب، وأجب `y` عن «log on as a service». كلمة المرور لا تُحفظ في أي ملف.
+- يفتح المنفذ 8088 لكل أنواع الشبكات إن لم يكن مفتوحاً لها كلها، ولا يفتح 8096.
+- Jellyfin يبقى كما هو (تطبيق الدرج). لجعله خدمة لاحقاً: `install.ps1 -WithJellyfin`.
+- الناتج: `C:\Sa7Portal\logs\install.txt`
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
+```
+
+- يبني الخلفية والواجهة بجانب النسخة الشغالة ويختبرهما، ثم يبدّل ويفحص. أي فشل بعد التبديل يُرجع النسخة السابقة وحده.
+- الناتج: `C:\Sa7Portal\logs\deploy.txt`
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\verify\verify-foundation.ps1
+```
+
+- يستغرق نحو 15 ثانية. الناتج: `C:\Sa7Portal\logs\verify-foundation.txt`
+
+الصق محتوى الملفات الثلاثة (أو أرفقها). بعد ذلك تفتح البوابة من أي جوال على `http://192.168.76.66:8088`.
+
+**الرجوع لنسخة سابقة** في أي وقت:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\rollback.ps1
+```
+
+يعرض ما سيُرجعه ويطلب `y`. القاعدة لا تُرجع إلا إن غيّر النشر بنيتها (أو مع `-RestoreDatabase`).

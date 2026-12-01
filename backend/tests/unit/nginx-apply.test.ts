@@ -27,11 +27,15 @@ function runner(results: Record<string, number>): Runner & { calls: string[][] }
 }
 
 describe('applyNginx', () => {
-  it('does nothing when no file changed', () => {
+  it('writes nothing when no file changed, but still tests when asked', () => {
     const run = runner({});
-    const r = applyNginx({ nginxDir: dir, files: new Map([['nginx.conf', 'old main']]), run });
-    expect(r.changed).toEqual([]);
+    expect(applyNginx({ nginxDir: dir, files: new Map([['nginx.conf', 'old main']]), test: false, run }).changed).toEqual([]);
     expect(run.calls).toEqual([]);
+    const r = applyNginx({ nginxDir: dir, files: new Map([['nginx.conf', 'old main']]), run });
+    expect(r).toMatchObject({ changed: [], tested: true, reloaded: false });
+    expect(run.calls.map((a) => a.slice(4))).toEqual([['-t']]);
+    expect(existsSync(path.join(dir, 'conf.prev'))).toBe(false);
+    expect(() => applyNginx({ nginxDir: dir, files: new Map([['nginx.conf', 'old main']]), run: runner({ test: 1 }) })).toThrow(NginxApplyError);
   });
 
   it('writes the changed files only, keeps the previous ones, tests and reloads', () => {

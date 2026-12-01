@@ -8,7 +8,8 @@
 // deploy.ps1. Prints file names only, never the content (sa7-secrets.conf holds the Jellyfin token).
 // Exit code 0 = ok, 1 = failed.
 
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ConfigError, resolvePaths } from '../config.js';
 import { applyNginx, NginxApplyError, nginxExe } from '../nginx/apply.js';
@@ -26,12 +27,14 @@ function main(): number {
     if (existsSync(paths.db)) db = new DatabaseSync(paths.db, { readOnly: true });
     const values = nginxValues(process.env, db);
     const files = renderNginx(values);
+    // nginx -t creates the image cache folder but not its parent; the others are aliases.
+    for (const d of ['cache/img', 'data/logos', 'data/apps']) mkdirSync(path.join(paths.root, d), { recursive: true });
     if (test && !existsSync(nginxExe(paths.nginxDir))) {
       console.log(`RESULT nginx-config: FAILED - nginx not found at ${nginxExe(paths.nginxDir)}`);
       return 1;
     }
     const r = applyNginx({ nginxDir: paths.nginxDir, files, test, reload });
-    console.log(`folder:   ${paths.nginxDir}\\conf`);
+    console.log(`folder:   ${path.join(paths.nginxDir, 'conf')}`);
     console.log(`port:     ${values.port}`);
     console.log(`changed:  ${r.changed.length ? r.changed.join(', ') : '(none)'}`);
     if (r.tested) console.log(`nginx -t: ${r.message || 'ok'}`);

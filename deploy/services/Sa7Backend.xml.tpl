@@ -1,6 +1,8 @@
 <!--
   WinSW 2.x service definition for the portal backend (used from task T030).
   {{...}} placeholders are filled in by deploy\install.ps1.
+  Runs under the Windows account that can read the QNAP share (asked at install time, never stored
+  here): the health check and the download centre read the NAS.
 -->
 <service>
   <id>Sa7Backend</id>
@@ -9,6 +11,7 @@
   <executable>{{NODE_EXE}}</executable>
   <arguments>--env-file="{{SA7_ROOT}}\.env" "{{SA7_ROOT}}\backend\dist\server.js"</arguments>
   <workingdirectory>{{SA7_ROOT}}\backend</workingdirectory>
+  <env name="NODE_NO_WARNINGS" value="1"/>
   <startmode>Automatic</startmode>
   <onfailure action="restart" delay="5 sec"/>
   <onfailure action="restart" delay="15 sec"/>

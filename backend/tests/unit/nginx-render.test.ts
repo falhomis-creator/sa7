@@ -12,7 +12,6 @@ const base = (o: Partial<NginxValues> = {}): NginxValues => ({
   dlConn: 2,
   downloadFolders: [],
   jellyfinToken: 'a'.repeat(32),
-  generatedAt: new Date('2026-12-01T10:00:00Z'),
   ...o,
 });
 

@@ -1,6 +1,6 @@
 // T029 — Writes the generated nginx files safely (plan: "applying Save from the admin page").
 //
-//   1. compare with what is in nginx\conf\; nothing changed = nothing to do
+//   1. compare with what is in nginx\conf\; nothing changed = nothing written (still tested if asked)
 //   2. copy the files about to change to nginx\conf.prev\
 //   3. write the new files (temp file + rename, so nginx never reads half a file)
 //   4. "nginx -t"; if it fails, put the previous files back and report nginx's message
@@ -90,7 +90,20 @@ export function applyNginx(o: ApplyOptions): ApplyResult {
   mkdirSync(path.join(o.nginxDir, 'temp'), { recursive: true });
 
   const changed = [...o.files].filter(([name, text]) => readIfExists(path.join(confDir, name)) !== text).map(([name]) => name);
-  if (changed.length === 0 && !o.force) return { changed, tested: false, reloaded: false, message: 'no change' };
+  const test = o.test ?? true;
+  if (changed.length === 0 && !o.force) {
+    // Nothing to write; still answer "is the configuration on disk good?" when asked.
+    if (!test) return { changed, tested: false, reloaded: false, message: 'no change' };
+    const t = run(exe, nginxArgs(o.nginxDir, ['-t']), o.nginxDir);
+    if (t.status !== 0) throw new NginxApplyError('test', lastLines(t.output));
+    let reloaded = false;
+    if (o.reload) {
+      const r = run(exe, nginxArgs(o.nginxDir, ['-s', 'reload']), o.nginxDir);
+      if (r.status !== 0) throw new NginxApplyError('reload', lastLines(r.output));
+      reloaded = true;
+    }
+    return { changed, tested: true, reloaded, message: reloaded ? 'reloaded' : lastLines(t.output, 1) };
+  }
 
   // Keep the current version of every file that is about to change.
   rmSync(prevDir, { recursive: true, force: true });
@@ -119,7 +132,6 @@ export function applyNginx(o: ApplyOptions): ApplyResult {
   }
 
   let message = 'written';
-  const test = o.test ?? true;
   if (test) {
     const t = run(exe, nginxArgs(o.nginxDir, ['-t']), o.nginxDir);
     if (t.status !== 0) {

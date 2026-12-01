@@ -39,7 +39,7 @@ export function publicPort(env: NodeJS.ProcessEnv): number {
 }
 
 /** db may be null (no database yet): the defaults from data-model.md are used. */
-export function nginxValues(env: NodeJS.ProcessEnv, db: DatabaseSync | null, now = new Date()): NginxValues {
+export function nginxValues(env: NodeJS.ProcessEnv, db: DatabaseSync | null): NginxValues {
   const paths = resolvePaths(env);
   const jf = loadJellyfinSettings(env);
   const folders =
@@ -60,6 +60,5 @@ export function nginxValues(env: NodeJS.ProcessEnv, db: DatabaseSync | null, now
     dlConn: setting(db, 'dl.conn_per_client', 2, intIn(1, 6)),
     downloadFolders: folders,
     jellyfinToken: jf.token,
-    generatedAt: now,
   };
 }
