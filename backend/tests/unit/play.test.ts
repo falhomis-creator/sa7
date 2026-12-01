@@ -170,7 +170,8 @@ describe('route a: the full answer (contract 3.9)', () => {
     expect(b.external.subtitle).toBeNull();
     expect(b.external.android).toBe(
       `intent://${HOST}${path}#Intent;scheme=http;type=video/*;package=org.videolan.vlc;S.title=${encodeURIComponent('عائلة زيزي')};` +
-        `S.browser_fallback_url=${encodeURIComponent(`http://${HOST}/get-vlc`)};end`,
+        // without VLC, Chrome opens the VLC page, which leads back to this item once VLC is in (T055)
+        `S.browser_fallback_url=${encodeURIComponent(`http://${HOST}/get-vlc?item=${id('a')}`)};end`,
     );
     expect(b.external.ios).toBe(`vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(`http://${HOST}${path}`)}`);
   });
@@ -421,13 +422,13 @@ describe('helpers', () => {
   });
 
   it('externalLinks: the formats that passed on a real Android phone (T010)', () => {
-    const l = externalLinks({ host: 'h:1', path: '/s/G/n.mkv', subtitlePath: '/s/G/sub/2.srt', title: 'أ ب', kind: 'video' });
+    const l = externalLinks({ host: 'h:1', path: '/s/G/n.mkv', subtitlePath: '/s/G/sub/2.srt', title: 'أ ب', kind: 'video', itemId: 'f'.repeat(32) });
     expect(l).toEqual({
       url: 'http://h:1/s/G/n.mkv',
       subtitle: 'http://h:1/s/G/sub/2.srt',
       android:
         'intent://h:1/s/G/n.mkv#Intent;scheme=http;type=video/*;package=org.videolan.vlc;S.title=%D8%A3%20%D8%A8;' +
-        'S.subtitles_location=http%3A%2F%2Fh%3A1%2Fs%2FG%2Fsub%2F2.srt;S.browser_fallback_url=http%3A%2F%2Fh%3A1%2Fget-vlc;end',
+        `S.subtitles_location=http%3A%2F%2Fh%3A1%2Fs%2FG%2Fsub%2F2.srt;S.browser_fallback_url=http%3A%2F%2Fh%3A1%2Fget-vlc%3Fitem%3D${'f'.repeat(32)};end`,
       ios: 'vlc-x-callback://x-callback-url/stream?url=http%3A%2F%2Fh%3A1%2Fs%2FG%2Fn.mkv&sub=http%3A%2F%2Fh%3A1%2Fs%2FG%2Fsub%2F2.srt',
     });
   });

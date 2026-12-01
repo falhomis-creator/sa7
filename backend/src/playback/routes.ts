@@ -275,6 +275,7 @@ export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
       subtitlePath: chosen?.text ? `/s/${original}/sub/${chosen.index}.srt` : null,
       title: displayName(p),
       kind: playFile.kind,
+      itemId: p.episodeJf ?? p.titleJf,
     });
 
     return reply.send({

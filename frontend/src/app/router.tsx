@@ -1,6 +1,7 @@
 // T027 — Routes. Pages of later stories are placeholders until then; /admin (US2) will be loaded
 // on demand so subscribers never download it.
 import { createBrowserRouter } from 'react-router';
+import GetVlc from '../pages/GetVlc';
 import Home from '../pages/Home';
 import More from '../pages/More';
 import NotFound from '../pages/NotFound';
@@ -24,6 +25,7 @@ export const routes = [
       { path: 'section/:id', element: <Section /> },
       { path: 'title/:id', element: <Title /> },
       { path: 'watch/:id', element: <Watch /> },
+      { path: 'get-vlc', element: <GetVlc /> },
       { path: '*', element: <NotFound /> },
     ],
   },

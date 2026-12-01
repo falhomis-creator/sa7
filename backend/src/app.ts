@@ -8,6 +8,7 @@ import { JellyfinError } from './jellyfin/client.js';
 import { AppError, errorBody } from './lib/errors.js';
 import { cached, healthRoutes, nasProbe, type ProbeState } from './routes/health.js';
 import { probeRoutes } from './routes/probe.js';
+import { vlcRoutes, type VlcDeps } from './apps/vlc.js';
 import { catalogRoutes } from './catalog/routes.js';
 import { searchRoutes } from './catalog/search.js';
 import { playRoutes, type PlayDeps } from './playback/routes.js';
@@ -30,6 +31,8 @@ export interface AppDeps {
   /** Route b sessions (T043) and test hooks for POST /api/play. */
   play?: Partial<Omit<PlayDeps, 'db' | 'grantSecret' | 'nasHost' | 'policy'>>;
   logger?: FastifyServerOptions['logger'];
+  /** T055: the folder nginx serves at /apps/ (<root>/data/apps). Without it GET /api/vlc says nothing is there. */
+  apps?: VlcDeps;
 }
 
 /** Grants travel in /s/<grant>/ and /dl/<grant>/ paths: logs show only their start. */
@@ -99,6 +102,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   const policy = d.stream?.policy ?? (() => cache.get());
   catalogRoutes(app, { db: d.db, build: d.build, policy, now: d.stream?.now });
   searchRoutes(app, { db: d.db, policy, now: d.stream?.now });
+  vlcRoutes(app, d.apps ?? { dir: '' });
   if (d.grantSecret) {
     const nasHost = d.nasHost ?? '192.168.50.233';
     streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy });

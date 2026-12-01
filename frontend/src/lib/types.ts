@@ -121,6 +121,21 @@ export interface PlayResponse {
   expiresAt: string;
 }
 
+/** GET /api/vlc (T055): the VLC files for Android on the server, the one to offer first in the top-level fields. */
+export interface VlcFile {
+  abi: 'arm64-v8a' | 'armeabi-v7a' | 'x86_64' | 'x86' | null;
+  version: string | null;
+  sizeBytes: number;
+  url: string;
+}
+export interface VlcAnswer {
+  available: boolean;
+  version: string | null;
+  sizeBytes: number | null;
+  url: string | null;
+  files: VlcFile[];
+}
+
 /** §3.8 GET /api/search: `q` is the text as the backend searched it (normalised). */
 export interface SearchResponse {
   q: string;

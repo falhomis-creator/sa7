@@ -52,6 +52,8 @@ export async function main(): Promise<FastifyInstance> {
       syncRunning: () => sync.running !== null,
       nasHost: config.nasHost,
       grantSecret: config.secrets.grantSecret,
+      // the folder nginx serves at /apps/ (deploy/nginx/nginx.conf: {{ROOT}}/data/apps)
+      apps: { dir: path.join(config.paths.root, 'data', 'apps') },
       stream: { hls: remux },
       play: { remux },
       logger: {

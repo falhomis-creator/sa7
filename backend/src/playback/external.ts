@@ -32,15 +32,18 @@ export interface ExternalLinks {
 /**
  * host: as the phone wrote it. path: "/s/<grant>/<urlName>". subtitlePath: "/s/<grant>/sub/<n>.srt" or null.
  * Android: an intent for VLC, with the title, the subtitle, and the VLC page when VLC is missing.
+ * itemId: the playable item (32 hex), for the way back from the VLC page.
  * iPhone: VLC's x-callback URL (the front end shows a hint if nothing opens within 2 seconds).
  */
-export function externalLinks(o: { host: string; path: string; subtitlePath: string | null; title: string; kind: 'video' | 'audio' }): ExternalLinks {
+export function externalLinks(o: { host: string; path: string; subtitlePath: string | null; title: string; kind: 'video' | 'audio'; itemId: string }): ExternalLinks {
   const url = `http://${o.host}${o.path}`;
   const subtitle = o.subtitlePath ? `http://${o.host}${o.subtitlePath}` : null;
   let android =
     `intent://${o.host}${o.path}#Intent;scheme=http;type=${o.kind}/*;package=org.videolan.vlc;` + `S.title=${encodeURIComponent(o.title)};`;
   if (subtitle) android += `S.subtitles_location=${encodeURIComponent(subtitle)};`;
-  android += `S.browser_fallback_url=${encodeURIComponent(`http://${o.host}/get-vlc`)};end`;
+  // Without VLC, Chrome opens the VLC page by itself; ?item= lets that page lead back to this item
+  // once VLC is installed (T055).
+  android += `S.browser_fallback_url=${encodeURIComponent(`http://${o.host}/get-vlc?item=${o.itemId}`)};end`;
   const ios = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(url)}${subtitle ? `&sub=${encodeURIComponent(subtitle)}` : ''}`;
   return { url, android, ios, subtitle };
 }
