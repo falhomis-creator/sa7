@@ -72,6 +72,7 @@ src/
   catalog/sections.ts تغيير حالة قسم (تفعيل/إخفاء) حتى تُبنى صفحة الأقسام
   catalog/badges.ts   الشارات الظاهرة (الجودة، مترجم/مدبلج بترتيب FR-1002، جديد، يحتاج VLC) وتفاصيل كل ملف FileInfo
   catalog/routes.ts   التصفح: /api/home و/api/sections و/api/titles و/api/seasons، بوسوم ETag (العقد §3.2–3.7)
+  catalog/search.ts   البحث /api/search على FTS5: الاسم كما كُتب أولاً، ثم ما يبدأ به، ثم bm25 (العقد §3.8)
   cli/section.ts      أداة سطر الأوامر لذلك: --list و--activate و--hide
   catalog/visibility.ts قاعدة ظهور العمل للمشترك (القسم نشط، غير مخفي) في مكان واحد
   lib/rateLimit.ts    حد الطلبات لكل عنوان في الدقيقة (العقد §1.6)
