@@ -379,9 +379,9 @@ CREATE INDEX title_genres_genre ON title_genres (genre_id, title_id);
 ```sql
 CREATE TABLE seasons (
   id            INTEGER PRIMARY KEY,
-  jf_id         TEXT    NOT NULL UNIQUE,
+  jf_id         TEXT    NOT NULL UNIQUE,   -- مشتق، لا من Jellyfin (T058c): md5 لمعرّف المسلسل ورقم الموسم
   title_id      INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
-  number        INTEGER,                 -- IndexNumber؛ 0 للحلقات الخاصة؛ NULL غير معروف
+  number        INTEGER,                 -- من الملفات (T058c)؛ 0 للحلقات الخاصة
   name          TEXT    NOT NULL,
   poster_tag    TEXT,
   episode_count INTEGER NOT NULL DEFAULT 0,
@@ -396,24 +396,32 @@ CREATE INDEX seasons_title ON seasons (title_id, number);
 ```sql
 CREATE TABLE episodes (
   id         INTEGER PRIMARY KEY,
-  jf_id      TEXT    NOT NULL UNIQUE,
+  jf_id      TEXT    NOT NULL UNIQUE,    -- معرّف أول ملف للحلقة في Jellyfin (MediaSource.Id، T058c)
   title_id   INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
-  season_id  INTEGER REFERENCES seasons(id) ON DELETE CASCADE,  -- NULL لحلقة بلا موسم في Jellyfin
-  season_no  INTEGER,                    -- ParentIndexNumber
-  number     INTEGER,                    -- IndexNumber
-  number_end INTEGER,                    -- IndexNumberEnd (حلقة مزدوجة)
+  season_id  INTEGER REFERENCES seasons(id) ON DELETE CASCADE,
+  season_no  INTEGER,                    -- من اسم الملف أو مجلد الموسم، وإلا 1 (T058c)
+  number     INTEGER,                    -- من اسم الملف؛ NULL = بلا رقم
+  number_end INTEGER,                    -- الملف المزدوج (011+012)
   name       TEXT    NOT NULL,
   overview   TEXT,
   runtime_s  INTEGER,
   image_tag  TEXT,
   added_at   INTEGER NOT NULL,
-  sort_key   INTEGER NOT NULL,           -- ترتيب العرض داخل المسلسل كما يعيده Jellyfin
+  sort_key   INTEGER NOT NULL,           -- ترتيب العرض داخل المسلسل: الموسم، الرقم، اسم الملف (T058c)
   seen_run   INTEGER NOT NULL,
   updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;
 CREATE INDEX episodes_season ON episodes (season_id, sort_key);
 CREATE INDEX episodes_title  ON episodes (title_id, sort_key);
 ```
+
+**الحلقات من الملفات** *(T058c، الحل ب، قرار المالك 2026-12-01؛ `backend/src/jellyfin/episodes.ts`)*: Jellyfin 12.4 يدمج ملفات مجلد الموسم ذات الأسماء الرقمية في عنصر حلقة واحد بعدة نسخ، ويخطئ في أرقام الأسماء العربية. لذلك لا تُعتمد عناصر الحلقات ولا مواسم Jellyfin ولا أرقامها: كل ملف (`MediaSource`) تحت مجلد المسلسل نفسه حلقة، رقمها وموسمها من اسم الملف ثم من مجلد الموسم، واسمها «الحلقة N» (أو «الحلقتان N وM» للملف المزدوج، أو اسم الملف إن لم يكن فيه رقم). ملفان بالرقم نفسه في الموسم نفسه نسختان لحلقة واحدة. القواعد كاملة في `libraries-plan.md` (قسم «فكّ الحلقات»).
+
+- `episodes.jf_id` معرّف أول ملف للحلقة، وبه يُطلب التشغيل (`POST /api/play/{id}`). الملف يُشغَّل بعنصر Jellyfin الذي يحمله (`media_files.jf_item_id`) مع `mediaSourceId`، كنسخ الأفلام.
+- `seasons.jf_id` مشتق ثابت بين المزامنات (md5 لمعرّف المسلسل ورقم الموسم)، و`poster_tag` فارغ.
+- `overview` و`image_tag` للحلقة فقط إن كان عنصرها في Jellyfin ملفاً واحداً معرّفه معرّف العنصر؛ في العنصر المدموج هما لملف آخر.
+- ملفات العنصر التي ليست تحت مجلد المسلسل لا تُحسب له (المسلسل الواحد في مجلدي سنتين عنصران، وكل منهما يعيد حلقات المجلدين). مسلسل لا يقع أي من ملفاته تحت مجلده يُذكر في رسالة المزامنة (`partial`).
+- **اسم المسلسل اسم مجلده** بعد إصلاح الترميز (`folderTitle` في `names.ts`)، ولا يُحفظ اسمه من الإنترنت (`original_title`) ولا يدخل البحث.
 
 `sort_key` يحدد «الحلقة التالية» (FR-601) و«قائمة الموسم» (FR-602): الحلقة التالية هي ذات أصغر `sort_key` أكبر من الحالية في نفس المسلسل، فتنتقل للموسم التالي وحدها.
 
@@ -875,14 +883,14 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 
 المزامنة (T025) تطلب من `GET /Items` بحساب `sa7-portal`:
 `recursive=true&parentId={المكتبة}&includeItemTypes=Movie,Series,Video,Audio,MusicVideo&fields=MediaSources,Path,Overview,Genres,DateCreated,DateLastMediaAdded,OriginalTitle,SortName,ProviderIds,PrimaryImageAspectRatio,ChildCount,Etag&enableUserData=false`
-على دفعات من 500 (`startIndex`/`limit`)، ثم لكل مسلسل `GET /Shows/{id}/Seasons` و`GET /Shows/{id}/Episodes?fields=MediaSources,Path,DateCreated,Overview`.
+على دفعات من 500 (`startIndex`/`limit`)، ثم لكل مسلسل `GET /Shows/{id}/Episodes?fields=MediaSources,Path,DateCreated,Overview` (المواسم تُشتق من الملفات، T058c).
 
 | عمود | من Jellyfin | ملاحظة |
 |---|---|---|
 | `sections.jf_id`، `jf_name`، `jf_collection_type` | `GET /UserViews`: `Id`، `Name`، `CollectionType` | لا يحتاج المفتاح الإداري |
 | `titles.jf_id` | `Id` | يُوحَّد إلى 32 حرفاً صغيراً |
 | `titles.kind` | `Type`: `Movie`←movie، `Series`←series، `Video`/`MusicVideo`←video، `Audio`←audio | |
-| `name`، `original_title`، `sort_name` | `Name`، `OriginalTitle`، `SortName` | **الصوت**: الاسم هو اسم الملف إن كان له معنى، وإلا عنوان الوسم. **كل الأنواع**: الاسم المعطوب الترميز يُصلَّح عند المزامنة. إن اختلف الاسم عن اسم Jellyfin فالترتيب بالاسم المعروض (`backend/src/jellyfin/names.ts`، T058a) |
+| `name`، `original_title`، `sort_name` | `Name`، `OriginalTitle`، `SortName` | **المسلسل**: الاسم اسم مجلده (`Path`) ولا `original_title` (T058c). **الصوت**: الاسم هو اسم الملف إن كان له معنى، وإلا عنوان الوسم. **كل الأنواع**: الاسم المعطوب الترميز يُصلَّح عند المزامنة. إن اختلف الاسم عن اسم Jellyfin فالترتيب بالاسم المعروض (`backend/src/jellyfin/names.ts`، T058a) |
 | (لا يُخزَّن ولا يُستخدم للشارات) | `OriginalLanguage` | يعرضه `jf-check` فقط للكشف عن المطابقات الخاطئة |
 | `year`، `premiere_date` | `ProductionYear`، `PremiereDate` | |
 | `rating`، `official_rating` | `CommunityRating`، `OfficialRating` | |
@@ -892,8 +900,8 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 | `added_at` | `DateCreated`؛ للمسلسل `DateLastMediaAdded` إن وُجد | |
 | `jf_etag` | `Etag` | تطابقه يعني تخطي العمل في المزامنة الجزئية |
 | `title_genres` | `Genres[]` | **لا شيء للصوت**؛ وللبقية بعد إصلاح الترميز وحذف الأختام (T058b، انظر `genres`) |
-| `seasons.*` | `Id`، `IndexNumber`، `Name`، `ImageTags.Primary`، `ChildCount` | |
-| `episodes.*` | `Id`، `SeasonId`، `ParentIndexNumber`، `IndexNumber`، `IndexNumberEnd`، `Name`، `RunTimeTicks`، `ImageTags.Primary`، `DateCreated` | |
+| `seasons.*` | (لا شيء؛ من الملفات، T058c) | لا يُطلب `GET /Shows/{id}/Seasons` |
+| `episodes.*` | `MediaSources[i].Id` و`.Path` و`.RunTimeTicks`، و`DateCreated`؛ و`Overview` و`ImageTags.Primary` للعنصر ذي الملف الواحد | الرقم والموسم والاسم من مسار الملف (T058c) |
 | `media_files.jf_source_id`، `container`، `size`، `bitrate` | `MediaSources[i].Id`، `.Container`، `.Size`، `.Bitrate` | الحاوية تُختصر لاسم واحد |
 | `media_files.nas_path`، `file_name` | `MediaSources[i].Path` | انظر الملاحظة تحت `media_files` |
 | `video_*`، `width`، `height`، `bit_depth`، `interlaced` | `MediaStreams[Type=Video]`: `Codec`، `Profile`، `Width`، `Height`، `BitDepth`، `VideoRange`، `IsInterlaced` | |

@@ -367,7 +367,8 @@ function Episodes({ season }: { season: SeasonInfo }) {
 /** "الحلقة 4" (or "الحلقتان 4-5") unless the episode's own name already says it. */
 export function episodeTitle(e: Pick<EpisodeInfo, 'number' | 'numberEnd' | 'name'>): { number: string; name: string | null } {
   const number = e.number === null ? '' : e.numberEnd && e.numberEnd > e.number ? `${num(e.number)}-${num(e.numberEnd)}` : num(e.number);
-  const generic = /^(الحلقة|حلقة|episode|ep\.?)\s*\d+$/i.test(e.name.trim()) || e.name.trim() === '';
+  // the portal names episodes "الحلقة 5", "الحلقتان 11 و12", "الحلقات 11 إلى 13" (T058c): the number already says it
+  const generic = /^((الحلقة|حلقة|episode|ep\.?)\s*\d+|(الحلقتان|الحلقات)\s*\d+\s*(و|إلى)\s*\d+)$/i.test(e.name.trim()) || e.name.trim() === '';
   return { number, name: generic ? null : e.name };
 }
 

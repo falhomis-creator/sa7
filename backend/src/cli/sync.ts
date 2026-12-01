@@ -59,6 +59,15 @@ async function main(): Promise<number> {
     console.log(`quality:   ${count('SELECT quality AS k, count(*) AS n FROM titles GROUP BY quality ORDER BY n DESC')}`);
     console.log(`language:  ${count('SELECT lang_derived AS k, count(*) AS n FROM titles GROUP BY lang_derived ORDER BY n DESC')}`);
     console.log(`posters:   ${count("SELECT CASE WHEN poster_tag IS NULL THEN 'missing' ELSE 'yes' END AS k, count(*) AS n FROM titles GROUP BY k")}`);
+    // T058c: every file of a series is an episode or a version of one. Compare the files with
+    // jf-episodes.mjs (what Jellyfin lists) for the same library.
+    for (const x of db
+      .prepare(`SELECT s.jf_name AS lib, count(DISTINCT t.id) AS series, count(DISTINCT e.id) AS episodes, count(f.id) AS files
+                FROM titles t JOIN sections s ON s.id = t.section_id JOIN episodes e ON e.title_id = t.id JOIN media_files f ON f.episode_id = e.id
+                WHERE t.kind = 'series' GROUP BY s.id ORDER BY s.sort_order`)
+      .all() as { lib: string; series: number; episodes: number; files: number }[]) {
+      console.log(`episodes:  ${x.lib} - ${x.series} series, ${x.episodes} episodes, ${x.files} files`);
+    }
     console.log(`genres:    ${count('SELECT coalesce(g.label, g.name) AS k, count(*) AS n FROM title_genres tg JOIN genres g ON g.id = tg.genre_id GROUP BY g.id ORDER BY n DESC LIMIT 8')}`);
     console.log('');
     console.log(`RESULT sync: ${r.status === 'failed' ? 'FAILED' : r.status.toUpperCase()} - ${r.kind} #${r.runId}, ${r.seen} seen, ${r.changed} changed, ${r.removed} removed, ${secs} s${r.message ? ` - ${r.message}` : ''}`);

@@ -13,6 +13,8 @@ import { trackLabel } from '../../src/playback/labels.js';
 import { RATE_DEFAULTS } from '../../src/playback/rate.js';
 import { nasFileCheck, type FileState, type RemuxOpen, type RemuxSessions } from '../../src/playback/routes.js';
 import { DEFAULT_BLOCKED_AGENTS, type StreamPolicy } from '../../src/stream/authorize.js';
+import { CatalogSync, type CatalogSource } from '../../src/jellyfin/sync.js';
+import type { BaseItemDto } from '../../src/jellyfin/types.js';
 
 const SECRET = 'p'.repeat(64);
 const NOW_S = 1_796_083_200;
@@ -452,5 +454,79 @@ describe('helpers', () => {
     expect(l.hit('a')).toEqual({ ok: false, retryAfterS: 1 });
     t = 60_000;
     expect(l.hit('a')).toEqual({ ok: true });
+  });
+});
+
+describe('an episode split from a merged Jellyfin item (T058c)', () => {
+  // Jellyfin 12.4: one episode item whose "versions" are the files of the season folder.
+  const LIB = id('0').replace(/0$/, '1');
+  const SERIES = id('2').replace(/2$/, '3');
+  const MERGED = id('a').replace(/a$/, 'b');
+  const SRC2 = id('c').replace(/c$/, 'd');
+  const SRC3 = id('e').replace(/e$/, '1');
+  const dir = NAS('كل جديد\\مسلسل');
+  const src = (sid: string, file: string, codec: string) => ({
+    Id: sid, Path: `${dir}\\S1\\${file}`, Container: file.split('.').pop(), Bitrate: 1_000_000, RunTimeTicks: 2_400 * 10_000_000,
+    MediaStreams: [{ Type: 'Video' as const, Codec: 'h264', Width: 1280, BitDepth: 8 }, { Type: 'Audio' as const, Codec: codec, Index: 1, Language: 'ara' }],
+  });
+  const merged: BaseItemDto = {
+    Id: MERGED, Type: 'Episode', Name: '001', SeriesId: SERIES, IndexNumber: 1, ParentIndexNumber: 0, DateCreated: '2026-11-01T00:00:00Z',
+    MediaSources: [src(MERGED, '001.mp4', 'aac'), src(SRC3, '003.mp4', 'aac'), src(SRC2, '002.mkv', 'dts')],
+  };
+  const series: BaseItemDto = { Id: SERIES, Type: 'Series', Name: 'मीत', Path: dir, DateCreated: '2026-11-01T00:00:00Z' };
+  const source: CatalogSource = {
+    views: async () => [{ Id: LIB, Name: 'جديد المسلسلات', CollectionType: 'tvshows' }],
+    items: async (q = {}) => ({ Items: q.limit === 0 ? [] : [series], TotalRecordCount: 1 }),
+    pages: async function* () {
+      yield [series];
+    },
+    seasons: async () => [],
+    episodes: async () => [merged],
+  };
+
+  async function synced(o: { remux?: RemuxSessions } = {}) {
+    const s = setup(o);
+    const r = await new CatalogSync(s.db, source, { now: () => NOW_S * 1000 }).run('full', { source: 'admin' });
+    expect(r?.status).toBe('ok');
+    s.db.prepare("UPDATE sections SET status = 'active' WHERE jf_id = ?").run(LIB);
+    return s;
+  }
+
+  it('each file is an episode with its own id, numbered from its name, under the folder\'s name', async () => {
+    const s = await synced();
+    expect(s.db.prepare('SELECT e.jf_id, e.season_no, e.number, e.name FROM episodes e JOIN titles t ON t.id = e.title_id WHERE t.jf_id = ? ORDER BY sort_key').all(SERIES).map((r) => ({ ...r })))
+      .toEqual([
+        { jf_id: MERGED, season_no: 1, number: 1, name: 'الحلقة 1' },
+        { jf_id: SRC2, season_no: 1, number: 2, name: 'الحلقة 2' },
+        { jf_id: SRC3, season_no: 1, number: 3, name: 'الحلقة 3' },
+      ]);
+    expect(s.db.prepare('SELECT name, episode_count, season_count FROM titles WHERE jf_id = ?').get(SERIES)).toEqual({ name: 'مسلسل', episode_count: 3, season_count: 1 });
+  });
+
+  it('the title page and the season list serve the seasons made from the files', async () => {
+    const s = await synced();
+    const t = (await s.app.inject({ method: 'GET', url: `/api/titles/${SERIES}`, headers: { 'x-real-ip': IP } })).json();
+    expect(t.seasons).toEqual([{ id: expect.stringMatching(/^[0-9a-f]{32}$/), name: 'الموسم 1', number: 1, episodeCount: 3, posterTag: null }]);
+    const se = (await s.app.inject({ method: 'GET', url: `/api/seasons/${t.seasons[0].id}/episodes`, headers: { 'x-real-ip': IP } })).json();
+    expect(se.items.map((e: { id: string; number: number }) => [e.id, e.number])).toEqual([[MERGED, 1], [SRC2, 2], [SRC3, 3]]);
+  });
+
+  it('route b: the session asks Jellyfin for the merged item with this file as the source', async () => {
+    const remux = new FakeRemux();
+    const s = await synced({ remux });
+    const b = (await play(s, SRC2)).json();
+    expect(b.route).toBe('b');
+    expect(remux.opened).toMatchObject([{ itemId: MERGED, sourceId: SRC2 }]);
+    expect(b.item).toMatchObject({ id: SRC2, titleId: SERIES, name: 'مسلسل - الحلقة 2', durationS: 2400 });
+    expect(b.next).toEqual({ id: SRC3, name: 'الحلقة 3' });
+  });
+
+  it('route a: the grant is for this file, not the first version of the item', async () => {
+    const s = await synced();
+    const b = (await play(s, SRC3)).json();
+    const fileId = (s.db.prepare('SELECT id FROM media_files WHERE jf_source_id = ?').get(SRC3) as { id: number }).id;
+    expect(b.route).toBe('a');
+    expect(verifyAs(b.playId, ['f'])).toMatchObject({ ok: true, grant: { id: fileId } });
+    expect(b.next).toBeNull();
   });
 });

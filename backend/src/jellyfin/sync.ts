@@ -17,9 +17,10 @@
 import type { Db } from '../db/db.js';
 import { JellyfinError, type JellyfinClient } from './client.js';
 import {
-  EPISODE_FIELDS, GENRE_LABELS, TAB_FOR_KIND, TITLE_FIELDS, TITLE_TYPES, fileRows, id, mostCommon, sectionKind, seconds, titleRow,
-  unixTime, worstCompat, type Compat, type FileRow, type Lang, type Quality,
+  EPISODE_FIELDS, GENRE_LABELS, TAB_FOR_KIND, TITLE_FIELDS, TITLE_TYPES, fileRows, id, mostCommon, sectionKind, titleRow,
+  worstCompat, type Compat, type FileRow, type Lang, type Quality,
 } from './mapping.js';
+import { splitEpisodes, type Split } from './episodes.js';
 import type { BaseItemDto } from './types.js';
 
 export type CatalogSource = Pick<JellyfinClient, 'views' | 'pages' | 'items' | 'seasons' | 'episodes'>;
@@ -60,9 +61,8 @@ interface SectionRow {
   status: 'pending' | 'active' | 'hidden' | 'gone';
 }
 
-/** Seasons and episodes of one series, fetched before its transaction (node:sqlite is synchronous). */
+/** Episode items of one series, fetched before its transaction (node:sqlite is synchronous). Its seasons come from the files (T058c). */
 interface SeriesChildren {
-  seasons: BaseItemDto[];
   episodes: BaseItemDto[];
 }
 
@@ -316,8 +316,7 @@ export class CatalogSync {
     for (const it of items) {
       if (it.Type !== 'Series' || !it.Id) continue;
       try {
-        const [seasons, episodes] = [await this.source.seasons(it.Id, []), await this.source.episodes(it.Id, EPISODE_FIELDS)];
-        children.set(it.Id, { seasons, episodes });
+        children.set(it.Id, { episodes: await this.source.episodes(it.Id, EPISODE_FIELDS) });
       } catch (err) {
         if (err instanceof JellyfinError && err.isDown) throw err;
         children.set(it.Id, null);
@@ -347,14 +346,15 @@ export class CatalogSync {
     let quality: Quality | null;
     let compat: Compat;
     let lang: { lang: Lang | null; source: 'tracks' | 'filename' | null };
-    const episodeFiles: { ep: BaseItemDto; index: number; files: FileRow[] }[] = [];
+    let split: Split | null = null;
 
     if (row.kind === 'series') {
-      (children?.episodes ?? []).forEach((ep, index) => {
-        const f = fileRows(ep);
-        if (f.length) episodeFiles.push({ ep, index, files: f });
-      });
-      const firsts = episodeFiles.map((e) => e.files[0] as FileRow);
+      // T058c: episodes from the files under this series' folder, not Jellyfin's episode items.
+      split = children ? splitEpisodes(item, children.episodes) : null;
+      if (split && !split.episodes.length && split.outside > 0) {
+        st.notes.push(`series "${row.name}": none of its ${split.outside} files is under its folder (${item.Path ?? 'no path'})`);
+      }
+      const firsts = (split?.episodes ?? []).map((e) => e.files[0] as FileRow);
       quality = mostCommon(firsts.map((f) => f.quality));
       compat = worstCompat(firsts.map((f) => f.compat));
       const l = mostCommon(firsts.map((f) => f.lang.lang));
@@ -402,7 +402,7 @@ export class CatalogSync {
     this.writeGenres(titleId, row.genres);
 
     if (row.kind === 'series') {
-      if (children) this.writeSeries(st, titleId, children, episodeFiles);
+      if (split) this.writeSeries(st, titleId, split);
     } else {
       for (const f of files) this.writeFile(st, titleId, null, f);
       this.db.prepare('DELETE FROM media_files WHERE title_id = ? AND seen_run <> ?').run(titleId, st.id);
@@ -410,27 +410,18 @@ export class CatalogSync {
     return true;
   }
 
-  private writeSeries(st: RunState, titleId: number, c: SeriesChildren, episodeFiles: { ep: BaseItemDto; index: number; files: FileRow[] }[]): void {
+  private writeSeries(st: RunState, titleId: number, split: Split): void {
     const now = this.nowS();
-    const perSeason = new Map<string, number>();
-    for (const e of episodeFiles) {
-      const sid = id(e.ep.SeasonId);
-      if (sid) perSeason.set(sid, (perSeason.get(sid) ?? 0) + 1);
-    }
-    const seasonRow = new Map<string, number>();
-    for (const se of c.seasons) {
-      const sid = id(se.Id);
-      if (!sid || !perSeason.has(sid)) continue; // seasons without any real episode are not shown
+    const seasonRow = new Map<number, number>();
+    for (const se of split.seasons) {
       const r = this.db
         .prepare(`INSERT INTO seasons (jf_id, title_id, number, name, poster_tag, episode_count, seen_run, updated_at)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                  VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
                   ON CONFLICT (jf_id) DO UPDATE SET title_id = excluded.title_id, number = excluded.number, name = excluded.name,
-                    poster_tag = excluded.poster_tag, episode_count = excluded.episode_count, seen_run = excluded.seen_run, updated_at = excluded.updated_at
+                    poster_tag = NULL, episode_count = excluded.episode_count, seen_run = excluded.seen_run, updated_at = excluded.updated_at
                   RETURNING id`)
-        .get(sid, titleId, se.IndexNumber ?? null, se.Name ?? `الموسم ${se.IndexNumber ?? ''}`.trim(), se.ImageTags?.Primary ?? null, perSeason.get(sid) ?? 0, st.id, now) as {
-        id: number;
-      };
-      seasonRow.set(sid, Number(r.id));
+        .get(se.jfId, titleId, se.number, se.name, se.episodeCount, st.id, now) as { id: number };
+      seasonRow.set(se.number, Number(r.id));
     }
 
     const epStmt = this.db.prepare(`INSERT INTO episodes (jf_id, title_id, season_id, season_no, number, number_end, name, overview, runtime_s,
@@ -441,22 +432,19 @@ export class CatalogSync {
                                       overview = excluded.overview, runtime_s = excluded.runtime_s, image_tag = excluded.image_tag,
                                       added_at = excluded.added_at, sort_key = excluded.sort_key, seen_run = excluded.seen_run, updated_at = excluded.updated_at
                                     RETURNING id`);
-    for (const { ep, index, files } of episodeFiles) {
-      const epId = id(ep.Id) as string;
-      const sid = id(ep.SeasonId);
+    split.episodes.forEach((e, index) => {
       const r = epStmt.get(
-        epId, titleId, sid ? (seasonRow.get(sid) ?? null) : null, ep.ParentIndexNumber ?? null, ep.IndexNumber ?? null, ep.IndexNumberEnd ?? null,
-        (ep.Name ?? '').trim() || `الحلقة ${ep.IndexNumber ?? index + 1}`, ep.Overview ?? null, seconds(ep.RunTimeTicks), ep.ImageTags?.Primary ?? null,
-        unixTime(ep.DateCreated) ?? now, index, st.id, now,
+        e.jfId, titleId, seasonRow.get(e.season) ?? null, e.season, e.number, e.numberEnd, e.name, e.overview, e.runtimeS, e.imageTag,
+        e.addedAt ?? now, index, st.id, now,
       ) as { id: number };
-      for (const f of files) this.writeFile(st, titleId, Number(r.id), f);
-    }
+      for (const f of e.files) this.writeFile(st, titleId, Number(r.id), f);
+    });
 
     // What the series no longer has (episodes and their files cascade with their rows).
     this.db.prepare('DELETE FROM media_files WHERE title_id = ? AND seen_run <> ?').run(titleId, st.id);
     this.db.prepare('DELETE FROM episodes WHERE title_id = ? AND seen_run <> ?').run(titleId, st.id);
     this.db.prepare('DELETE FROM seasons WHERE title_id = ? AND seen_run <> ?').run(titleId, st.id);
-    this.db.prepare('UPDATE titles SET season_count = ?, episode_count = ? WHERE id = ?').run(seasonRow.size, episodeFiles.length, titleId);
+    this.db.prepare('UPDATE titles SET season_count = ?, episode_count = ? WHERE id = ?').run(seasonRow.size, split.episodes.length, titleId);
   }
 
   private writeFile(st: RunState, titleId: number, episodeId: number | null, f: FileRow): void {

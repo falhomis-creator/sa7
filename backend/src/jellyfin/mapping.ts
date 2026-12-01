@@ -7,7 +7,7 @@
 
 import { normalizeJellyfinId } from '../config.js';
 import { normalize, searchText } from '../db/normalize.js';
-import { audioTitle, credit, genreNames, repairText } from './names.js';
+import { audioTitle, credit, folderTitle, genreNames, repairText } from './names.js';
 import type { BaseItemDto, MediaSourceInfo, MediaStream } from './types.js';
 
 export type TitleKind = 'movie' | 'series' | 'video' | 'audio';
@@ -325,8 +325,11 @@ export function titleRow(item: BaseItemDto, now: number): TitleRow | null {
   if (!jfId || !kind) return null;
   // names.ts: an audio title is its file name when that says something (tags are often a stamp or
   // broken); any name in a broken encoding is put back.
+  // A series is named by its folder (T058c, rule 7); its internet names are not kept, not even for search.
   const given = (item.Name ?? '').trim();
-  const name = (kind === 'audio' ? audioTitle(given, item.Path) : repairText(given)) || fileName(item.Path) || jfId;
+  const fromFolder = kind === 'series' ? folderTitle(item.Path) : '';
+  const name = fromFolder || (kind === 'audio' ? audioTitle(given, item.Path) : repairText(given)) || fileName(item.Path) || jfId;
+  const original = fromFolder ? null : item.OriginalTitle && item.OriginalTitle !== name ? item.OriginalTitle : null;
   const artist = kind === 'audio' ? (credit(item.AlbumArtist, given) ?? credit(item.Artists?.[0], given)) : null;
   const album = kind === 'audio' ? credit(item.Album, given) : null;
   const added = kind === 'series' ? (unixTime(item.DateLastMediaAdded) ?? unixTime(item.DateCreated)) : unixTime(item.DateCreated);
@@ -334,7 +337,7 @@ export function titleRow(item: BaseItemDto, now: number): TitleRow | null {
     jf_id: jfId,
     kind,
     name,
-    original_title: item.OriginalTitle && item.OriginalTitle !== name ? item.OriginalTitle : null,
+    original_title: original,
     // Jellyfin's sort name belongs to its own name: when the portal shows another, it sorts by that
     sort_name: (name === given ? (item.SortName ?? '').trim() : '') || normalize(name),
     year: item.ProductionYear ?? null,
@@ -349,7 +352,7 @@ export function titleRow(item: BaseItemDto, now: number): TitleRow | null {
     poster_ratio: item.PrimaryImageAspectRatio ?? null,
     added_at: added ?? now,
     premiere_date: item.PremiereDate ? item.PremiereDate.slice(0, 10) : null,
-    search_text: searchText(name, item.OriginalTitle, item.ProductionYear, artist, album),
+    search_text: searchText(name, fromFolder ? null : item.OriginalTitle, item.ProductionYear, artist, album),
     jf_etag: item.Etag ?? null,
     genres: genreNames(item.Genres, kind === 'audio'), // names.ts, T058b
   };

@@ -44,7 +44,7 @@ class FakeJellyfin implements CatalogSource {
   }
   series(n: number, seasons: number[][]): Item {
     const sid = hex(n, 'b');
-    const it: Item = { Id: sid, Type: 'Series', Name: `مسلسل ${n}`, DateCreated: '2026-10-01T00:00:00Z', _lib: LIB_TV, _saved: this.clock };
+    const it: Item = { Id: sid, Type: 'Series', Name: `مسلسل ${n}`, Path: `\\\\nas\\s\\مسلسل ${n}`, DateCreated: '2026-10-01T00:00:00Z', _lib: LIB_TV, _saved: this.clock };
     this.items_.push(it);
     const ss: BaseItemDto[] = [];
     const eps: Item[] = [];
@@ -55,7 +55,7 @@ class FakeJellyfin implements CatalogSource {
         eps.push({
           Id: hex(n * 10000 + si * 100 + e, 'd'), Type: 'Episode', Name: `الحلقة ${e}`, SeriesId: sid, SeasonId: seasonId,
           ParentIndexNumber: si + 1, IndexNumber: e, _lib: LIB_TV, _saved: this.clock,
-          MediaSources: [{ Id: hex(n * 10000 + si * 100 + e, 'd'), Path: `\\\\nas\\s\\${n}\\${si}\\${e}.mp4`, Container: 'mp4',
+          MediaSources: [{ Id: hex(n * 10000 + si * 100 + e, 'd'), Path: `\\\\nas\\s\\مسلسل ${n}\\S${si + 1}\\${e}.mp4`, Container: 'mp4',
             MediaStreams: [{ Type: 'Video', Codec: 'h264', Width: 720 }, { Type: 'Audio', Codec: 'aac', Index: 1 }] }],
         });
       }
@@ -242,6 +242,24 @@ describe('genres (T058b)', () => {
   });
 });
 
+describe('episodes from files (T058c)', () => {
+  it('a series whose files are all outside its folder is reported, not silently emptied', async () => {
+    const s = jf.series(7, [[1, 2]]);
+    s.Path = '\\\\NAS-BY-NAME\\s\\مسلسل 7';
+    const r = await sync.run('full', { source: 'boot' });
+    expect(r?.status).toBe('partial');
+    expect(r?.message).toContain('none of its 2 files is under its folder');
+    expect(one('SELECT episode_count FROM titles WHERE kind = ?', 'series')).toEqual({ episode_count: 0 });
+  });
+
+  it('episodes point to the seasons made from the files', async () => {
+    jf.series(7, [[1, 2], [1]]);
+    await sync.run('full', { source: 'boot' });
+    expect(q('SELECT s.number AS season, e.number FROM episodes e JOIN seasons s ON s.id = e.season_id ORDER BY e.sort_key').map((x) => Object.values(x as object).join('.')))
+      .toEqual(['1.1', '1.2', '2.1']);
+  });
+});
+
 describe('libraries that disappear', () => {
   it('become gone, keep their titles, and come back as pending', async () => {
     jf.movie(1);
@@ -293,7 +311,7 @@ describe('incremental sync', () => {
   it('refreshes the whole series when one of its episodes changed', async () => {
     const eps = jf.episodes_.get(hex(7, 'b')) as Item[];
     eps.push({ ...(eps[0] as Item), Id: hex(99, 'd'), Name: 'الحلقة 3', IndexNumber: 3, _saved: jf.clock,
-      MediaSources: [{ ...(eps[0] as Item).MediaSources?.[0], Id: hex(99, 'd') }] });
+      MediaSources: [{ ...(eps[0] as Item).MediaSources?.[0], Id: hex(99, 'd'), Path: '\\\\nas\\s\\مسلسل 7\\S1\\3.mp4' }] });
     const r = await sync.run('incremental', { source: 'timer' });
     expect(r).toMatchObject({ status: 'ok', seen: 1 });
     expect(one('SELECT episode_count FROM titles WHERE kind = ?', 'series')).toEqual({ episode_count: 3 });

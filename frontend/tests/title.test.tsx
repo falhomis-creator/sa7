@@ -192,6 +192,8 @@ describe('helpers', () => {
 
   it('episode names that only repeat the number are not shown twice', () => {
     expect(episodeTitle({ number: 4, numberEnd: null, name: 'الحلقة 4' })).toEqual({ number: '4', name: null });
+    expect(episodeTitle({ number: 11, numberEnd: 12, name: 'الحلقتان 11 و12' })).toEqual({ number: '11-12', name: null }); // T058c
+    expect(episodeTitle({ number: 11, numberEnd: 13, name: 'الحلقات 11 إلى 13' })).toEqual({ number: '11-13', name: null });
     expect(episodeTitle({ number: 4, numberEnd: null, name: 'Episode 4' })).toEqual({ number: '4', name: null });
     expect(episodeTitle({ number: 4, numberEnd: 5, name: 'العودة' })).toEqual({ number: '4-5', name: 'العودة' });
     expect(episodeTitle({ number: null, numberEnd: null, name: 'خاصة' })).toEqual({ number: '', name: 'خاصة' });

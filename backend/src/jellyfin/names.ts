@@ -116,6 +116,21 @@ export function titleFromFile(path: string | null | undefined): string {
   return repairText(noExt).replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * A series' name from its folder (T058c, rule 7, owner's decision 2026-12-01): the name the
+ * subscribers know. Names from the internet were wrong on the real library (an Arabic series
+ * named in Hindi, another as an Italian one). Encoding put back, underscores as spaces, and a
+ * metadata id the folder may carry ("[tvdbid-123]") left out. Empty when there is no folder.
+ */
+export function folderTitle(path: string | null | undefined): string {
+  const base = (path ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+  return repairText(base)
+    .replace(/\s*[[{(](?:tvdb|tmdb|imdb)(?:id)?[-=\s]*[a-z0-9]+[\]})]/gi, '')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function saysSomething(name: string): boolean {
   return count(name, LETTER) >= 5 && !GENERIC.test(name);
 }
