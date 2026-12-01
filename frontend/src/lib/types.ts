@@ -52,3 +52,12 @@ export interface Page<T> {
   total: number;
   nextOffset: number | null;
 }
+
+/** §3.2 GET /api/home. announcements (US7), matches (US8) and trending (US9) stay empty until their stories. */
+export interface HomeResponse {
+  announcements: unknown[];
+  matches: unknown | null;
+  trending: unknown | null;
+  suggestEnabled: boolean;
+  rows: { section: SectionRef; items: TitleCard[] }[];
+}

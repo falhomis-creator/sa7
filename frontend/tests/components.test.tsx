@@ -3,7 +3,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { BadgeChips, badgeText } from '../src/components/BadgeChips';
-import { IMAGE_WIDTHS, Poster, imageUrl, posterSrcSet } from '../src/components/Poster';
+import { IMAGE_WIDTHS, Poster, hueOf, imageUrl, posterSrcSet } from '../src/components/Poster';
 import { PosterRow } from '../src/components/PosterRow';
 import { TitleCardView, metaText, seasonsText } from '../src/components/TitleCardView';
 import type { TitleCard } from '../src/lib/types';
@@ -40,6 +40,14 @@ describe('images (contract 5.6)', () => {
     rerender(<Poster id={ID} tag="t" name="عائلة زيزي" />);
     fireEvent.error(container.querySelector('img') as HTMLImageElement);
     expect(screen.getByTestId('poster-fallback')).toBeTruthy();
+  });
+
+  it('ids one character apart get clearly different tints', () => {
+    const hues = Array.from({ length: 6 }, (_, i) => hueOf(`${'a'.repeat(31)}${i}`));
+    for (let i = 1; i < hues.length; i++) {
+      const d = Math.abs((hues[i] as number) - (hues[i - 1] as number));
+      expect(Math.min(d, 360 - d)).toBeGreaterThan(15);
+    }
   });
 
   it('the same title keeps the same tint', () => {

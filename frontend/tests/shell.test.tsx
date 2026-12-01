@@ -17,7 +17,14 @@ function renderAt(path: string) {
 }
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ status: 'ok', build: 'abc1234', time: '' }), { headers: { 'X-Sa7-Build': 'dev' } })));
+  // /api/home answers an empty catalogue; anything else the health answer.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      const body = url.startsWith('/api/home') ? { announcements: [], matches: null, trending: null, suggestEnabled: false, rows: [] } : { status: 'ok', build: 'abc1234', time: '' };
+      return new Response(JSON.stringify(body), { headers: { 'X-Sa7-Build': 'dev' } });
+    }),
+  );
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -34,10 +41,11 @@ describe('layout', () => {
     expect([...links].find((a) => a.getAttribute('aria-current') === 'page')?.textContent).toBe('المزيد');
   });
 
-  it('home page reaches the backend through the API client', async () => {
+  it('home page reaches the backend through the API client, in one request', async () => {
     renderAt('/');
-    expect(await screen.findByText('الاستراحة تعمل')).toBeTruthy();
-    expect(fetch).toHaveBeenCalledWith('/api/health', expect.objectContaining({ method: 'GET' }));
+    expect(await screen.findByText('لا توجد أعمال بعد')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledWith('/api/home', expect.objectContaining({ method: 'GET' }));
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('home page explains a dropped connection in Arabic and offers to try again', async () => {

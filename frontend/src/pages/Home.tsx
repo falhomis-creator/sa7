@@ -1,36 +1,49 @@
-// Home page. T045 (US1) fills it from GET /api/home. Until then it shows the shape of the page
-// (skeleton rows) and whether the portal can reach its backend, which proves the API client.
+// T048 — Home page (contract 3.2, FR-002, SC-001): one request for the whole page, then one row per
+// active section in the owner's order, newest titles first. The browser revalidates it with the
+// ETag the backend sends (contract 1.4), so a second visit downloads nothing that did not change.
+// Rows that later stories add above the sections: announcements (US7), "continue watching" and
+// favourites kept on the phone (US5), today's matches (US8), trending (US9).
 import { useQuery } from '@tanstack/react-query';
+import { EmptyState, ErrorState, PosterRowSkeleton } from '../app/states';
+import { PosterRow } from '../components/PosterRow';
 import { api } from '../lib/api';
-import type { Health } from '../lib/types';
-import { ErrorState, PosterRowSkeleton, Spinner } from '../app/states';
+import type { HomeResponse } from '../lib/types';
 
-const STATUS: Record<Health['status'], { text: string; dot: string }> = {
-  ok: { text: 'الاستراحة تعمل', dot: 'bg-ok' },
-  degraded: { text: 'التصفح يعمل، والتشغيل قد يتأخر', dot: 'bg-warn' },
-  down: { text: 'الاستراحة متوقفة مؤقتاً', dot: 'bg-danger' },
+export const homeQuery = {
+  queryKey: ['home'] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) => api.get<HomeResponse>('/api/home', { signal }),
 };
 
 export default function Home() {
-  const health = useQuery({ queryKey: ['health'], queryFn: ({ signal }) => api.get<Health>('/api/health', { signal }) });
+  const home = useQuery(homeQuery);
+
+  if (home.isPending) {
+    return (
+      <div className="space-y-8" aria-busy="true">
+        <h1 className="sr-only">الرئيسية</h1>
+        <PosterRowSkeleton />
+        <PosterRowSkeleton />
+        <PosterRowSkeleton />
+      </div>
+    );
+  }
+  if (home.isError) {
+    return (
+      <>
+        <h1 className="sr-only">الرئيسية</h1>
+        <ErrorState error={home.error} onRetry={() => void home.refetch()} />
+      </>
+    );
+  }
+  const rows = home.data.rows;
   return (
     <div className="space-y-8">
-      <div className="rounded-card border border-line bg-surface p-4">
-        {health.isPending && <Spinner label="جارٍ الاتصال بالاستراحة…" />}
-        {health.isError && <ErrorState error={health.error} onRetry={() => void health.refetch()} />}
-        {health.data && (
-          <p className="flex items-center gap-2">
-            <span className={`size-2.5 rounded-full ${STATUS[health.data.status].dot}`} aria-hidden="true" />
-            {STATUS[health.data.status].text}
-            <span className="ms-auto text-xs text-faint" dir="ltr">
-              {health.data.build}
-            </span>
-          </p>
-        )}
-      </div>
-      <PosterRowSkeleton />
-      <PosterRowSkeleton />
-      <PosterRowSkeleton />
+      <h1 className="sr-only">الرئيسية</h1>
+      {rows.length === 0 ? (
+        <EmptyState title="لا توجد أعمال بعد">الأقسام تظهر هنا حين يضيفها المشرف. عد بعد قليل.</EmptyState>
+      ) : (
+        rows.map((r, i) => <PosterRow key={r.section.id} title={r.section.name} items={r.items} moreTo={`/section/${r.section.id}`} eager={i === 0} />)
+      )}
     </div>
   );
 }

@@ -21,11 +21,11 @@ export function posterSrcSet(id: string, tag: string): string {
   return POSTER_SET.map((w) => `${imageUrl(id, 'Primary', w, tag)} ${w}w`).join(', ');
 }
 
-/** A stable hue from the id, so the same title keeps the same tint everywhere. */
-function hueOf(id: string): number {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 360;
-  return h;
+/** A stable hue from the id (FNV-1a), so the same title keeps the same tint everywhere and ids one character apart still differ. */
+export function hueOf(id: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193);
+  return (h >>> 0) % 360;
 }
 
 export function Poster({
