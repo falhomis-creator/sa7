@@ -16,6 +16,9 @@
 //          (no_hls), route b is switched off (remux_disabled) or full (remux_cap): then c, with that
 //          one extra reason at the end.
 //      bit_depth = H.264 deeper than 8 bits (no browser decodes it). HEVC follows Caps alone.
+//      Route b carries only H.264 or HEVC (Jellyfin copies the picture into HLS, jellyfin/sessions.ts):
+//      VP9 or AV1 that the browser plays, in a container or with a sound it does not, goes to c
+//      with video_codec first (approved with T052, pending).
 //      audio_track = the subscriber chose an audio track other than the file's default: a browser
 //      plays the default track of a progressive file, so only route b can switch.
 //   4. The audio track heard: the one asked for if the file has it, else the default, else the first.
@@ -117,6 +120,11 @@ describe('container x video x audio x device', () => {
     ['MP4 HEVC AAC', video('mp4', 'hevc', 'aac'), 'c video_codec', 'a direct', 'a direct'],
     ['MKV HEVC EAC3', video('mkv', 'hevc', 'eac3'), 'c video_codec,container,audio_codec', 'b container,audio_codec', 'b container'],
     ['WEBM VP9 Opus', video('webm', 'vp9', 'opus'), 'a direct', 'a direct', 'c video_codec,container,audio_codec'],
+    // route b cannot carry VP9 or AV1 (T052): the browser decodes them, but only as the file is
+    ['MKV VP9 Opus', video('mkv', 'vp9', 'opus'), 'c video_codec,container', 'c video_codec,container', 'c video_codec,container,audio_codec'],
+    ['WEBM VP9 AAC', video('webm', 'vp9', 'aac'), 'a direct', 'a direct', 'c video_codec,container'],
+    ['MP4 AV1 AC3', video('mp4', 'av1', 'ac3'), 'c video_codec,audio_codec', 'c video_codec,audio_codec', 'c video_codec'],
+    ['MKV VP8 Vorbis', video('mkv', 'vp8', 'vorbis'), 'c video_codec,container', 'c video_codec,container', 'c video_codec,container,audio_codec'],
     ['AVI Xvid MP3', video('avi', 'mpeg4', 'mp3'), 'c video_codec,container', 'c video_codec,container', 'c video_codec,container'],
     ['AVI DivX 3 MP3', video('avi', 'msmpeg4v3', 'mp3'), 'c video_codec,container', 'c video_codec,container', 'c video_codec,container'],
     ['RM RealVideo Cook', video('rm', 'rv30', 'cook'), 'c video_codec,container,audio_codec', 'c video_codec,container,audio_codec', 'c video_codec,container,audio_codec'],
@@ -177,6 +185,18 @@ describe('route b: HLS, switched off, full', () => {
     expect(route(run(MKV, NO_HLS, { remux: { max: 0, active: 0 } }))).toBe('c container,no_hls');
     expect(route(run(MKV, ANDROID, { remux: { max: 0, active: 5 } }))).toBe('c container,remux_disabled');
   });
+  it('VP9 that needs repackaging goes to c whatever the state of route b (no no_hls or cap reason)', () => {
+    const f = video('mkv', 'vp9', 'opus');
+    expect(route(run(f, NO_HLS))).toBe('c video_codec,container');
+    expect(route(run(f, ANDROID, { remux: { max: 0, active: 0 } }))).toBe('c video_codec,container');
+    expect(route(run(f, ANDROID, { remux: { max: 10, active: 10 } }))).toBe('c video_codec,container');
+  });
+
+  it('a chosen audio track on a VP9 file cannot be switched in route b either', () => {
+    const f = video('webm', 'vp9', 'opus', { audio: [aud(1, 'opus', 'ara'), aud(2, 'opus', 'eng', false)] });
+    expect(route(run(f, ANDROID, { audioIndex: 2 }))).toBe('c video_codec,audio_track');
+  });
+
   it('route a and route c files do not care about the cap', () => {
     expect(route(run(MP4, ANDROID, { remux: { max: 10, active: 10 } }))).toBe('a direct');
     expect(route(run(video('avi', 'mpeg4', 'mp3'), ANDROID, { remux: { max: 0, active: 0 } }))).toBe('c video_codec,container');
@@ -353,7 +373,8 @@ describe('every combination (container x video x audio x subtitle x device x rou
                 const audioOk = ac === null || has(caps.audio, ac);
                 const imageShown = subName === 'Arabic image'; // the sound is English here
                 const aPossible = videoOk && containerOk && audioOk && !imageShown;
-                const bPossible = videoOk && !imageShown;
+                const remuxable = vc === 'h264' || vc === 'hevc'; // what route b can carry
+                const bPossible = videoOk && !imageShown && remuxable;
                 const bAvailable = caps.hls !== 'none' && remux.max > 0 && remux.active < remux.max;
 
                 check(!d.toMp3, 'video converted to MP3');
@@ -372,7 +393,7 @@ describe('every combination (container x video x audio x subtitle x device x rou
                 // Reasons name exactly the problems found, in the documented order.
                 const expected = [
                   imageShown && 'image_subtitles',
-                  !has(caps.video, vc) && 'video_codec',
+                  (!has(caps.video, vc) || (videoOk && !remuxable && !imageShown && !aPossible)) && 'video_codec',
                   has(caps.video, vc) && vc === 'h264' && depth > 8 && 'bit_depth',
                   !containerOk && 'container',
                   !audioOk && 'audio_codec',

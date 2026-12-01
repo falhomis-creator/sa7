@@ -74,9 +74,16 @@ export interface Decision {
 /** Problems that only route c can solve: they would need the video to be encoded again. */
 const NEEDS_C: ReadonlySet<Reason> = new Set<Reason>(['image_subtitles', 'video_codec', 'bit_depth']);
 
+/**
+ * What route b can carry: Jellyfin copies the picture into HLS, and its profile names only these
+ * (jellyfin/sessions.ts remuxProfile). VP9 or AV1 would be encoded again, which Jellyfin is not
+ * allowed to do, so such a file goes to c instead of failing (approved with T052, pending).
+ */
+const REMUXABLE: ReadonlySet<string> = new Set(['h264', 'hevc']);
+
 /** Other names some files or tools use for the same codec. */
 const VIDEO_ALIASES: Record<string, string> = { h265: 'hevc', avc: 'h264', avc1: 'h264', x264: 'h264' };
-const videoName = (c: string): string => {
+export const videoName = (c: string): string => {
   const v = c.toLowerCase();
   return VIDEO_ALIASES[v] ?? v;
 };
@@ -152,6 +159,7 @@ export function decide(input: DecideInput): Decision {
 
   if (problems.length === 0) return answer('a', ['direct'], subtitle);
   if (problems.some((p) => NEEDS_C.has(p))) return answer('c', problems, subtitle);
+  if (!REMUXABLE.has(video)) return answer('c', ['video_codec', ...problems], subtitle);
   if (caps.hls === 'none') return answer('c', [...problems, 'no_hls'], subtitle);
   if (input.remux.max <= 0) return answer('c', [...problems, 'remux_disabled'], subtitle);
   if (input.remux.active >= input.remux.max) return answer('c', [...problems, 'remux_cap'], subtitle);

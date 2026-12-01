@@ -19,6 +19,7 @@ import { lstat, readdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { JellyfinError } from '../jellyfin/client.js';
 import { fetchVariant, segmentAccelUri, startRemux, type JellyfinRemuxApi, type RemuxStart, type Variant } from '../jellyfin/sessions.js';
+import { videoName } from './decide.js';
 import type { RemuxOpen, RemuxSessions } from './routes.js';
 
 const IDLE_MS = 90_000;
@@ -80,7 +81,7 @@ export class RemuxManager implements RemuxSessions {
     this.sweep();
     const no = this.nextNo();
     const start = await startRemux(this.jf, {
-      itemId: o.itemId, sourceId: o.sourceId, audioIndex: o.audioIndex, startS: o.startS, hevc: o.videoCodec === 'hevc',
+      itemId: o.itemId, sourceId: o.sourceId, audioIndex: o.audioIndex, startS: o.startS, hevc: o.videoCodec !== null && videoName(o.videoCodec) === 'hevc',
     });
     const now = this.now();
     this.sessions.set(no, { no, fileId: o.fileId, ip: o.ip, start, variant: null, loading: null, lastSeen: now, encoding: true, until: o.expiresS * 1000 });

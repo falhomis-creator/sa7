@@ -150,6 +150,15 @@ describe('RemuxManager', () => {
     expect(jf.requests.filter((r) => r.path.includes('main.m3u8'))).toHaveLength(1);
   });
 
+  it('HEVC files ask Jellyfin for fragmented MP4, under any of the codec\'s names (T052)', async () => {
+    const { jf, m } = make();
+    await open(m, { videoCodec: 'hevc' });
+    await open(m, { videoCodec: 'h265' });
+    await open(m, { videoCodec: 'h264' });
+    const containers = jf.infos.map((r) => (r.deviceProfile as { TranscodingProfiles: { Container: string }[] }).TranscodingProfiles[0]?.Container);
+    expect(containers).toEqual(['mp4', 'mp4', 'ts']);
+  });
+
   it('two first playlist requests at once read Jellyfin once', async () => {
     const { jf, m } = make();
     await open(m);
