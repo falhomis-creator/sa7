@@ -175,6 +175,58 @@ function Stop-LeftoverNginx([object]$P) {
     return ((Get-LeftoverNginx $P).Count -eq 0)
 }
 
+# ".\Administrator" -> its SID (S-1-5-21-...-500).
+function Get-AccountSid([string]$Account) {
+    $name = $Account
+    if ($name.StartsWith('.\')) { $name = "$env:COMPUTERNAME\" + $name.Substring(2) }
+    return (New-Object Security.Principal.NTAccount($name)).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
+# The accounts (raw secedit entries: *SID or a name) that hold a user right, e.g. SeServiceLogonRight.
+function Get-UserRightEntries([string]$Right, [string]$WorkDir) {
+    $exp = Join-Path $WorkDir 'export.inf'
+    Remove-Item $exp -Force -ErrorAction SilentlyContinue
+    $r = Invoke-NativeCapture 'secedit.exe' @('/export', '/areas', 'USER_RIGHTS', '/cfg', $exp)
+    if ($r.Code -ne 0 -or -not (Test-Path $exp)) { throw "secedit /export failed: $($r.Lines -join ' ')" }
+    $value = ''
+    foreach ($l in (Get-Content $exp)) {
+        if ($l -match ('^' + $Right + '\s*=\s*(.*)$')) { $value = $Matches[1].Trim() }
+    }
+    return @($value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+# Gives the Windows account the "Log on as a service" right (Local Security Policy), keeping every
+# account that already has it. WinSW's own "y" answer did not do it on SAH-D (T034: error 1069 /
+# event 7041). Only SeServiceLogonRight is in the template, so no other right is touched.
+# Returns 'present' or 'granted'; throws when it cannot.
+function Grant-ServiceLogonRight([string]$Account) {
+    $sid = Get-AccountSid $Account
+    $work = Join-Path $env:TEMP 'sa7-rights'
+    New-Item -ItemType Directory -Force -Path $work | Out-Null
+    try {
+        $deny = @(Get-UserRightEntries 'SeDenyServiceLogonRight' $work)
+        if ($deny -contains "*$sid") { throw "$Account is in 'Deny log on as a service' (secpol.msc); remove it there first" }
+        $entries = @(Get-UserRightEntries 'SeServiceLogonRight' $work)
+        if ($entries -contains "*$sid") { return 'present' }
+        $lines = @(
+            '[Unicode]', 'Unicode=yes',
+            '[Version]', 'signature="$CHICAGO$"', 'Revision=1',
+            '[Privilege Rights]',
+            ('SeServiceLogonRight = ' + ((@($entries) + @("*$sid")) -join ','))
+        )
+        $inf = Join-Path $work 'grant.inf'
+        Set-Content -Path $inf -Value $lines -Encoding Unicode
+        $r = Invoke-NativeCapture 'secedit.exe' @('/configure', '/db', (Join-Path $work 'grant.sdb'), '/cfg', $inf, '/areas', 'USER_RIGHTS', '/quiet')
+        if ($r.Code -ne 0) { throw "secedit /configure failed: $($r.Lines -join ' ')" }
+        if (@(Get-UserRightEntries 'SeServiceLogonRight' $work) -notcontains "*$sid") {
+            throw 'the right did not stay (a Group Policy may remove it)'
+        }
+        return 'granted'
+    } finally {
+        Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-ServiceInfo([string]$Id) {
     return Get-CimInstance Win32_Service -Filter "Name='$Id'" -ErrorAction SilentlyContinue
 }

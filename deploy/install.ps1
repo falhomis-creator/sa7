@@ -13,6 +13,8 @@
     7. registers the Windows services Sa7Backend and Sa7Nginx with WinSW. Both run under the
        Windows account that can read the QNAP share: WinSW asks for that account and its password
        (once per service). The password is kept by Windows only, never in a file or this log.
+       The account gets the "Log on as a service" right if it does not have it (secedit; the
+       accounts that already have it keep it).
     8. starts them and waits until they answer
     9. firewall: port 8088 open on every network type (Windows calls the hotspot network "Public");
        port 8096 (Jellyfin) is only checked, never opened
@@ -165,6 +167,7 @@ try {
         SA7_ROOT_FWD = $P.RootFwd
         NODE_EXE     = $node.Source
     }
+    $granted = @()
     foreach ($id in $ServiceIds) {
         $svc = Get-Service -Name $id -ErrorAction SilentlyContinue
         if ($svc -and $Reinstall) {
@@ -194,6 +197,11 @@ try {
             Add-Check 'WARN' "$id account" "$($info.StartName) cannot read the NAS; run again with -Reinstall and give .\Administrator"
         } else {
             Add-Check 'PASS' "$id registered" "account $($info.StartName), start $($info.StartMode)"
+            if ($granted -notcontains $info.StartName) {
+                $g = Grant-ServiceLogonRight $info.StartName
+                $granted += $info.StartName
+                Add-Check 'PASS' "'Log on as a service' for $($info.StartName)" $(if ($g -eq 'granted') { 'given now (Local Security Policy)' } else { 'already there' })
+            }
         }
     }
 

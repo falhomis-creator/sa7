@@ -86,9 +86,11 @@ try {
     if (Test-Path $tmp) {
         foreach ($l in (Get-Content $tmp)) {
             if ($l -match '^(SeServiceLogonRight|SeDenyServiceLogonRight|SeDenyInteractiveLogonRight)\s*=\s*(.*)$') {
-                $names = foreach ($sid in ($Matches[2] -split ',')) {
-                    $x = $sid.Trim().TrimStart('*')
-                    try { (New-Object Security.Principal.SecurityIdentifier($x)).Translate([Security.Principal.NTAccount]).Value } catch { $x }
+                $names = foreach ($entry in ($Matches[2] -split ',')) {
+                    $x = $entry.Trim()
+                    if ($x.StartsWith('*')) {
+                        try { (New-Object Security.Principal.SecurityIdentifier($x.Substring(1))).Translate([Security.Principal.NTAccount]).Value } catch { $x }
+                    } else { $x }
                 }
                 Write-Host "  $($Matches[1]): $($names -join ', ')"
             }
