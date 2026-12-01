@@ -171,6 +171,17 @@ const KINDS = [
   { key: 'tomp3', label: 'a song no phone plays (WMA, AMR...)', ar: 'شيلة بصيغة لا يشغّلها الجوال', where: "s.kind = 'audio'", audio: ['wmav1', 'wmav2', 'wmapro', 'amr_nb', 'amr_wb', 'ra', 'cook', 'mp2', 'ape', 'wavpack', 'dts'], expect: { android: 'a', iphone: 'a' }, mp3: true },
 ];
 
+// T058c: an episode the portal split out of a merged Jellyfin item (a "version" there). It is played
+// through that item with its own mediaSourceId: the same routes must work for it.
+const SPLIT = 'f.episode_id IS NOT NULL AND f.jf_source_id <> f.jf_item_id';
+const SPLIT_KINDS = KINDS.filter((k) => ['mp4', 'mkv', 'avi'].includes(k.key)).map((k) => ({
+  ...k,
+  key: `split-${k.key}`,
+  label: `episode split from a merged item (T058c): ${k.label}`,
+  where: `(${k.where}) AND ${SPLIT}`,
+  phoneSheet: false,
+}));
+
 function candidates(db, kind) {
   const rows = db
     .prepare(
@@ -200,7 +211,7 @@ async function independentTest() {
   if (!fs.existsSync(DB)) return fail('The catalogue', `${DB} not found`);
   const db = new DatabaseSync(DB, { readOnly: true });
   try {
-    for (const kind of KINDS) {
+    for (const kind of [...KINDS, ...SPLIT_KINDS]) {
       let chosen = null;
       for (const c of candidates(db, kind).slice(0, 20)) {
         const t = await req(`${base}/api/titles/${c.title}`);
@@ -214,7 +225,7 @@ async function independentTest() {
         continue;
       }
       info(kind.label, `"${chosen.name}" (item ${chosen.item})`);
-      sheet.push({ kind, chosen });
+      if (kind.phoneSheet !== false) sheet.push({ kind, chosen });
       if (kind.key === 'subs') await subtitles(chosen).catch((e) => fail('  text subtitles', e.message));
       else for (const [phone, caps] of Object.entries(PHONES)) await onePhone(kind, chosen, phone, caps);
     }
