@@ -53,7 +53,11 @@ try {
 
     $Port = Get-PublicPort $P.EnvFile
     $owner = Get-PortOwner $Port
-    if ($owner -match '^nginx') { Add-Check 'PASS' "Port $Port" "nginx listens ($owner)" }
+    $svcNginx = Get-Service -Name 'Sa7Nginx' -ErrorAction SilentlyContinue
+    if ($owner -match '^nginx' -and (-not $svcNginx -or $svcNginx.Status -ne 'Running')) {
+        Add-Check 'FAIL' "Port $Port" "an nginx that is not the Sa7Nginx service listens ($owner) - a Phase 0 test left running? install.ps1 stops it"
+    }
+    elseif ($owner -match '^nginx') { Add-Check 'PASS' "Port $Port" "nginx listens ($owner)" }
     else { Add-Check 'FAIL' "Port $Port" $(if ($owner) { "used by $owner" } else { 'nothing listens' }) }
 
     Write-Step 'Catalogue against Jellyfin'

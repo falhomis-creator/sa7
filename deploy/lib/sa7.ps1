@@ -146,6 +146,35 @@ function Get-PortOwner([int]$Port) {
     return "pid $($c.OwningProcess)"
 }
 
+# nginx processes started from C:\Sa7Portal\nginx that do not belong to the Sa7Nginx service, for
+# example the Phase 0 phone test (deploy\verify\phone-test.mjs) when its window was closed instead
+# of Ctrl+C: its nginx keeps running in the background and holds port 8088.
+function Get-LeftoverNginx([object]$P) {
+    $svc = Get-Service -Name 'Sa7Nginx' -ErrorAction SilentlyContinue
+    if ($svc -and $svc.Status -ne 'Stopped') { return @() }
+    return @(Get-CimInstance Win32_Process -Filter "Name='nginx.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -eq $P.NginxExe) })
+}
+
+# Stops them the way nginx asks (-s stop with their own conf file), then by force if needed.
+# Returns $true when none is left.
+function Stop-LeftoverNginx([object]$P) {
+    $procs = Get-LeftoverNginx $P
+    if (-not $procs.Count) { return $true }
+    $confs = @()
+    foreach ($pr in $procs) {
+        Write-Host "  leftover: pid $($pr.ProcessId)  $($pr.CommandLine)"
+        if ($pr.CommandLine -match '-c\s+"?([^"\s]+)"?') { $confs += $Matches[1] }
+    }
+    foreach ($c in ($confs | Select-Object -Unique)) {
+        [void](Invoke-NativeCapture $P.NginxExe @('-p', ($P.RootFwd + '/nginx/'), '-c', $c, '-s', 'stop') $P.Nginx)
+    }
+    for ($i = 0; $i -lt 10 -and (Get-LeftoverNginx $P).Count; $i++) { Start-Sleep -Seconds 1 }
+    foreach ($pr in (Get-LeftoverNginx $P)) { Stop-Process -Id $pr.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 1
+    return ((Get-LeftoverNginx $P).Count -eq 0)
+}
+
 function Get-ServiceInfo([string]$Id) {
     return Get-CimInstance Win32_Service -Filter "Name='$Id'" -ErrorAction SilentlyContinue
 }

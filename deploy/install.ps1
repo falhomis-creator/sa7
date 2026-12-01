@@ -107,6 +107,18 @@ try {
     $nv = (Invoke-NativeCapture $P.NginxExe @('-v')).Lines -join ' '
     Add-Check 'PASS' 'nginx, WinSW and .env present' $nv
 
+    # A test nginx from Phase 0 may still hold the port (phone-test window closed without Ctrl+C).
+    $left = Get-LeftoverNginx $P
+    if ($left.Count) {
+        if (Stop-LeftoverNginx $P) { Add-Check 'PASS' 'Leftover test nginx stopped' "$($left.Count) process(es) from C:\Sa7Portal\nginx that were not the service" }
+        else { throw 'a test nginx from C:\Sa7Portal\nginx is still running and would not stop' }
+    }
+    $svcNginx = Get-Service -Name 'Sa7Nginx' -ErrorAction SilentlyContinue
+    if ((-not $svcNginx -or $svcNginx.Status -eq 'Stopped') -and (Test-PortListening $Port)) {
+        throw "port $Port is already used by $(Get-PortOwner $Port); stop that program first"
+    }
+    Add-Check 'PASS' "Port $Port free for Sa7Nginx"
+
     # ------------------------------------------------------------------ 2. secrets in .env
     Write-Step '2. Portal secrets in .env (values are never shown)'
     $r = Invoke-NativeCapture 'node' @((Join-Path $PSScriptRoot 'lib\ensure-env.mjs'), '--port', "$Port") $P.Root
