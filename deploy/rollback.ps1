@@ -128,6 +128,8 @@ try {
         if ($t.Code -ne 0) {
             Get-ChildItem -Path $now -Filter '*.conf' | Copy-Item -Destination $P.NginxConf -Force
             Add-Check 'WARN' 'nginx files of the release refused by nginx -t' "kept the current ones: $($t.Lines -join ' | ')"
+        } elseif ((Get-Service -Name 'Sa7Nginx' -ErrorAction SilentlyContinue).Status -ne 'Running') {
+            Add-Check 'INFO' 'nginx files restored' 'Sa7Nginx is not running, so nothing to reload'
         } else {
             $rl = Invoke-Nginx $P @('-s', 'reload')
             if ($rl.Code -eq 0) { Add-Check 'PASS' 'nginx files restored and reloaded' }

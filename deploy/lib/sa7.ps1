@@ -200,7 +200,13 @@ function Start-Sa7Service([string]$Id) {
         Start-Service -Name $Id -ErrorAction Stop
         return $true
     } catch {
-        Add-Check 'FAIL' "Start $Id" $_.Exception.Message
+        # The outer message only says "Cannot start service"; the reason is in the inner ones.
+        $msgs = @()
+        $e = $_.Exception
+        while ($e) { $msgs += $e.Message; $e = $e.InnerException }
+        $why = ($msgs | Select-Object -Skip 1 | Where-Object { $_ }) -join ' / '
+        if (-not $why) { $why = $msgs[0] }
+        Add-Check 'FAIL' "Start $Id" "$why (details: deploy\verify\service-diagnose.ps1)"
         return $false
     }
 }

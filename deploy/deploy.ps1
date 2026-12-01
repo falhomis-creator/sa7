@@ -82,7 +82,11 @@ try {
     if (-not (Test-Path $P.NginxExe)) { throw "nginx not found at $($P.NginxExe)" }
     if (-not (Test-Path $P.EnvFile)) { throw ".env not found at $($P.EnvFile)" }
     foreach ($id in @('Sa7Backend', 'Sa7Nginx')) {
-        if (-not (Get-Service -Name $id -ErrorAction SilentlyContinue)) { throw "service $id is not registered: run deploy\install.ps1 first" }
+        $svc = Get-Service -Name $id -ErrorAction SilentlyContinue
+        if (-not $svc) { throw "service $id is not registered: run deploy\install.ps1 first" }
+        # A service that does not run before the deploy will not run after it either: that is an
+        # install problem, and a rollback would not help.
+        if ($svc.Status -ne 'Running') { throw "service $id is not running: fix that first (deploy\verify\service-diagnose.ps1)" }
     }
     $drive = Get-PSDrive -Name $P.Root.Substring(0, 1)
     $freeGb = [math]::Round($drive.Free / 1GB, 1)
