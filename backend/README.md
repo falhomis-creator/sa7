@@ -33,6 +33,7 @@ npm start           # تشغيل dist\server.js على 127.0.0.1:8787 (يقرأ 
   - **لا يُعدَّل ملف ترحيل بعد تطبيقه**: بصمته محفوظة في القاعدة، والخلفية ترفض الإقلاع إن تغيّر. كل تعديل = ملف جديد برقم أكبر.
   - **`data-model.md` هو المرجع**: اختبار `schema-doc.test.ts` يفشل إن اختلف أي ترحيل عن كتل SQL في قسمه من الوثيقة.
   - قاعدة أحدث من الكود (رجوع بالكود وحده) تمنع الإقلاع؛ `rollback.ps1` يعيد الاثنين معاً.
+- **Jellyfin** (`src/jellyfin/`): المفتاح في رأس `Authorization` فقط، ولا يظهر في رابط ولا سجل ولا رسالة خطأ. حساب `sa7-portal` لكل شيء، والمفتاح الإداري لفحص المكتبة فقط. مسارات HLS لا يبنيها العميل بل يتبع `TranscodingUrl` (R7) بعد حذف أي مفتاح منه (ع3). اختبار العقد يسجّل كل طلب يرسله العميل ويتأكد أن مساره ومعاملاته وحقوله موجودة في `jellyfin-openapi.json`؛ الاستثناء الوحيد `DELETE /Videos/ActiveEncodings` (يعمل وغير موثّق، R7).
 - **الخدمة**: تشغّلها WinSW باسم `Sa7Backend` (`deploy/services/Sa7Backend.xml.tpl`)، وتمرّر `.env` بـ `--env-file`.
 
 ## الهيكل
@@ -45,10 +46,14 @@ src/
   db/db.ts         الاتصال بالقاعدة، المعاملات، النسخ الاحتياطي
   db/migrate.ts    تشغيل الترحيلات والتحقق من بصماتها
   db/normalize.ts  تطبيع العربية، الجذع الخفيف، تعبير البحث FTS5
+  jellyfin/client.ts  عميل Jellyfin (المفتاح في الرأس فقط، يتبع TranscodingUrl)
+  jellyfin/types.ts   أسماء حقول Jellyfin 12.4 المستخدمة
+  cli/jf-check.ts     فحص الاتصال بـ Jellyfin على السيرفر، للقراءة فقط
   db/migrations/   ملفات SQL (001_init.sql = جداول الأساس)
   cli/migrate.ts   أداة سطر الأوامر (npm run migrate)
 scripts/           أدوات البناء (نسخ ملفات SQL إلى dist)
 tests/unit/        اختبارات الوحدة (Vitest)
+tests/contract/    مطابقة عميل Jellyfin بملف العقد jellyfin-openapi.json
 ```
 
 بقية المجلدات (`db/`، `jellyfin/`، `playback/`، …) تُضاف مع مهامها كما في `plan.md`.

@@ -186,6 +186,35 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return Object.freeze(config);
 }
 
+export interface JellyfinSettings {
+  url: string;
+  userId: string;
+  token: string;
+  adminKey: string | null;
+  nasHost: string;
+}
+
+/**
+ * Only the Jellyfin values from .env, checked with the same rules as loadConfig(). For tools that
+ * talk to Jellyfin before install.ps1 has generated the portal's own secrets (cli/jf-check).
+ */
+export function loadJellyfinSettings(env: NodeJS.ProcessEnv = process.env): JellyfinSettings {
+  const parsed = schema
+    .pick({ JELLYFIN_URL: true, JELLYFIN_PORTAL_TOKEN: true, JELLYFIN_PORTAL_USER_ID: true, JELLYFIN_ADMIN_API_KEY: true, NAS_HOST: true })
+    .safeParse(env);
+  if (!parsed.success) throw new ConfigError([...new Set(parsed.error.issues.map((i) => i.message))]);
+  const e = parsed.data;
+  const userId = normalizeJellyfinId(e.JELLYFIN_PORTAL_USER_ID as string);
+  if (!userId) throw new ConfigError(['JELLYFIN_PORTAL_USER_ID is not valid (a Jellyfin user id)']);
+  return {
+    url: e.JELLYFIN_URL.replace(/\/$/, ''),
+    userId,
+    token: e.JELLYFIN_PORTAL_TOKEN as string,
+    adminKey: e.JELLYFIN_ADMIN_API_KEY ?? null,
+    nasHost: e.NAS_HOST,
+  };
+}
+
 /** One line per optional feature that is off, for the start-up log. */
 export function configNotices(c: Config): string[] {
   const out: string[] = [];
