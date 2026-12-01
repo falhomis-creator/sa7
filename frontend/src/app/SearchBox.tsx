@@ -1,5 +1,5 @@
 // T028 — The search field. Typing updates /search?q=... after a short pause, so results follow
-// as the subscriber types (FR-003); Enter searches at once.
+// as the subscriber types (FR-003); Enter searches at once and lowers the phone keyboard.
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { CloseIcon, SearchIcon } from './icons';
@@ -32,6 +32,9 @@ export function SearchBox({ autoFocus = false, className = '' }: { autoFocus?: b
         e.preventDefault();
         if (timer.current) clearTimeout(timer.current);
         go(value);
+        // Lower the phone keyboard so the results can be seen.
+        const input = e.currentTarget.querySelector('input');
+        input?.blur();
       }}
     >
       <SearchIcon className="pointer-events-none absolute start-3 top-1/2 size-5 -translate-y-1/2 text-faint" />

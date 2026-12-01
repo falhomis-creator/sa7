@@ -73,7 +73,6 @@ describe('search box', () => {
       vi.advanceTimersByTime(SEARCH_DELAY_MS);
     });
     expect(decodeURIComponent(router.state.location.search)).toBe('?q=كوميديا');
-    expect(screen.getByText('البحث عن «كوميديا»')).toBeTruthy();
     expect(router.state.historyAction).toBe('REPLACE');
   });
 

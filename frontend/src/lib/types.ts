@@ -68,6 +68,14 @@ export interface SectionPage extends Page<TitleCard> {
   section: SectionRef & { icon: string | null };
 }
 
+/** §3.8 GET /api/search: `q` is the text as the backend searched it (normalised). */
+export interface SearchResponse {
+  q: string;
+  items: TitleCard[];
+  total: number;
+  tookMs: number;
+}
+
 /** §2 FileInfo */
 export interface FileInfo {
   sourceId: string;
