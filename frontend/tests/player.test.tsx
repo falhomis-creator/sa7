@@ -569,7 +569,8 @@ describe('route c: VLC (T054)', () => {
     serve(C());
     open();
     expect(await screen.findByText(/صيغته لا يشغّلها متصفحك/)).toBeTruthy();
-    expect(opened).toEqual([response().external.android]);
+    // React opens VLC in an effect, just after drawing the page
+    await waitFor(() => expect(opened).toEqual([response().external.android]));
     expect(video()).toBeNull();
     // and the button opens it again
     fireEvent.click(screen.getByRole('button', { name: /افتح في VLC/ }));
@@ -581,7 +582,7 @@ describe('route c: VLC (T054)', () => {
     serve(C());
     open();
     await screen.findByText(/صيغته لا يشغّلها متصفحك/);
-    expect(opened).toEqual([response().external.ios]);
+    await waitFor(() => expect(opened).toEqual([response().external.ios]));
     expect(screen.queryByText(/لم يُفتح VLC/)).toBeNull();
     await act(() => new Promise((r) => setTimeout(r, NO_APP_MS + 50)));
     expect(screen.getByText(/لم يُفتح VLC/)).toBeTruthy();
