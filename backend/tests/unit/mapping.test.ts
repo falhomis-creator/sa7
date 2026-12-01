@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  compat, container, fileName, fileRows, language, mostCommon, quality, sectionKind, seconds, titleKind, titleRow, unixTime, worstCompat,
+  compat, container, isArabicLanguage, fileName, fileRows, language, mostCommon, quality, sectionKind, seconds, titleKind, titleRow, unixTime, worstCompat,
 } from '../../src/jellyfin/mapping.js';
 import type { BaseItemDto, MediaStream } from '../../src/jellyfin/types.js';
 
@@ -93,6 +93,17 @@ describe('language badge', () => {
   it('an Arabic film with Arabic sound gets no badge', () => {
     expect(language(f([a('aac', 'ara')], [], '\\\\nas\\sa7-02\\الافلام\\الافلام العربية\\عائلة زيزي.mkv'), null)).toEqual({ lang: null, source: null });
   });
+  it('recognises every form of Arabic Jellyfin may give as the original language', () => {
+    for (const code of ['ar', 'ara', 'AR', 'ar-EG', 'ar_SA', 'arz', 'apc', 'aeb', 'arq', 'acm', 'Arabic', 'Egyptian Arabic', 'العربية']) {
+      expect(isArabicLanguage(code), code).toBe(true);
+    }
+    for (const code of ['en', 'eng', 'fr', 'tr', 'hi', 'arn', 'are', null, '']) expect(isArabicLanguage(code), String(code)).toBe(false);
+  });
+  it('an Egyptian film whose original language is Egyptian Arabic stays unbadged (second real sync: 18 يوم)', () => {
+    for (const code of ['arz', 'ar-EG', 'apc', 'aeb', 'xx', 'unknown']) expect(language(f([a('aac', 'ara')]), code).lang, code).toBeNull();
+    expect(language(f([a('aac', 'ara')]), 'tr').lang).toBe('dubbed');
+  });
+
   it('falls back to words in the path', () => {
     expect(language(f([a('aac')], [], '\\\\nas\\sa7-02\\كرتون\\مدبلج\\x.mp4'), null)).toEqual({ lang: 'dubbed', source: 'filename' });
     expect(language(f([a('aac')], [], '\\\\nas\\sa7-02\\افلام\\The.Movie.2019.Arabic.Sub.mkv'), null)).toEqual({ lang: 'subbed', source: 'filename' });

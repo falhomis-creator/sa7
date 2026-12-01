@@ -138,11 +138,25 @@ export function mostCommon<T extends string>(values: (T | null)[]): T | null {
   return best;
 }
 
-const ARABIC_LANG = new Set(['ara', 'ar', 'arabic', 'العربيه', 'عربي']);
+// Arabic and its varieties, as language codes may come from files and metadata providers:
+// ISO 639-1/2 (ar, ara), the macrolanguage member arb, and the ISO 639-3 regional varieties
+// (Egyptian arz, Levantine apc/ajp, Iraqi acm, Gulf afb, Tunisian aeb, Algerian arq,
+// Moroccan ary, Libyan ayl, Sudanese apd, Najdi ars, Hejazi acw, Yemeni acq/ayh/ayn, ...).
+const ARABIC_CODES = new Set([
+  'ar', 'ara', 'arb', 'arabic', 'العربيه', 'عربي',
+  'arz', 'apc', 'ajp', 'acm', 'afb', 'aeb', 'arq', 'ary', 'ayl', 'apd', 'ars', 'acw', 'acq', 'ayh', 'ayn',
+  'abv', 'acx', 'acy', 'adf', 'aec', 'aao', 'abh', 'auz', 'avl', 'ayp', 'pga', 'shu', 'ssh', 'jye', 'aju', 'jrb',
+]);
+/** "ar", "ar-EG", "ar_SA", "arz", "Arabic", "Egyptian Arabic" -> true. The region part is ignored. */
+export function isArabicLanguage(code: string | null | undefined): boolean {
+  const words = normalize(code).split(' ').filter(Boolean);
+  if (!words.length) return false;
+  return ARABIC_CODES.has(words[0] as string) || words.includes('arabic') || words.includes('عربي') || words.includes('العربيه');
+}
 const isArabic = (s: MediaStream): boolean =>
-  ARABIC_LANG.has(normalize(s.Language)) || /\b(arabic|ara)\b|عربي/.test(normalize(`${s.Title ?? ''} ${s.DisplayTitle ?? ''}`));
+  isArabicLanguage(s.Language) || /\b(arabic|ara)\b|عربي/.test(normalize(`${s.Title ?? ''} ${s.DisplayTitle ?? ''}`));
 /** A known original language that is not Arabic (ISO 639-1 or -2 codes from the metadata). */
-const foreignOriginal = (lang: string | null | undefined): boolean => !!lang && !ARABIC_LANG.has(normalize(lang)) && !/^und/i.test(lang);
+const foreignOriginal = (lang: string | null | undefined): boolean => !!lang && !isArabicLanguage(lang) && !/^(und|unknown|xx|zxx|mul)\b/i.test(lang);
 
 /** Words in a path that say the language outright (data-model.md, FR-1002). */
 const DUB_WORDS = /(^| )(مدبلج|مدبلجه|dubbed|dub|arabic dub)( |$)/;
