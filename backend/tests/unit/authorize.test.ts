@@ -227,6 +227,136 @@ describe('refusals (contract 5.2): status, short text, blocked_log', () => {
   });
 });
 
+// ---- T059 (US2, FR-203 and FR-206): the three refusals a download program meets, on every /s/ path ----
+
+describe('US2: download programs, copied links and old links, on every kind of /s/ path (T059)', () => {
+  /** A user agent each entry of the first list (data-model.md, stream.blocked_agents) is there for. */
+  const PROGRAMS: [entry: string, userAgent: string][] = [
+    ['internet download manager', 'Mozilla/4.0 (compatible; Internet Download Manager 6.42)'],
+    ['idm/', 'IDM/6.42 (Windows NT 10.0)'],
+    ['1dm', '1DM/17.3 (Linux; Android 14; SM-A546E)'],
+    ['advanced download manager', 'Advanced Download Manager/14.0.30 (Android)'],
+    ['adm/', 'ADM/14.0.30 (Linux; U; Android 13)'],
+    ['wget', 'Wget/1.21.4'],
+    ['curl/', 'curl/8.9.1'],
+    ['aria2', 'aria2/1.37.0'],
+    ['axel', 'Axel/2.17.14 (Linux)'],
+    ['free download manager', 'Free Download Manager/6.24'],
+    ['fdm/', 'FDM/6.24.0 (Windows)'],
+    ['download accelerator', 'Download Accelerator Plus 10.0'],
+    ['xtreme download', 'Xtreme Download Manager 8.0.29'],
+    ['python-requests', 'python-requests/2.32.3'],
+    ['httrack', 'Mozilla/4.5 (compatible; HTTrack 3.0x; Windows 98)'],
+  ];
+  /** What subscribers really watch with: none of these may be refused. */
+  const PLAYERS = [
+    'Mozilla/5.0 (Linux; Android 14; SM-A546E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+    'AppleCoreMedia/1.0.0.21F90 (iPhone; U; CPU OS 17_5 like Mac OS X; ar_sa)',
+    'VLC/3.0.21 LibVLC/3.0.21',
+    'VLC/3.6.5 LibVLC/3.6.5 (Android)',
+    'Lavf/60.16.100',
+    'stagefright/1.2 (Linux;Android 14)',
+    'Dalvik/2.1.0 (Linux; U; Android 14; SM-A546E Build/UP1A)',
+    'okhttp/4.12.0',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+    'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
+    'Mozilla/5.0 (SMART-TV; Linux; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36',
+  ];
+  /** Every kind of thing a phone asks /s/ for, each with the grant kind it takes. */
+  const PATHS: [name: string, url: (g: Partial<Grant>) => string][] = [
+    ['the file (routes a and c)', (g) => `/s/${grant(g)}/film.rmvb`],
+    ['a song converted to MP3', (g) => `/s/${grant({ id: 4, extra: 1, ...g })}/song.mp3`],
+    ['a subtitle', (g) => `/s/${grant(g)}/sub/2.vtt`],
+    ['the HLS list (route b)', (g) => `/s/${grant({ kind: 'h', extra: 1, ...g })}/index.m3u8`],
+    ['an HLS segment (route b)', (g) => `/s/${grant({ kind: 'h', extra: 1, ...g })}/hls/hls1/main/0.ts?runtimeTicks=0&actualSegmentLengthTicks=60000000`],
+  ];
+  const lastReason = (s: Setup) => (logRows(s) as { reason: string }[]).at(-1)?.reason;
+
+  it('the first list is the one in data-model.md, and every entry stops the program it is there for', async () => {
+    expect(PROGRAMS.map(([entry]) => entry)).toEqual([...DEFAULT_BLOCKED_AGENTS]);
+    const s = setup();
+    for (const [entry, ua] of PROGRAMS) {
+      // by its own entry: the other entries would let it through
+      expect(isBlockedAgent(ua, [entry]), entry).toBe(true);
+      const r = await ask(s, `/s/${grant()}/x`, { ua });
+      expect(r.statusCode, ua).toBe(403);
+      expect(r.headers['x-accel-redirect'], ua).toBeUndefined();
+    }
+    expect(lastReason(s)).toBe('blocked_agent');
+  });
+
+  it('browsers and players subscribers watch with are never taken for a download program', async () => {
+    const s = setup();
+    for (const ua of PLAYERS) {
+      expect(isBlockedAgent(ua, DEFAULT_BLOCKED_AGENTS), ua).toBe(false);
+      expect((await ask(s, `/s/${grant()}/x`, { ua })).statusCode, ua).toBe(200);
+    }
+    expect(logRows(s)).toEqual([]);
+  });
+
+  for (const [name, url] of PATHS) {
+    it(`${name}: a download program is refused (403), and never reaches nginx or Jellyfin`, async () => {
+      const s = setup();
+      const r = await ask(s, url({}), { ua: 'Mozilla/4.0 (compatible; Internet Download Manager 6.42)' });
+      expect(r.statusCode).toBe(403);
+      expect(r.headers['x-accel-redirect']).toBeUndefined();
+      expect(lastReason(s)).toBe('blocked_agent');
+    });
+    it(`${name}: a link copied to another device is refused (403, FR-203)`, async () => {
+      const s = setup();
+      const r = await ask(s, url({}), { ip: '10.9.67.200' });
+      expect(r.statusCode).toBe(403);
+      expect(r.headers['x-accel-redirect']).toBeUndefined();
+      expect(lastReason(s)).toBe('ip_mismatch');
+    });
+    it(`${name}: a link past its time is refused (410)`, async () => {
+      const s = setup();
+      const u = url({ expires: NOW_S + 30 });
+      s.setNow(NOW_S + 30);
+      const r = await ask(s, u);
+      expect(r.statusCode).toBe(410);
+      expect(r.headers['x-accel-redirect']).toBeUndefined();
+      expect(lastReason(s)).toBe('expired');
+    });
+  }
+
+  it('and none of those paths refuses an ordinary player with a good link for one of these three reasons', async () => {
+    const s = setup();
+    for (const [name, url] of PATHS) {
+      const r = await ask(s, url({}));
+      expect([403, 410], name).not.toContain(r.statusCode);
+    }
+    expect((logRows(s) as { reason: string }[]).filter((r) => ['blocked_agent', 'ip_mismatch', 'expired'].includes(r.reason))).toEqual([]);
+  });
+
+  it('a download program gets no more from a HEAD request or a small range than from a full one', async () => {
+    const s = setup();
+    const ua = 'aria2/1.37.0';
+    for (const o of [{ method: 'HEAD' as const }, { range: 'bytes=0-1023' }, { range: 'bytes=1048576-' }]) {
+      const r = await ask(s, `/s/${grant()}/x`, { ua, ...o });
+      expect(r.statusCode, JSON.stringify(o)).toBe(403);
+      expect(r.headers['x-accel-redirect']).toBeUndefined();
+    }
+    expect((logRows(s) as { count: number }[]).at(-1)?.count).toBe(3);
+  });
+
+  it("the owner's list replaces the first one at once: a new entry stops its program, a removed one lets it through", async () => {
+    const s = setup();
+    const ua = 'SomeNewGrabber/2.0 (Android)';
+    expect((await ask(s, `/s/${grant()}/x`, { ua })).statusCode).toBe(200);
+    s.policy.blockedAgents = ['somenewgrabber'];
+    expect((await ask(s, `/s/${grant()}/x`, { ua })).statusCode).toBe(403);
+    expect((await ask(s, `/s/${grant()}/x`, { ua: 'Wget/1.21.4' })).statusCode).toBe(200);
+    s.policy.blockedAgents = [];
+    expect((await ask(s, `/s/${grant()}/x`, { ua })).statusCode).toBe(200);
+  });
+
+  // T060 (not written yet): what is still missing for FR-206 and FR-208.
+  it.todo('refused attempts older than 30 days are removed by the nightly clean-up (data-model.md)');
+  it.todo('the list and its matching live in stream/blocklist.ts, reviewed against the user agents seen on the server');
+});
+
 describe('subtitles: /s/{grant}/sub/{index}.{vtt|srt}', () => {
   it('a text track through Jellyfin, in the format asked for', async () => {
     const s = setup();
