@@ -18,8 +18,10 @@ import { buildApp } from '../../src/app.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 import { nginxArgs } from '../../src/nginx/apply.js';
+import { JellyfinClient } from '../../src/jellyfin/client.js';
 import { renderNginx } from '../../src/nginx/render.js';
 import { issueGrant, type Grant } from '../../src/playback/grants.js';
+import { RemuxManager } from '../../src/playback/remux.js';
 import { BlockedLog } from '../../src/stream/blocked.js';
 
 function findNginx(): string | null {
@@ -40,6 +42,8 @@ const ITEM = 'a'.repeat(32);
 const SRC = 'b'.repeat(32);
 const SRC_JF = 'c'.repeat(32);
 const SRC_SONG = 'd'.repeat(32);
+const ITEM_B = '9'.repeat(32);
+const JF_KEY_IN_URL = 'NEVERONAPHONE42';
 
 interface Res {
   status: number;
@@ -77,6 +81,7 @@ describe.skipIf(!NGINX)('/s/ through a real nginx and the real backend', () => {
   let db: Db;
   let app: ReturnType<typeof buildApp>;
   let blocked: BlockedLog;
+  let remux: RemuxManager;
   let video: Buffer;
   const jellyfin = http.createServer();
   const jfSeen: { url: string; headers: http.IncomingHttpHeaders }[] = [];
@@ -119,10 +124,32 @@ describe.skipIf(!NGINX)('/s/ through a real nginx and the real backend', () => {
     add.run(1, SRC, ITEM, FILE, `\\\\${NAS_HOST}\\${SHARE}\\${DIR}\\${FILE}`, video.length, JSON.stringify([{ index: 2, text: true }]));
     add.run(2, SRC_JF, ITEM, 'x.mkv', null, video.length, '[]');
     add.run(3, SRC_SONG, ITEM, 'song.wma', `\\\\${NAS_HOST}\\${SHARE}\\song.wma`, 1000, '[]');
+    // Route b: an H.264 film in MKV with DTS sound, known to Jellyfin only.
+    db.raw.exec(`
+      INSERT INTO titles (id, jf_id, section_id, kind, name, sort_name, runtime_s, added_at, search_text, seen_run) VALUES (2, '${ITEM_B}', 1, 'movie', 'فيلم مدبلج', 'x', 12, 0, 'x', 1);
+      INSERT INTO media_files (id, jf_source_id, jf_item_id, title_id, file_name, nas_path, size, bitrate, duration_s, container, video_codec, bit_depth, audio_tracks, subtitle_tracks, seen_run)
+        VALUES (4, '${ITEM_B}', '${ITEM_B}', 2, 'dub.mkv', NULL, 1000, 3000000, 12, 'mkv', 'h264', 8, '[{"index":1,"codec":"dts","lang":"ara","default":true}]', '[]', 1);
+    `);
 
     jellyfin.on('request', (req, res) => {
       const url = req.url ?? '';
       jfSeen.push({ url, headers: req.headers });
+      // Route b, as Jellyfin 12.4 answered in gate R7 (key in the URLs it writes, which must never reach a phone).
+      const q = `DeviceId=sa7-portal-backend&MediaSourceId=${ITEM_B}&PlaySessionId=psB&VideoCodec=h264&AudioCodec=aac&api_key=${JF_KEY_IN_URL}`;
+      if (req.method === 'POST' && url.startsWith(`/Items/${ITEM_B}/PlaybackInfo`)) {
+        return res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({ PlaySessionId: 'psB', MediaSources: [{ Id: ITEM_B, TranscodingUrl: `/videos/${ITEM_B}/master.m3u8?${q}&TranscodeReasons=ContainerNotSupported` }] }),
+        );
+      }
+      if (url.startsWith(`/videos/${ITEM_B}/master.m3u8`)) return res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000\nmain.m3u8?${q}\n`);
+      if (url.startsWith(`/videos/${ITEM_B}/main.m3u8`)) {
+        return res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(
+          `#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhls1/main/0.ts?${q}&runtimeTicks=0&actualSegmentLengthTicks=60000000\n#EXTINF:6,\nhls1/main/1.ts?${q}&runtimeTicks=60000000&actualSegmentLengthTicks=60000000\n#EXT-X-ENDLIST\n`,
+        );
+      }
+      const seg = new RegExp(`^/videos/${ITEM_B}/hls1/main/(\\d+)\\.ts\\?`).exec(url);
+      if (seg) return res.writeHead(200, { 'Content-Type': 'video/mp2t' }).end(video.subarray(Number(seg[1]) * 1000, Number(seg[1]) * 1000 + 1000));
+      if (req.method === 'DELETE' && url.startsWith('/Videos/ActiveEncodings')) return res.writeHead(204).end();
       if (url.includes('/Subtitles/'))
         return res.writeHead(200, { 'Content-Type': url.endsWith('.srt') ? 'application/x-subrip' : 'text/vtt' }).end('WEBVTT\n\n00:00.000 --> 00:01.000\nمرحبا\n');
       if (url.startsWith('/Audio/')) return res.writeHead(200, { 'Content-Type': 'audio/mpeg' }).end('ID3-fake-mp3');
@@ -142,7 +169,12 @@ describe.skipIf(!NGINX)('/s/ through a real nginx and the real backend', () => {
     const jfPort = await listen(jellyfin);
 
     blocked = new BlockedLog(db, { autoFlush: false });
-    app = buildApp({ db, build: 'itest', jellyfinUp: async () => true, syncRunning: () => false, nasHost: NAS_HOST, grantSecret: SECRET, stream: { blocked } });
+    const jf = new JellyfinClient({ url: `http://127.0.0.1:${jfPort}`, token: TOKEN, userId: 'f'.repeat(32), retries: 0 });
+    remux = new RemuxManager({ jf, autoSweep: false });
+    app = buildApp({
+      db, build: 'itest', jellyfinUp: async () => true, syncRunning: () => false, nasHost: NAS_HOST, grantSecret: SECRET,
+      stream: { blocked, hls: remux }, play: { remux },
+    });
     await app.listen({ host: '127.0.0.1', port: 0 });
     const backendPort = (app.server.address() as AddressInfo).port;
     port = await freePort();
@@ -310,6 +342,58 @@ describe.skipIf(!NGINX)('/s/ through a real nginx and the real backend', () => {
     expect(r.headers['content-type']).toBe('audio/mpeg');
     expect(r.body.toString()).toBe('ID3-fake-mp3');
     expect(jfSeen.at(-1)?.url).toBe(`/Audio/${ITEM}/stream.mp3?mediaSourceId=${SRC_SONG}&audioCodec=mp3&audioBitRate=192000&static=false`);
+  });
+
+  it('route b end to end: play, rewritten playlist, segments through /_jf/ with the token, stop', async () => {
+    jfSeen.length = 0;
+    const body = JSON.stringify({ caps: { containers: ['mp4'], video: ['h264'], audio: ['aac'], hls: 'mse', device: 'android' } });
+    const play = await new Promise<Res>((resolve, reject) => {
+      const t0 = performance.now();
+      const req = http.request({ host: '127.0.0.1', port, path: `/api/play/${ITEM_B}`, method: 'POST', agent: false, headers: { 'Content-Type': 'application/json' } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks), ms: performance.now() - t0 }));
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+    expect(play.status).toBe(200);
+    const b = JSON.parse(play.body.toString());
+    expect([b.route, b.stream.type]).toEqual(['b', 'hls']);
+    expect(b.external.url).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${port}/s/`));
+
+    const pl = await get(port, b.stream.url);
+    expect(pl.status).toBe(200);
+    expect(pl.headers['content-type']).toBe('application/vnd.apple.mpegurl');
+    const lines = pl.body.toString().split('\n').filter((l) => l && !l.startsWith('#'));
+    expect(lines).toEqual(['hls/hls1/main/0.ts?runtimeTicks=0&actualSegmentLengthTicks=60000000', 'hls/hls1/main/1.ts?runtimeTicks=60000000&actualSegmentLengthTicks=60000000']);
+    expect(pl.body.toString()).not.toContain(JF_KEY_IN_URL);
+
+    // The phone resolves the segment line against the playlist URL, and adds a parameter of its own.
+    const segUrl = new URL(`${lines[1]}&VideoCodec=hevc`, `http://x${b.stream.url}`);
+    const seg = await get(port, segUrl.pathname + segUrl.search);
+    expect(seg.status).toBe(200);
+    expect(seg.body.equals(video.subarray(1000, 2000))).toBe(true);
+    const asked = jfSeen.find((x) => x.url.startsWith(`/videos/${ITEM_B}/hls1/main/1.ts`));
+    const params = new URLSearchParams(asked?.url.split('?')[1]);
+    expect(params.get('PlaySessionId')).toBe('psB');
+    expect(params.get('VideoCodec')).toBe('h264'); // the session's, not the phone's
+    expect(params.get('runtimeTicks')).toBe('60000000');
+    expect(params.has('api_key')).toBe(false);
+    expect(asked?.headers.authorization).toContain(`Token="${TOKEN}"`);
+    expect(remux.active()).toBe(1);
+
+    const stop = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: '/api/play/stop', method: 'POST', agent: false, headers: { 'Content-Type': 'text/plain;charset=UTF-8' } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject);
+      req.end(JSON.stringify({ playId: b.playId }));
+    });
+    expect(stop).toBe(204);
+    expect(jfSeen.some((x) => x.url.startsWith('/Videos/ActiveEncodings?') && x.url.includes('playSessionId=psB'))).toBe(true);
+    expect((await get(port, b.stream.url)).status).toBe(404);
   });
 
   it('the self-check path still reaches the backend from the server only', async () => {

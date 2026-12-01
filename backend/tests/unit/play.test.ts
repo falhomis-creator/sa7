@@ -80,9 +80,13 @@ class FakeRemux implements RemuxSessions {
   active(): number {
     return this.count;
   }
+  stopped: [number, number, string][] = [];
   async open(o: RemuxOpen): Promise<number> {
     this.opened.push(o);
     return 7;
+  }
+  async stop(no: number, fileId: number, ip: string): Promise<void> {
+    this.stopped.push([no, fileId, ip]);
   }
 }
 
@@ -246,7 +250,9 @@ describe('route c and route b', () => {
     expect(ext).not.toBe(b.playId);
     expect(verifyAs(ext, ['f'])).toMatchObject({ ok: true, grant: { kind: 'f', id: 3, extra: 0 } });
     expect(b.external.url).toMatch(/\.mkv$/);
-    expect(remux.opened).toEqual([{ fileId: 3, itemId: id('c'), sourceId: id('c'), ip: IP, audioIndex: 2, subtitleIndex: null, startS: 30 }]);
+    expect(remux.opened).toEqual([
+      { fileId: 3, itemId: id('c'), sourceId: id('c'), ip: IP, audioIndex: 2, subtitleIndex: null, startS: 30, videoCodec: 'h264', expiresS: NOW_S + grantTtl(7200) },
+    ]);
   });
 
   it('at the cap the work goes to VLC and no session is opened', async () => {

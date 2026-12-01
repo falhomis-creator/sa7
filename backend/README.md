@@ -66,6 +66,10 @@ src/
   playback/routes.ts  POST /api/play/{id}: القرار والأذونات والروابط والمسارات والحلقة التالية (العقد §3.9)
   playback/external.ts روابط VLC الكاملة: intent لأندرويد وvlc-x-callback للآيفون (R8)
   playback/labels.ts  أسماء مسارات الصوت والترجمة بالعربية
+  playback/remux.ts   جلسات المسار ب: السقف، التوقف بعد 90 ثانية بلا طلب والاستئناف، الإنهاء، وتنظيف المجلد المؤقت
+  jellyfin/sessions.ts بدء HLS في Jellyfin بنسخ الصورة، قراءة القوائم وإعادة كتابتها، ومسارات المقاطع (العقد §5.5)
+  catalog/sections.ts تغيير حالة قسم (تفعيل/إخفاء) حتى تُبنى صفحة الأقسام
+  cli/section.ts      أداة سطر الأوامر لذلك: --list و--activate و--hide
   catalog/visibility.ts قاعدة ظهور العمل للمشترك (القسم نشط، غير مخفي) في مكان واحد
   lib/rateLimit.ts    حد الطلبات لكل عنوان في الدقيقة (العقد §1.6)
   stream/authorize.ts GET /s/{grant}/... : فحوص العقد §5.2 بالترتيب ثم X-Accel-Redirect والسرعة والدفعة (الملف، الترجمة، الصوت المحوَّل إلى MP3)

@@ -7,6 +7,7 @@
 //   3. Jellyfin client and catalogue sync; runs interrupted by the last stop are marked
 //   4. HTTP app on 127.0.0.1 only (subscribers come through nginx)
 //   5. sync scheduler: at start-up, every 15 minutes, nightly
+//   6. route b: sessions in memory, Jellyfin's temporary folder cleaned now and every 10 minutes
 // Logs are JSON lines on stdout; WinSW writes them to C:\Sa7Portal\logs\services (rolled by size).
 
 import path from 'node:path';
@@ -20,6 +21,8 @@ import { migrate, MigrationError } from './db/migrate.js';
 import { JellyfinClient } from './jellyfin/client.js';
 import { SyncScheduler } from './jellyfin/schedule.js';
 import { CatalogSync } from './jellyfin/sync.js';
+import { RemuxManager, scheduleTranscodeCleaning } from './playback/remux.js';
+import { isIntIn, readSetting } from './settings/read.js';
 
 export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
@@ -38,6 +41,10 @@ export async function main(): Promise<FastifyInstance> {
       version: build,
     });
 
+    // Route b sessions (T043). Logged through the app once it exists.
+    const remuxLog = { warn: (o: object, msg: string) => app?.log.warn(o, msg) };
+    const remux = new RemuxManager({ jf, log: remuxLog });
+
     app = buildApp({
       db,
       build,
@@ -45,6 +52,8 @@ export async function main(): Promise<FastifyInstance> {
       syncRunning: () => sync.running !== null,
       nasHost: config.nasHost,
       grantSecret: config.secrets.grantSecret,
+      stream: { hls: remux },
+      play: { remux },
       logger: {
         level: config.logLevel,
         base: { svc: 'sa7-backend', build },
@@ -62,8 +71,16 @@ export async function main(): Promise<FastifyInstance> {
     if (interrupted) log.warn(`${interrupted} catalogue sync(s) were interrupted by the last stop`);
     const scheduler = new SyncScheduler(sync, db);
 
+    const stopCleaning = scheduleTranscodeCleaning(
+      config.paths.transcodeDir,
+      () => readSetting(db, 'remux.temp_max_gb', 50, isIntIn(5, 500)) * 1024 ** 3,
+      { log: remuxLog },
+    );
+
     app.addHook('onClose', async () => {
       scheduler.stop();
+      stopCleaning();
+      await remux.close(); // stops every route b session in Jellyfin
       db.close();
     });
 

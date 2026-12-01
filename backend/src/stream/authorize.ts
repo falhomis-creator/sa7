@@ -2,7 +2,8 @@
 //
 //   /s/{grant}/{name}                 the file itself (routes a and c, audio)     grant kind f
 //   /s/{grant}/sub/{index}.{vtt|srt}  a text subtitle, for the browser or VLC     grant kind f or h
-//   /s/{grant}/index.m3u8, /hls/...   route b (HLS)                               T043
+//   /s/{grant}/index.m3u8             route b: the playlist, rewritten (T043)     grant kind h
+//   /s/{grant}/hls/...                route b: one segment from Jellyfin (T043)   grant kind h
 //
 // The checks of contract 5.2, in order; the first failure answers a short text/plain and is
 // counted in blocked_log:
@@ -11,7 +12,7 @@
 //   3. the address asking is the one in the grant                   403 ip_mismatch
 //   4. the User-Agent is not a download program                     403 blocked_agent
 //   5. maintenance is off                                           503 maintenance
-//   6. the file (and the subtitle track) exists                     404 not_found
+//   6. the file (and the subtitle track, or the route b session) exists  404 not_found
 // 1-5 run in memory; 6 is one read by primary key. On success: an empty 200 with X-Accel-Redirect,
 // X-Accel-Limit-Rate and X-Sa7-Burst (contract 5.3), and nginx sends the bytes.
 
@@ -133,6 +134,14 @@ const REFUSAL: Record<BlockedReason, { status: number; text: string }> = {
   not_found: { status: 404, text: 'not found' },
 };
 
+/** Route b sessions as /s/ needs them (playback/remux.ts). */
+export interface HlsSource {
+  /** The rewritten playlist; null = no such session for this file and address. Throws JellyfinError. */
+  playlist(no: number, fileId: number, ip: string): Promise<string | null>;
+  /** The internal path of a segment; null = no session, or a path Jellyfin never wrote. */
+  segment(no: number, fileId: number, ip: string, segPath: string, phoneQuery: URLSearchParams): string | null;
+}
+
 export interface StreamDeps {
   db: Db;
   grantSecret: string;
@@ -143,6 +152,8 @@ export interface StreamDeps {
   policy?: () => StreamPolicy;
   tracker?: BurstTracker;
   blocked?: BlockedLog;
+  /** Route b (T043); without it /index.m3u8 and /hls/ answer 404. */
+  hls?: HlsSource;
 }
 
 export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
@@ -176,6 +187,36 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
     if (p.maintenance) return { done: refuse(req, reply, ip, 'maintenance') };
     return { ip, grant: g.grant, policy: p };
   }
+
+  // Route b: the playlist. Answered here (not by nginx): it is Jellyfin's, rewritten (contract 5.5).
+  app.get<{ Params: { grant: string } }>('/s/:grant/index.m3u8', async (req, reply) => {
+    const c = check(req, reply, req.params.grant, ['h']);
+    if ('done' in c) return c.done;
+    let text: string | null;
+    try {
+      text = deps.hls ? await deps.hls.playlist(c.grant.extra, c.grant.id, c.ip) : null;
+    } catch (err) {
+      req.log.warn({ err: err instanceof Error ? err.message : String(err) }, 'route b: playlist from Jellyfin failed');
+      return reply.code(503).header('Cache-Control', 'no-store').type('text/plain; charset=utf-8').send('unavailable');
+    }
+    if (text === null) return refuse(req, reply, c.ip, 'not_found');
+    return reply.code(200).header('Cache-Control', 'no-cache').type('application/vnd.apple.mpegurl').send(text);
+  });
+
+  // Route b: one segment, fetched by nginx from Jellyfin with the parameters of the session.
+  app.get<{ Params: { grant: string; '*': string }; Querystring: Record<string, string> }>('/s/:grant/hls/*', async (req, reply) => {
+    const c = check(req, reply, req.params.grant, ['h']);
+    if ('done' in c) return c.done;
+    const row = fileById(c.grant.id);
+    const q = new URLSearchParams(req.url.includes('?') ? req.url.slice(req.url.indexOf('?') + 1) : '');
+    const uri = row && deps.hls ? deps.hls.segment(c.grant.extra, c.grant.id, c.ip, req.params['*'], q) : null;
+    if (!row || !uri) return refuse(req, reply, c.ip, 'not_found');
+    const rate = streamRate(row.bitrate, c.policy.rate);
+    // Segments are whole small files: the burst fills the buffer at the start only (first segment of the grant).
+    const burst = req.method === 'HEAD' ? 0 : tracker.burst(req.params.grant, { start: 0, end: null }, { rate, burst: c.policy.rate.burstKb * 1024 });
+    const contentType = /\.ts$/.test(req.params['*']) ? 'video/mp2t' : 'video/mp4';
+    return reply.code(200).headers(accelHeaders({ uri, rate, burst, contentType })).send('');
+  });
 
   // A text subtitle, converted by Jellyfin to the format asked for.
   app.get<{ Params: { grant: string; file: string } }>('/s/:grant/sub/:file', async (req, reply) => {

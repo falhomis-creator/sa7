@@ -21,7 +21,7 @@ import { contentTypeFor, splitNasPath } from '../stream/accel.js';
 import type { StreamPolicy } from '../stream/authorize.js';
 import { decide, playFileFromRow, type Caps, type Decision, type MediaFileColumns } from './decide.js';
 import { externalLinks, isSafeHost, urlName } from './external.js';
-import { grantTtl, issueGrant } from './grants.js';
+import { grantTtl, issueGrant, verifyGrant } from './grants.js';
 import { trackLabel } from './labels.js';
 import { isHighBitrate } from './rate.js';
 
@@ -35,12 +35,18 @@ export interface RemuxOpen {
   audioIndex: number | null;
   subtitleIndex: number | null;
   startS: number;
+  /** "hevc" asks for fragmented MP4 segments; anything else MPEG-TS. */
+  videoCodec: string | null;
+  /** The h grant's expiry (s): the session is forgotten with it. */
+  expiresS: number;
 }
 export interface RemuxSessions {
-  /** Sessions running now. */
+  /** Sessions Jellyfin is working for now (the cap counts these). */
   active(): number;
   /** Starts a route-b session in Jellyfin; resolves to its number (grant extra). Throws JellyfinError when Jellyfin is down. */
   open(o: RemuxOpen): Promise<number>;
+  /** Ends a session at once (POST /api/play/stop). */
+  stop(no: number, fileId: number, ip: string): Promise<void>;
 }
 
 // ---- Is the file still on the NAS? ----
@@ -250,7 +256,7 @@ export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
     if (decision.route === 'b' && d.remux) {
       const session = await d.remux.open({
         fileId: file.id, itemId: file.jf_item_id, sourceId: file.jf_source_id, ip,
-        audioIndex: decision.audioIndex, subtitleIndex: decision.subtitleIndex, startS,
+        audioIndex: decision.audioIndex, subtitleIndex: decision.subtitleIndex, startS, videoCodec: playFile.videoCodec, expiresS: expires,
       });
       streamGrant = issueGrant(d.grantSecret, { kind: 'h', ip, expires, id: file.id, extra: session });
       stream = { type: 'hls', url: `/s/${streamGrant}/index.m3u8`, mime: 'application/vnd.apple.mpegurl' };
@@ -292,5 +298,23 @@ export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
       warnings: isHighBitrate(file.bitrate, policy.rate) ? ['high_bitrate'] : [],
       expiresAt: new Date(expires * 1000).toISOString(),
     });
+  });
+
+  // contract 3.10: navigator.sendBeacon when the player or the page closes. Always 204, whatever
+  // the grant: the phone has nothing to do with the answer. sendBeacon sends a string as text/plain.
+  app.post('/api/play/stop', async (req, reply) => {
+    let playId: unknown;
+    try {
+      const b: unknown = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+      playId = (b as { playId?: unknown } | null)?.playId ?? null;
+    } catch {
+      playId = null;
+    }
+    if (typeof playId === 'string' && d.remux) {
+      // The expiry does not matter for stopping: now = 0.
+      const g = verifyGrant(d.grantSecret, playId, { now: 0, ip: clientKey(req), kinds: ['h'] });
+      if (g.ok) await d.remux.stop(g.grant.extra, g.grant.id, g.grant.ip).catch(() => undefined);
+    }
+    return reply.code(204).send();
   });
 }

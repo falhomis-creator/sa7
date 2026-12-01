@@ -154,3 +154,29 @@ powershell -ExecutionPolicy Bypass -File deploy\rollback.ps1
 ```
 
 يعرض ما سيُرجعه ويطلب `y`. القاعدة لا تُرجع إلا إن غيّر النشر بنيتها (أو مع `-RestoreDatabase`).
+
+## المرحلة 3 — خطوات على السيرفر قبل T058
+
+تُنفَّذ بعد `git pull` و`deploy.ps1`، من PowerShell كمسؤول في `C:\Sa7Portal`.
+
+**1. تفعيل قسم** (قرار المالك مع T042: أداة سطر أوامر إلى أن تُبنى صفحة الأقسام في US3). المشترك يرى الأقسام المفعّلة فقط.
+
+```powershell
+cd C:\Sa7Portal\backend
+node --env-file-if-exists=..\.env dist\cli\section.js --list
+node --env-file-if-exists=..\.env dist\cli\section.js --activate 1
+```
+
+- `--activate` يقبل رقم القسم من القائمة أو اسمه كما يظهر فيها. `--hide` يخفيه، و`--pending` يعيده لانتظار التفعيل.
+- الخلفية الشغالة ترى التغيير فوراً، والمزامنة لا تغيّره.
+
+**2. مجلد الملفات المؤقتة للمسار ب** (T043): يُعاد تشغيل أداة إعداد Jellyfin، وهي آمنة للتكرار.
+
+```powershell
+cd C:\Sa7Portal
+node deploy\verify\jf-configure.mjs --dry-run
+node deploy\verify\jf-configure.mjs
+```
+
+- الأولى تعرض ما سيتغير فقط. الثانية تنقل مجلد Jellyfin المؤقت إلى `F:\Sa7Temp\transcodes` (أو قيمة `SA7_TRANSCODE_DIR` في `.env`) وتنشئه إن لم يوجد.
+- الخلفية تنظّف هذا المجلد وحده كل 10 دقائق: ما لم يُكتب فيه منذ 10 دقائق، والأقدم أولاً فوق `remux.temp_max_gb` (50GB). لا تمس أي مجلد آخر، وترفض التنظيف إن لم يكن في اسم المجلد كلمة `transcode`.

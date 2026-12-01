@@ -7,6 +7,9 @@
 //      portal), no real-time folder watching (unreliable on network shares), nothing written to the NAS,
 //      Arabic metadata first.
 //   4. Starts a library scan if anything was added.
+//   5. Route b (T043): Jellyfin's temporary folder for HLS moves to SA7_TRANSCODE_DIR (default
+//      F:\Sa7Temp\transcodes, an internal HDD, not the system SSD), created if missing; and Jellyfin
+//      deletes HLS segments already sent, where this version has that option.
 // Usage: node deploy\verify\jf-configure.mjs [--import] [--from=<old data folder>] [--dry-run]
 
 import fs from 'node:fs';
@@ -162,6 +165,25 @@ async function main() {
   if (added) {
     const ok = await act('start a library scan', async () => (await jfFetch('/Library/Refresh', { method: 'POST', token: key })).ok);
     if (ok) pass('Library scan started', 'the first scan of a large folder can take a while; posters arrive after it');
+  }
+
+  // ---------------------------------------------------------------- 5. route b temporary folder
+  heading('Route b temporary folder');
+  const tempDir = env.SA7_TRANSCODE_DIR || 'F:\\Sa7Temp\\transcodes';
+  const enc = await jfJson('/System/Configuration/encoding', { token: key });
+  const wantEnc = { TranscodingTempPath: tempDir };
+  // Only options this Jellyfin version has: nothing new is written into its settings.
+  if ('EnableSegmentDeletion' in enc) wantEnc.EnableSegmentDeletion = true;
+  const encDiff = Object.keys(wantEnc).filter((k) => JSON.stringify(enc[k]) !== JSON.stringify(wantEnc[k]));
+  if (!encDiff.length) {
+    pass('Temporary folder', `already ${tempDir}`);
+  } else {
+    const ok = await act(`set ${encDiff.map((k) => `${k} = ${wantEnc[k]}`).join(', ')} (was ${encDiff.map((k) => String(enc[k] ?? 'default')).join(', ')})`, async () => {
+      fs.mkdirSync(tempDir, { recursive: true });
+      const r = await jfFetch('/System/Configuration/encoding', { method: 'POST', token: key, body: { ...enc, ...wantEnc } });
+      return r.ok || (fail('Temporary folder', `HTTP ${r.status}`), false);
+    });
+    if (ok) pass('Temporary folder', `${tempDir}${'EnableSegmentDeletion' in wantEnc ? ', sent segments deleted' : ''}`);
   }
   return 0;
 }
