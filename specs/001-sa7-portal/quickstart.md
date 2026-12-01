@@ -197,3 +197,12 @@ Get-FileHash C:\Sa7Portal\data\apps\VLC-Android-*-arm64-v8a.apk -Algorithm SHA25
 5. للتأكد: `http://192.168.76.66:8088/api/vlc` يرد بـ `"available": true` والملفين (خلال 30 ثانية من وضعهما).
 
 - نسخة أحدث لاحقاً: ضعها بجانب القديمة، فالصفحة تعرض الأحدث من كل نوع، ثم احذف القديمة متى شئت.
+
+**4. التحقق ثم الجوالان** (T058): بعد الخطوات 1 إلى 3.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\Sa7Portal\deploy\verify\verify-us1.ps1 -Long
+```
+
+- يجرّب عبر Nginx كأنه جوال: الخطوات السابقة، والتصفح والبحث، وأعمال المكتبة من كل نوع (MP4، وMKV بصوت DTS أو AC-3، وAVI، وRMVB، وHEVC، وترجمة نصية، وشيلة) بقدرات أندرويد وآيفون، ويطلب كلاً منها فعلاً. و`-Long` يضيف دقيقتين لتجربة المسار ب بعد توقف أطول من 90 ثانية.
+- ينتهي بورقة الروابط `C:\Sa7Portal\logs\verify\us1-phones.txt`، ثم تُتّبع `deploy\verify\checklist-us1.md` على الجوالين.
