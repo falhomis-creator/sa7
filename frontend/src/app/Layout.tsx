@@ -1,0 +1,25 @@
+// T028 — The frame of every page: top bar, content, bottom bar on phones.
+import { Outlet, ScrollRestoration } from 'react-router';
+import { BottomNav } from './BottomNav';
+import { OfflineBanner } from './OfflineBanner';
+import { TopBar } from './TopBar';
+
+export function Layout() {
+  return (
+    <>
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-50 focus:rounded focus:bg-accent focus:px-3 focus:py-2 focus:text-accent-ink">
+        انتقل إلى المحتوى
+      </a>
+      <TopBar />
+      <OfflineBanner />
+      <main
+        id="main"
+        className="mx-auto max-w-7xl px-4 pt-[calc(var(--spacing-topbar)+env(safe-area-inset-top)+1rem)] pb-[calc(var(--spacing-bottomnav)+env(safe-area-inset-bottom)+1.5rem)] md:pb-10"
+      >
+        <Outlet />
+      </main>
+      <BottomNav />
+      <ScrollRestoration />
+    </>
+  );
+}

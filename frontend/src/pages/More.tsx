@@ -1,0 +1,28 @@
+// "More" page: everything that is not in the bottom bar. Items are enabled as their stories land.
+import { BUILD } from '../lib/api';
+
+const ITEMS = [
+  { label: 'مركز التحميل', note: 'برامج وتطبيقات للتحميل' },
+  { label: 'طلباتي', note: 'أفلام ومسلسلات طلبتها' },
+  { label: 'تحميل VLC', note: 'لتشغيل الصيغ القديمة' },
+  { label: 'المساعدة', note: 'كيف تشاهد وتحمّل' },
+];
+
+export default function More() {
+  return (
+    <div className="space-y-6">
+      <h1 className="text-xl font-bold">المزيد</h1>
+      <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+        {ITEMS.map((i) => (
+          <li key={i.label} className="flex items-center justify-between px-4 py-3.5">
+            <span>{i.label}</span>
+            <span className="text-sm text-faint">{i.note} · قريباً</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-center text-xs text-faint">
+        نسخة الواجهة <span dir="ltr">{BUILD}</span>
+      </p>
+    </div>
+  );
+}
