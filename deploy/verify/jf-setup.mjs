@@ -72,7 +72,7 @@ async function main() {
   try {
     admin = await jfJson('/Users/AuthenticateByName', { method: 'POST', body: { Username: adminName, Pw: adminPw } });
   } catch (e) {
-    fail('Admin sign-in', e.status === 401 ? 'wrong name or password' : e.message);
+    fail('Admin sign-in', e.status === 401 ? 'wrong name or password (check Caps Lock and that the keyboard is English; list names with: node deploy\\verify\\jf-users.mjs)' : e.message);
     return 1;
   }
   const at = admin.AccessToken;
