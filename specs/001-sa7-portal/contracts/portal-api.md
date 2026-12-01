@@ -313,7 +313,7 @@
   "stream": { "type": "hls", "url": "/s/AWgKCUMD…/index.m3u8", "mime": "application/vnd.apple.mpegurl" },
   "audio": [{ "index": 1, "lang": "ara", "label": "العربية", "selected": true }],
   "subtitles": [{
-    "index": 2, "lang": "ara", "label": "العربية", "default": true,
+    "index": 2, "lang": "ara", "label": "العربية", "default": true, "text": true,
     "vtt": "/s/AWgKCUMD…/sub/2.vtt", "srt": "/s/AWgKCUMD…/sub/2.srt"
   }],
   "external": {
@@ -334,6 +334,7 @@
 | `reasons` | لماذا هذا المسار، للتشخيص وللبلاغات: `direct`، `container`، `audio_codec`، `video_codec`، `bit_depth`، `image_subtitles`، `remux_cap`، `remux_disabled`، `prefer_external`، `unknown_streams`، `no_hls`، `audio_track`. ترتيبها ثابت: المشاكل بالترتيب `image_subtitles`، `video_codec`، `bit_depth`، `container`، `audio_codec`، `audio_track`، ثم واحد فقط من `no_hls` أو `remux_disabled` أو `remux_cap` إن منع المسارَ ب |
 | `stream.type` | `file` (المساران أ وج) أو `hls` (المسار ب) |
 | `external` | موجود دائماً، حتى في المسارين أ وب، لزر «افتح في VLC» (FR-106). الروابط فيه كاملة بالعنوان من رأس `Host` لأن VLC لا يفهم المسارات النسبية. `subtitle` يكون `null` بلا ترجمة نصية. |
+| `subtitles` | كل مسارات الترجمة في الملف. `text` = نصية (تُعرض في المتصفح، ولها `vtt` و`srt`)؛ الصورية `text: false` وروابطها `null`، والواجهة تعرضها بعبارة «تفتح في VLC» (FR-107). `default` = الترجمة المختارة (قاعدة الاختيار التلقائي أعلاه). *(`text` اعتُمد مع T042)* |
 | `next` | الحلقة التالية بـ `sort_key` ولو في الموسم التالي (FR-601)؛ `null` للفيلم وآخر حلقة |
 | `warnings` | `high_bitrate` (FR-108) |
 
