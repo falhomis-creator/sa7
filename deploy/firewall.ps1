@@ -19,6 +19,10 @@
   With -Undo it removes the two block rules and makes the removed allow rules again from the
   newest logs\firewall-removed-*.json.
 
+  It also lists every port that listens on the network, with its program, and says whether an allow
+  rule would keep it open if the firewall were on for the server's network types (read-only), so the
+  owner can decide about a firewall profile that is off.
+
   It never turns the firewall on or off, never touches port 8088/80, IIS (81, 8080), Oracle,
   AnyDesk, OSCastPro or any other rule. A firewall profile that is off is reported: rules do not
   apply there, and turning it on could close other services, so that is the owner's decision.
@@ -102,6 +106,49 @@ function Show-Listening([int]$Port, [string]$What, [bool]$LocalOnlyExpected) {
     if (-not $outside.Count) { Add-Check 'PASS' "Port $Port ($What) listens on the server itself only" ($l -join ', ') }
     elseif ($LocalOnlyExpected) { Add-Check 'WARN' "Port $Port ($What) listens on the network" "$($l -join ', '); expected 127.0.0.1 only (check SA7 settings); the block rule covers it" }
     else { Add-Check 'INFO' "Port $Port ($What) listens on every address" "$($l -join ', '); only the firewall keeps subscribers out" }
+}
+
+# ---------------------------------------------------------------- inventory helpers (read-only)
+
+# "Any", "8096", "5000-5010" (keywords such as RPC are not ports and never match).
+function Test-PortIn($List, [int]$Port) {
+    foreach ($x in @($List)) {
+        $t = [string]$x
+        if ($t -eq 'Any') { return $true }
+        if ($t -match '^(\d+)-(\d+)$') { if ($Port -ge [int]$Matches[1] -and $Port -le [int]$Matches[2]) { return $true } }
+        elseif ($t -match '^\d+$') { if ([int]$t -eq $Port) { return $true } }
+    }
+    return $false
+}
+
+# Every enabled inbound allow rule, with its protocol, ports and program, read in three bulk calls.
+function Get-AllowTable {
+    $t = @{}
+    foreach ($r in @(Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue)) {
+        $t[$r.Name] = [pscustomobject]@{ Name = $r.DisplayName; Profile = [string]$r.Profile; Protocol = 'Any'; Ports = @('Any'); Program = 'any' }
+    }
+    foreach ($f in @(Get-NetFirewallPortFilter -All -ErrorAction SilentlyContinue)) {
+        $x = $t[$f.InstanceID]
+        if ($x) { $x.Protocol = [string]$f.Protocol; $x.Ports = @(@($f.LocalPort) | ForEach-Object { [string]$_ }) }
+    }
+    foreach ($f in @(Get-NetFirewallApplicationFilter -All -ErrorAction SilentlyContinue)) {
+        $x = $t[$f.InstanceID]
+        if ($x -and $f.Program -and [string]$f.Program -ne 'Any') { $x.Program = [Environment]::ExpandEnvironmentVariables([string]$f.Program).ToLowerInvariant() }
+    }
+    return $t
+}
+
+# Allow rules that would let this listener in on one of the network types in use.
+function Find-Allow($Table, [string]$Proto, [int]$Port, [string]$ProgramPath, $Profiles) {
+    $prog = if ($ProgramPath) { $ProgramPath.ToLowerInvariant() } else { '' }
+    $num = if ($Proto -eq 'TCP') { '6' } else { '17' }
+    return @($Table.Values | Where-Object {
+        $r = $_
+        ($r.Protocol -eq 'Any' -or $r.Protocol -eq $Proto -or $r.Protocol -eq $num) -and
+        (Test-PortIn $r.Ports $Port) -and
+        ($r.Program -eq 'any' -or ($prog -and $r.Program -eq $prog)) -and
+        ($r.Profile -eq 'Any' -or @($Profiles | Where-Object { $r.Profile -match $_ }).Count -gt 0)
+    })
 }
 
 # ---------------------------------------------------------------- run
@@ -215,8 +262,44 @@ try {
         }
     }
 
-    # ------------------------------------------------------------ 5. result
-    Write-Step '5. Now'
+    # ------------------------------------------------------------ 5. inventory (read-only)
+    # What would stay open, and what would close, if the firewall were on for the network types the
+    # server's own networks use. Nothing here changes anything.
+    Write-Step '5. What listens on the network, and what the firewall would do with it'
+    $profilesInUse = @()
+    foreach ($c in @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)) {
+        $cat = [string]$c.NetworkCategory
+        if ($cat -eq 'DomainAuthenticated') { $cat = 'Domain' }
+        $profilesInUse += $cat
+        $on = @(Get-NetFirewallProfile -Name $cat -ErrorAction SilentlyContinue | Where-Object { [string]$_.Enabled -eq 'True' }).Count -gt 0
+        Add-Check $(if ($on) { 'INFO' } else { 'WARN' }) "Network '$($c.Name)' on $($c.InterfaceAlias)" "type $cat, firewall $(if ($on) { 'on' } else { 'OFF: nothing is filtered on it' })"
+    }
+    $profilesInUse = @($profilesInUse | Select-Object -Unique)
+    if (-not $profilesInUse.Count) { $profilesInUse = @('Private', 'Public') }
+    $table = Get-AllowTable
+    $listeners = @()
+    foreach ($l in @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue)) { $listeners += [pscustomobject]@{ Proto = 'TCP'; Port = [int]$l.LocalPort; Addr = [string]$l.LocalAddress; ProcId = [int]$l.OwningProcess } }
+    foreach ($l in @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue)) { $listeners += [pscustomobject]@{ Proto = 'UDP'; Port = [int]$l.LocalPort; Addr = [string]$l.LocalAddress; ProcId = [int]$l.OwningProcess } }
+    # loopback only cannot be reached from outside; 49152 and up are Windows' dynamic ports (RPC, replies)
+    $listeners = @($listeners | Where-Object { $_.Addr -ne '127.0.0.1' -and $_.Addr -ne '::1' -and $_.Port -lt 49152 })
+    $closing = 0
+    foreach ($g in @($listeners | Group-Object Proto, Port, ProcId | Sort-Object { $_.Group[0].Proto }, { $_.Group[0].Port })) {
+        $l = $g.Group[0]
+        $proc = Get-Process -Id $l.ProcId -ErrorAction SilentlyContinue
+        $who = if ($proc) { $proc.ProcessName } else { "pid $($l.ProcId)" }
+        $path = if ($proc) { [string]$proc.Path } else { '' }
+        $addrs = (@($g.Group | Select-Object -ExpandProperty Addr -Unique) -join ', ')
+        $what = "$($l.Proto) $($l.Port) $who ($addrs)"
+        if ($l.Proto -eq 'TCP' -and @($Locked | Where-Object { $_.Port -eq $l.Port }).Count) { Add-Check 'INFO' $what 'closed on purpose (T063)'; continue }
+        $allow = @(Find-Allow $table $l.Proto $l.Port $path $profilesInUse)
+        if ($allow.Count) { Add-Check 'INFO' $what ("stays open: " + ((@($allow | Select-Object -First 2) | ForEach-Object { "'$($_.Name)' [$($_.Profile)]" }) -join ', ')) }
+        else { $closing++; Add-Check 'WARN' $what "NO allow rule: would be CLOSED to the network if the firewall were on for $($profilesInUse -join '/')" }
+    }
+    if ($closing) { Add-Check 'INFO' 'Before turning the firewall on' "$closing listener(s) above would close; each needs an allow rule first if it must stay reachable (rules for Windows services by service name are not read here)" }
+    else { Add-Check 'INFO' 'Before turning the firewall on' 'every listener above already has an allow rule' }
+
+    # ------------------------------------------------------------ 6. result
+    Write-Step '6. Now'
     foreach ($lk in $Locked) {
         $b = Get-NetFirewallRule -DisplayName $lk.Name -ErrorAction SilentlyContinue
         if ($b -and $b.Enabled -eq 'True' -and $b.Action -eq 'Block') { Add-Check 'PASS' "Port $($lk.Port) closed to the network" "'$($lk.Name)'" }
