@@ -272,6 +272,24 @@ describe('lookAt', () => {
     expect(lookAt(path.join(liveDir, 'a.m3u8', 'x'))).toEqual({ kind: 'missing' }); // under a file
   });
 
+  it('a channel that just started is seen moving while its list fills (the first number stays 0)', () => {
+    const filling = (n: number) => writeFileSync(path.join(liveDir, 'new.m3u8'), `#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n${Array.from({ length: n }, (_, i) => `#EXTINF:10.0,\nnew_${i}.ts\n`).join('')}`);
+    filling(1);
+    expect(lookAt(path.join(liveDir, 'new.m3u8'))).toMatchObject({ marker: 0 });
+    filling(4);
+    expect(lookAt(path.join(liveDir, 'new.m3u8'))).toMatchObject({ marker: 3 });
+    addChannel('جديدة', 'new.m3u8');
+    filling(2);
+    look();
+    filling(6);
+    look();
+    expect(state()).toMatchObject({ status: 'ok', seq: 5, fails: 0 });
+    // full list: from here the first number moves and the count stays
+    writeFileSync(path.join(liveDir, 'new.m3u8'), `#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n${Array.from({ length: 6 }, (_, i) => `#EXTINF:10.0,\nnew_${i + 1}.ts\n`).join('')}`);
+    look();
+    expect(state()).toMatchObject({ status: 'ok', seq: 6, fails: 0 });
+  });
+
   it('a master playlist is judged by the first quality it lists, once', () => {
     const master = (name: string, ...lines: string[]) => writeFileSync(path.join(liveDir, name), ['#EXTM3U', ...lines, ''].join('\r\n'));
     master('m.m3u8', '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720', '# a note', 'm_720.m3u8', '#EXT-X-STREAM-INF:BANDWIDTH=800000', 'm_360.m3u8');

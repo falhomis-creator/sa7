@@ -177,11 +177,32 @@ async function entered() {
     else if (age === null || age > CHECK_FRESH_S) fail(`${what}: the checker`, `no look ${age === null ? 'yet' : `for ${age} s`}: it runs inside Sa7Backend every minute (see logs\\sync.log)`);
     else fail(`${what}: the checker`, `no verdict after ${Math.round(VERDICT_WAIT_MS / 1000)} s (state "${c.status}")`);
   }
+  encoderStatus();
   const me = await admin('/api/admin/me');
   const open = me.json?.alerts?.channelsDown;
   if (me.status === 200 && typeof open === 'number') info('Alerts open in the panel', open ? `${open}: see /admin/channels (the "seen" button closes them)` : 'none');
   else fail('GET /api/admin/me', `HTTP ${me.status}; no alerts.channelsDown`);
   return { channels: shown(), local: shown().filter(isLocal) };
+}
+
+/** What the live encoder (service Sa7Live, deploy/live/encoder.mjs) says of itself, when it is the one writing the channels. */
+function encoderStatus() {
+  const file = path.join(ROOT, 'data', 'live-status.json');
+  if (!fs.existsSync(file)) return info('The live encoder (Sa7Live)', 'not installed: the channels are written by another program (deploy\\live\\install-live.ps1)');
+  let st;
+  try {
+    st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    return warn('The live encoder (Sa7Live)', `data\\live-status.json cannot be read: ${e.message}`);
+  }
+  const age = ageS(st.updatedAt);
+  if (st.stopping || age === null || age > 60) return warn('The live encoder (Sa7Live)', `not running: its last word is ${age ?? '?'} s old${st.stopping ? ' and says it was stopped' : ''}`);
+  for (const c of st.channels ?? []) {
+    if (c.state === 'disabled') continue;
+    const detail = `${c.state}${c.pid ? ` (pid ${c.pid})` : ''}, ${c.restarts} restart(s) since the service started${c.lastExit ? `; last end: ${c.lastExit.reason} after ${c.lastExit.ranS} s` : ''}`;
+    if (c.state === 'running') info(`The live encoder: ${c.name}`, detail);
+    else warn(`The live encoder: ${c.name}`, detail);
+  }
 }
 
 // ---------------------------------------------------------------- 3. what a phone gets

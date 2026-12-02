@@ -57,6 +57,11 @@ try {
         else { Add-Check 'FAIL' $id "state $($s.State)" }
     }
 
+    $live = Get-ServiceInfo 'Sa7Live'
+    if (-not $live) { Add-Check 'INFO' 'Sa7Live' 'not registered: the channels are written by another program (deploy\live\install-live.ps1)' }
+    elseif ($live.State -eq 'Running') { Add-Check 'PASS' 'Sa7Live' "running, start $($live.StartMode)" }
+    else { Add-Check 'FAIL' 'Sa7Live' "state $($live.State): the channels are not being written" }
+
     $Port = Get-PublicPort $P.EnvFile
     $args4 = @((Join-Path $PSScriptRoot 'us4.mjs'), '--port', "$Port", '--watch', "$Watch", '--expect', "$Expect")
     if ($Viewers -gt 0) {

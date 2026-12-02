@@ -1,0 +1,27 @@
+{
+  "ffmpeg": "C:\\Windows\\bioslib86\\libx\\ffmpeg2.exe",
+  "dir": "C:\\media\\30-11-2025\\live",
+  "defaults": {
+    "width": 750,
+    "height": 480,
+    "videoMinK": 400,
+    "videoMaxK": 600,
+    "videoBufK": 550,
+    "audioK": 128,
+    "preset": "veryfast",
+    "segmentS": 10,
+    "listSize": 6
+  },
+  "channels": [
+    {
+      "name": "live1",
+      "video": "PUT THE VIDEO DEVICE OF CHANNEL 1 HERE (node deploy\\live\\encoder.mjs --devices)",
+      "audio": "PUT THE AUDIO DEVICE OF CHANNEL 1 HERE"
+    },
+    {
+      "name": "live2",
+      "video": "PUT THE VIDEO DEVICE OF CHANNEL 2 HERE",
+      "audio": "PUT THE AUDIO DEVICE OF CHANNEL 2 HERE"
+    }
+  ]
+}

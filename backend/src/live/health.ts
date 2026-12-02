@@ -2,7 +2,7 @@
 //
 // Every minute it looks at the playlist of each channel that is a file in the live folder:
 //   - the file is not there                       -> "missing"
-//   - its media sequence moved since the last look -> "ok"
+//   - its newest segment's number moved since the last look -> "ok"
 //   - it did not move in two looks in a row        -> "stalled" (the program writing it has stopped)
 // A playlist is rewritten with every segment, a few seconds apart, so a whole minute without a new
 // sequence already means a stop; two looks keep one slow moment from raising an alarm.
@@ -67,8 +67,8 @@ export function firstVariant(text: string): string | null {
 }
 
 /**
- * The marker that moves while a channel runs: #EXT-X-MEDIA-SEQUENCE, or without that tag the second
- * the file was last written. A playlist that says it has ended (#EXT-X-ENDLIST) is found but ended.
+ * The marker that moves while a channel runs: the number of its newest segment (#EXT-X-MEDIA-SEQUENCE
+ * plus the segments after the first), or without that tag the second the file was last written. A playlist that says it has ended (#EXT-X-ENDLIST) is found but ended.
  * A master playlist is followed once to its first quality; a quality that is missing is a channel
  * that is missing.
  */
@@ -86,7 +86,10 @@ export function lookAt(file: string, follow = true): Look {
   const variant = follow ? firstVariant(text) : null;
   if (variant) return lookAt(path.join(path.dirname(file), variant), false);
   const m = /^#EXT-X-MEDIA-SEQUENCE:\s*(\d{1,15})\s*$/m.exec(text);
-  return { kind: 'found', marker: m ? Number(m[1]) : mtime, ended: /^#EXT-X-ENDLIST\s*$/m.test(text) };
+  // the number of the newest segment, not of the first: while a channel that just started fills its
+  // list (a minute with six segments of ten seconds) the first number stays where it is
+  const segments = text.split(/\r?\n/).filter((l) => l.trim() !== '' && !l.trim().startsWith('#')).length;
+  return { kind: 'found', marker: m ? Number(m[1]) + Math.max(segments, 1) - 1 : mtime, ended: /^#EXT-X-ENDLIST\s*$/m.test(text) };
 }
 
 export interface CheckResult {
