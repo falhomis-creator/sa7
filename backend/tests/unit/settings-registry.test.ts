@@ -1,0 +1,123 @@
+// T070 — settings/registry.ts: the same keys, defaults and ranges as data-model.md, and every reader
+// in the backend takes exactly what the registry lets through (so what the owner saves is what runs).
+
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { readNewDays } from '../../src/catalog/badges.js';
+import { openDatabase, type Db } from '../../src/db/db.js';
+import { migrate } from '../../src/db/migrate.js';
+import { SyncScheduler } from '../../src/jellyfin/schedule.js';
+import { readRateSettings } from '../../src/playback/rate.js';
+import { crossCheck, REGISTRY, SETTINGS } from '../../src/settings/registry.js';
+import { readStreamPolicy } from '../../src/stream/authorize.js';
+import type { CatalogSync } from '../../src/jellyfin/sync.js';
+
+const DOC = readFileSync(path.resolve(import.meta.dirname, '../../../specs/001-sa7-portal/data-model.md'), 'utf8');
+
+/** The rows of "سجل الإعدادات": key, default (as written), range (as written), reload. */
+function docRows(): { key: string; def: string; range: string; reload: boolean }[] {
+  const start = DOC.indexOf('**سجل الإعدادات**');
+  const table = DOC.slice(start, DOC.indexOf('\n\n**', start + 10));
+  return table
+    .split('\n')
+    .filter((l) => /^\| `[a-z_.]+` \|/.test(l))
+    .map((l) => {
+      const c = l.split('|').map((x) => x.trim());
+      return { key: (c[1] as string).replace(/`/g, ''), def: c[2] as string, range: c[3] as string, reload: (c[5] as string).includes('نعم') };
+    });
+}
+
+describe('the registry and data-model.md', () => {
+  const rows = docRows();
+  it('the same keys, in the same order', () => {
+    expect(rows.length).toBeGreaterThan(20);
+    expect(SETTINGS.map((d) => d.key)).toEqual(rows.map((r) => r.key));
+  });
+  it('the same defaults', () => {
+    for (const r of rows) {
+      const d = REGISTRY.get(r.key);
+      if (r.key === 'live.dir') expect(d?.default).toBeNull(); // from .env (SA7_LIVE_DIR)
+      else if (r.key === 'stream.blocked_agents') expect(d?.default).toEqual(JSON.parse(/`(\[.*\])`/.exec(DOC.slice(DOC.indexOf('**قائمة الحظر الأولية**')))?.[1] as string));
+      else expect(d?.default, r.key).toEqual(JSON.parse(r.def.replace(/`/g, '')));
+    }
+  });
+  it('the same numeric ranges, and the same keys need a reload', () => {
+    for (const r of rows) {
+      const d = REGISTRY.get(r.key);
+      expect(d?.reload, r.key).toBe(r.reload);
+      const m = /^([\d.]+)–([\d.]+)/.exec(r.range);
+      if (m) {
+        expect([d?.min, d?.max], r.key).toEqual([Number(m[1]), Number(m[2])]);
+        if (d?.default !== null && typeof d?.default === 'number') {
+          expect(d.check(Number(m[1])).ok, `${r.key} min`).toBe(true);
+          expect(d.check(Number(m[2])).ok, `${r.key} max`).toBe(true);
+        }
+      }
+    }
+  });
+  it('every default passes its own check', () => {
+    for (const d of SETTINGS) if (d.default !== null) expect(d.check(d.default).ok, d.key).toBe(true);
+  });
+});
+
+describe('the readers take what the registry lets through, and nothing else', () => {
+  const fresh = () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    return db;
+  };
+  const scheduler = (db: Db) => new SyncScheduler({} as CatalogSync, db);
+  const readers: Record<string, (db: Db) => unknown> = {
+    'stream.rate_factor': (db) => readRateSettings(db).factor,
+    'stream.rate_min_kbps': (db) => readRateSettings(db).minKbps,
+    'stream.rate_max_kbps': (db) => readRateSettings(db).maxKbps,
+    'stream.burst_kb': (db) => readRateSettings(db).burstKb,
+    'stream.remux_max_sessions': (db) => readStreamPolicy(db).remuxMax,
+    'stream.blocked_agents': (db) => readStreamPolicy(db).blockedAgents,
+    'maintenance.enabled': (db) => readStreamPolicy(db).maintenance,
+    'badges.new_days': readNewDays,
+    'sync.interval_min': (db) => scheduler(db).settings().intervalMin,
+    'sync.nightly_at': (db) => scheduler(db).settings().nightlyAt,
+  };
+  const candidates = (key: string): unknown[] => {
+    const d = REGISTRY.get(key);
+    const base: unknown[] = ['5', null, true, false, [], {}, -1, 0, 1, 1.5, 2.5, 7, 64, 255, 256, 4096, 4097, 20480, 20481, 65536, 65537, '04:00', '24:00', '4:00', 'x'];
+    if (d?.min !== undefined && d.max !== undefined && typeof d.default === 'number') base.push(d.min, d.max, d.min - 1, d.max + 1, d.min - 0.5, d.max + 0.5);
+    if (key === 'stream.blocked_agents') base.push(['wget', 'aria2'], ['x'], ['a'.repeat(60)], ['a'.repeat(61)], Array.from({ length: 200 }, (_, i) => `agent${i}`), Array.from({ length: 201 }, (_, i) => `agent${i}`));
+    return base;
+  };
+  for (const [key, read] of Object.entries(readers)) {
+    it(key, () => {
+      const d = REGISTRY.get(key);
+      expect(d).toBeDefined();
+      for (const v of candidates(key)) {
+        const db = fresh();
+        db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(key, JSON.stringify(v));
+        const r = d?.check(v);
+        const got = read(db);
+        if (r?.ok) {
+          const want = key === 'stream.blocked_agents' ? [...new Set((r.value as string[]).map((a) => a.toLowerCase()))] : r.value;
+          expect(got, `${key} = ${JSON.stringify(v)} is saved, so it must run`).toEqual(want);
+        } else {
+          // refused by the registry: the reader must not run it either (it falls back to the default)
+          const def = key === 'stream.blocked_agents' ? d?.default : d?.default;
+          if (JSON.stringify(got) !== JSON.stringify(def)) {
+            // a reader may be more lenient only for values the registry would store differently (rounding)
+            expect.fail(`${key} = ${JSON.stringify(v)}: refused by the registry, but the reader runs ${JSON.stringify(got)}`);
+          }
+        }
+        db.close();
+      }
+    });
+  }
+});
+
+describe('checks between keys', () => {
+  it('the speed floor may not be above its ceiling', () => {
+    const v: Record<string, unknown> = { 'stream.rate_min_kbps': 3000, 'stream.rate_max_kbps': 2048 };
+    expect(Object.keys(crossCheck((k) => v[k]))).toEqual(['stream.rate_min_kbps']);
+    v['stream.rate_max_kbps'] = 3000;
+    expect(crossCheck((k) => v[k])).toEqual({});
+  });
+});

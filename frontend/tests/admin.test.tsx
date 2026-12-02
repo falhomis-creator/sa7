@@ -181,7 +181,7 @@ describe('the panel', () => {
     const router = renderAt('/admin');
     const nav = await screen.findByRole('navigation', { name: 'أقسام الإدارة' });
     expect([...nav.querySelectorAll('a')].map((a) => a.textContent)).toEqual(ADMIN_PAGES.map((p) => p.label));
-    for (const p of ADMIN_PAGES.filter((x) => x.path !== 'sections')) {
+    for (const p of ADMIN_PAGES.filter((x) => !['sections', 'protection'].includes(x.path))) {
       await act(() => router.navigate(`/admin/${p.path}`));
       expect(screen.getByRole('heading', { name: p.label })).toBeTruthy();
       expect(screen.getByText(new RegExp(p.task))).toBeTruthy();
@@ -218,8 +218,8 @@ describe('the panel', () => {
 
   it('a session that ends while the panel is open (401 on any admin call) brings the sign-in page back', async () => {
     const s = signedIn();
-    renderAt('/admin/protection');
-    await screen.findByRole('heading', { name: 'الحماية والسرعة' });
+    renderAt('/admin/scan');
+    await screen.findByRole('heading', { name: 'تحديث المكتبة' });
     s.end();
     await act(async () => {
       await expect(adminApi.get('/api/admin/settings')).rejects.toBeInstanceOf(ApiError);

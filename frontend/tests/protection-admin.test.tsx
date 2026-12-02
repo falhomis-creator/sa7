@@ -1,0 +1,164 @@
+// T070 — The "الحماية والسرعة" admin page (FR-301, FR-303; contract 6.4).
+import { QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mbps } from '../src/admin/Protection';
+import { routes } from '../src/app/router';
+import { makeQueryClient } from '../src/lib/queryClient';
+
+const AGENTS = ['wget', 'idm/', 'aria2'];
+const META = {
+  'stream.rate_factor': { default: 1.5, min: 1, max: 4, unit: 'x', reload: false, since: null },
+  'stream.rate_min_kbps': { default: 256, min: 64, max: 4096, unit: 'KB/s', reload: false, since: null },
+  'stream.rate_max_kbps': { default: 2048, min: 256, max: 20480, unit: 'KB/s', reload: false, since: null },
+  'stream.burst_kb': { default: 4096, min: 0, max: 65536, unit: 'KB', reload: false, since: null },
+  'stream.conn_per_client': { default: 3, min: 1, max: 10, unit: 'connections', reload: true, since: 'T071' },
+  'stream.remux_max_sessions': { default: 10, min: 0, max: 40, unit: 'sessions', reload: false, since: null },
+  'stream.blocked_agents': { default: AGENTS, min: 0, max: 200, unit: null, reload: false, since: null },
+};
+let values: Record<string, unknown>;
+let calls: { url: string; method: string; body: unknown }[];
+let reply: ((body: { changes: Record<string, unknown> }) => Response) | null;
+let auditItems: unknown[];
+
+const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
+beforeEach(() => {
+  values = { 'stream.rate_factor': 1.5, 'stream.rate_min_kbps': 256, 'stream.rate_max_kbps': 2048, 'stream.burst_kb': 4096, 'stream.conn_per_client': 3, 'stream.remux_max_sessions': 10, 'stream.blocked_agents': ['wget', 'idm/'] };
+  calls = [];
+  reply = null;
+  auditItems = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init: RequestInit = {}) => {
+      const method = init.method ?? 'GET';
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, body });
+      if (url === '/api/admin/me') return json({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 0 } });
+      if (url === '/api/admin/settings' && method === 'GET') return json({ values, meta: META });
+      if (url.startsWith('/api/admin/settings/audit')) return json({ items: auditItems });
+      if (url === '/api/admin/settings' && method === 'PUT') {
+        if (reply) return reply(body);
+        // like the registry: the list stored trimmed, in lower case
+        const clean = { ...body.changes };
+        if (Array.isArray(clean['stream.blocked_agents'])) clean['stream.blocked_agents'] = (clean['stream.blocked_agents'] as string[]).map((a) => a.trim().toLowerCase());
+        values = { ...values, ...clean };
+        auditItems = Object.entries(body.changes).map(([key, v]) => ({ changedAt: '2026-12-02T02:00:00.000Z', key, oldValue: null, newValue: v, result: 'applied', message: null, admin: 'fares' }));
+        return json({ applied: Object.keys(body.changes), reloaded: false, values });
+      }
+      return json({ error: { code: 'NOT_FOUND', message: 'x', details: null } }, 404);
+    }),
+  );
+});
+afterEach(() => vi.unstubAllGlobals());
+
+async function open() {
+  render(
+    <QueryClientProvider client={makeQueryClient()}>
+      <RouterProvider router={createMemoryRouter(routes, { initialEntries: ['/admin/protection'] })} />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole('form', { name: 'الحماية والسرعة' });
+}
+const field = (label: string) => screen.getByLabelText(new RegExp(label)) as HTMLInputElement;
+const saveBtn = () => screen.getByRole('button', { name: /حفظ/ }) as HTMLButtonElement;
+const puts = () => calls.filter((c) => c.method === 'PUT');
+
+describe('the form', () => {
+  it('shows the values in effect, their ranges and units, and the speed in megabits', async () => {
+    await open();
+    expect(field('سقف سرعة المشاهدة').value).toBe('2048');
+    expect(field('معامل السرعة').value).toBe('1.5');
+    expect(screen.getByText('256–20480 كيلوبايت/ث')).toBeTruthy();
+    expect(screen.getByText(/≈ 16 ميجابت\/ث/)).toBeTruthy();
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('wget\nidm/');
+    expect(saveBtn().disabled).toBe(true);
+  });
+
+  it('a key not in use yet is shown disabled with its task', async () => {
+    await open();
+    expect(field('الاتصالات لكل مشترك').disabled).toBe(true);
+    expect(screen.getByText('يُفعَّل مع T071.')).toBeTruthy();
+  });
+
+  it('sends only what changed, then shows the saved values and the log', async () => {
+    await open();
+    fireEvent.change(field('سقف سرعة المشاهدة'), { target: { value: '3072' } });
+    fireEvent.change(field('معامل السرعة'), { target: { value: '1.50' } }); // the same number
+    expect(screen.getByText(/تغييرات لم تُحفظ: سقف سرعة المشاهدة$/)).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'wget\n  idm/ \n\nFDM/' } });
+    fireEvent.click(saveBtn());
+    expect((await screen.findByRole('status')).textContent).toContain('حُفظ');
+    expect(puts()).toEqual([{ url: '/api/admin/settings', method: 'PUT', body: { changes: { 'stream.rate_max_kbps': 3072, 'stream.blocked_agents': ['wget', 'idm/', 'FDM/'] } } }]);
+    const log = await screen.findByRole('table');
+    expect(within(log).getByText('سقف سرعة المشاهدة')).toBeTruthy();
+    expect(within(log).getAllByText('طُبّق')).toHaveLength(2);
+    expect(field('سقف سرعة المشاهدة').value).toBe('3072');
+    // the form starts again from what the server saved (cleaned), so nothing shows as unsaved
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('wget\nidm/\nfdm/');
+    expect(screen.queryByText(/تغييرات لم تُحفظ/)).toBeNull();
+    expect(saveBtn().disabled).toBe(true);
+  });
+
+  it('a field the server refuses: the reason under that field, nothing saved, the values as typed', async () => {
+    reply = () => json({ error: { code: 'VALIDATION', message: 'تحقق من القيم المدخلة.', details: { 'stream.rate_min_kbps': 'not above stream.rate_max_kbps (2048)' } } }, 422);
+    await open();
+    fireEvent.change(field('أدنى سرعة'), { target: { value: '3000' } });
+    fireEvent.click(saveBtn());
+    expect((await screen.findByRole('alert')).textContent).toContain('لم يُحفظ شيء');
+    expect(screen.getByText('not above stream.rate_max_kbps (2048)')).toBeTruthy();
+    expect(field('أدنى سرعة').getAttribute('aria-invalid')).toBe('true');
+    expect(field('أدنى سرعة').value).toBe('3000');
+  });
+
+  it('nginx refusing (T071): its output shown, nothing saved', async () => {
+    reply = () => json({ error: { code: 'NGINX_REJECTED', message: 'رُفض الإعداد ولم يُطبَّق.', details: { output: 'nginx: [emerg] something' } } }, 422);
+    await open();
+    fireEvent.change(field('جلسات التحويل الخفيف'), { target: { value: '12' } });
+    fireEvent.click(saveBtn());
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('بقي السابق يعمل');
+    expect(alert.textContent).toContain('nginx: [emerg] something');
+  });
+
+  it('an empty or non-number field is not sent', async () => {
+    await open();
+    fireEvent.change(field('الدفعة الأولى السريعة'), { target: { value: '' } });
+    fireEvent.click(saveBtn());
+    expect(await screen.findByText('اكتب رقماً.')).toBeTruthy();
+    expect(puts()).toEqual([]);
+  });
+
+  it('the first list comes back with one button', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'إرجاع القائمة الأولى' }));
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(AGENTS.join('\n'));
+    expect(screen.getByText('3 برنامجاً (حتى 200، كل سطر 2–60 حرفاً)')).toBeTruthy();
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ changes: { 'stream.blocked_agents': AGENTS } });
+  });
+
+  it('the log says when nothing was changed yet, and shows refusals with their reason', async () => {
+    await open();
+    expect(await screen.findByText(/لم يُغيَّر شيء بعد/)).toBeTruthy();
+  });
+});
+
+describe('the log', () => {
+  it('refused and rolled-back saves with their reason', async () => {
+    auditItems = [
+      { changedAt: '2026-12-02T02:00:00.000Z', key: 'stream.conn_per_client', oldValue: 3, newValue: 4, result: 'rolled_back', message: 'nginx: [emerg] x', admin: 'fares' },
+      { changedAt: '2026-12-02T01:00:00.000Z', key: 'stream.blocked_agents', oldValue: null, newValue: ['a', 'b'], result: 'rejected', message: 'each entry 2 to 60 characters', admin: 'fares' },
+    ];
+    await open();
+    const log = await screen.findByRole('table');
+    expect(within(log).getByText('رُفض من Nginx وأُعيد السابق')).toBeTruthy();
+    expect(within(log).getByText('nginx: [emerg] x')).toBeTruthy();
+    expect(within(log).getByText('الافتراضي → 2 برنامجاً')).toBeTruthy();
+  });
+});
+
+it('mbps', () => {
+  expect([mbps(2048), mbps(256), mbps(100)]).toEqual(['≈ 16 ميجابت/ث', '≈ 2 ميجابت/ث', '≈ 0.8 ميجابت/ث']);
+});
