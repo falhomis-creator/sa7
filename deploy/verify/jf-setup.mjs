@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pass, fail, warn, info, heading, finish, prompt, readEnv, setEnv, jfJson, jfFetch, JF_URL } from './lib/common.mjs';
+import { PORTAL_POLICY as POLICY } from './lib/portal-policy.mjs';
 
 const GATE = 'jf-setup';
 const opt = (n, d) => {
@@ -21,34 +22,6 @@ const opt = (n, d) => {
 const PORTAL_NAME = opt('name', 'sa7-portal');
 const KEY_APP = 'Sa7Portal';
 
-// The portal account may only play. Everything below is forced on every run.
-const POLICY = {
-  IsAdministrator: false,
-  IsHidden: true, // not shown on the Jellyfin login screen
-  IsDisabled: false,
-  EnableMediaPlayback: true,
-  EnableAudioPlaybackTranscoding: true, // path B: convert audio only
-  EnableVideoPlaybackTranscoding: false, // never re-encode video
-  EnablePlaybackRemuxing: true, // path B: change the container
-  EnableContentDownloading: false,
-  EnableSyncTranscoding: false,
-  EnableMediaConversion: false,
-  EnableContentDeletion: false,
-  EnableContentDeletionFromFolders: [],
-  EnableAllFolders: true,
-  EnableAllChannels: false,
-  EnableLiveTvAccess: false,
-  EnableLiveTvManagement: false,
-  EnableRemoteControlOfOtherUsers: false,
-  EnableSharedDeviceControl: false,
-  EnablePublicSharing: false,
-  EnableSubtitleManagement: false,
-  EnableLyricManagement: false,
-  EnableCollectionManagement: false,
-  EnableUserPreferenceAccess: false,
-  EnableRemoteAccess: true, // the backend connects from 127.0.0.1, this only avoids surprises
-  ForceRemoteSourceTranscoding: false,
-};
 
 const randomPassword = () => crypto.randomBytes(24).toString('base64url'); // 32 chars
 
