@@ -6,6 +6,8 @@
 //   3. Every library: no trickplay or chapter images (heavy daily work on an 80 TB NAS, not used by the
 //      portal), no real-time folder watching (unreliable on network shares), nothing written to the NAS,
 //      Arabic metadata first, and series in two folders not merged into one (T058d).
+//      Clip and audio libraries (homevideos, music) also work from the files alone: no internet data,
+//      no picture cut out of the video by ffmpeg (lib/library-options.mjs). Films and series: as before.
 //   4. Starts a library scan if anything was added.
 //   5. Route b (T043): Jellyfin's temporary folder for HLS moves to SA7_TRANSCODE_DIR (default
 //      F:\Sa7Temp\transcodes, an internal HDD, not the system SSD), created if missing; and Jellyfin
@@ -15,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pass, fail, warn, info, heading, finish, readEnv, jfJson, jfFetch, JF_URL } from './lib/common.mjs';
-import { LIBRARY_OPTIONS } from './lib/library-options.mjs';
+import { LIBRARY_OPTIONS, describeSources, isLocalOnly, optionsDiff, optionsFor } from './lib/library-options.mjs';
 
 const GATE = 'jf-configure';
 const args = process.argv.slice(2);
@@ -130,18 +132,42 @@ async function main() {
   }
 
   // ---------------------------------------------------------------- 3. options on every library
+  // Clip and audio libraries also get "files only" (lib/library-options.mjs): for those the item
+  // types and fetcher names are asked from Jellyfin once per kind.
+  const availableByKind = new Map();
+  const available = async (kind) => {
+    if (!isLocalOnly(kind)) return [];
+    if (!availableByKind.has(kind)) {
+      let types = [];
+      try {
+        types = (await jfJson(`/Libraries/AvailableOptions?libraryContentType=${encodeURIComponent(kind)}&isNewLibrary=false`, { token: key })).TypeOptions ?? [];
+      } catch (e) {
+        warn(`Item types of "${kind}" libraries`, `Jellyfin did not give them (${e.message})`);
+      }
+      availableByKind.set(kind, types);
+    }
+    return availableByKind.get(kind);
+  };
   for (const l of libs) {
+    const kind = l.CollectionType ?? 'mixed';
     const cur = l.LibraryOptions || {};
-    const diff = Object.keys(LIBRARY_OPTIONS).filter((k) => JSON.stringify(cur[k]) !== JSON.stringify(LIBRARY_OPTIONS[k]));
+    const types = await available(kind);
+    if (isLocalOnly(kind) && !types.length) {
+      // Not a failure of the whole run: jf-libraries.mjs checks the libraries of its own batch and
+      // stops before a scan if one of them is not as wanted.
+      warn(`Options "${l.Name}"`, `no item types learned for "${kind}": internet data and picture cutting were NOT switched off`);
+    }
+    const wanted = optionsFor(kind, types, cur);
+    const diff = optionsDiff(kind, cur, wanted);
     if (!diff.length) {
-      pass(`Options "${l.Name}"`, 'already as wanted');
+      pass(`Options "${l.Name}"`, `already as wanted; ${describeSources(kind, wanted)}`);
       continue;
     }
     const ok = await act(`update options of "${l.Name}": ${diff.join(', ')}`, async () => {
-      const r = await jfFetch('/Library/VirtualFolders/LibraryOptions', { method: 'POST', token: key, body: { Id: l.ItemId, LibraryOptions: { ...cur, ...LIBRARY_OPTIONS } } });
+      const r = await jfFetch('/Library/VirtualFolders/LibraryOptions', { method: 'POST', token: key, body: { Id: l.ItemId, LibraryOptions: wanted } });
       return r.ok || (fail(`Options "${l.Name}"`, `HTTP ${r.status}`), false);
     });
-    if (ok) pass(`Options "${l.Name}"`, 'no trickplay/chapter images, no folder watching, nothing written to the NAS, Arabic metadata, series in two folders not merged');
+    if (ok) pass(`Options "${l.Name}"`, `changed: ${diff.join(', ')}; no trickplay/chapter images, no folder watching, nothing written to the NAS; ${describeSources(kind, wanted)}`);
   }
 
   // ---------------------------------------------------------------- 4. scan

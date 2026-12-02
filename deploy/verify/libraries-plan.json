@@ -1,5 +1,5 @@
 {
-  "about": "The owner's approved plan of Jellyfin libraries (portal sections), 2026-12-01: specs/001-sa7-portal/libraries-plan.md. Batches 1 to 3: done (3 was a sample of the Indian series). Batches 4 to 9, written 2026-12-02 after the inventory of the NAS: the series libraries. A path is \"share/folder/folder\" (one folder), or {each, except}: every folder inside that folder except the named ones, so a year or category folder added on the NAS later shows up at the next dry run. In a series library every path is a folder whose own folders are the series. The Ramadan library is created in batch 5 with its first folders and gets the rest in batch 6: created in one go, its 40 or so long paths come close to the longest address Jellyfin accepts. Left out by the owner until he reorganises them: three long series directly under the Arabic series folder, and the two season folders of Wadi al-Dhiab. The audio and clip libraries come as later batches (their options first). Paths are relative to \\\\<host>\\ and resolved on the server (tatweel, hidden direction marks and extra spaces in folder names do not matter; hamza and other letters do). Run by deploy/verify/jf-libraries.mjs, one batch at a time.",
+  "about": "The owner's approved plan of Jellyfin libraries (portal sections), 2026-12-01: specs/001-sa7-portal/libraries-plan.md. Batches 1 to 3: done (3 was a sample of the Indian series). Batches 4 to 9, written 2026-12-02 after the inventory of the NAS: the series libraries. A path is \"share/folder/folder\" (one folder), or {each, except}: every folder inside that folder except the named ones, so a year or category folder added on the NAS later shows up at the next dry run. In a series library every path is a folder whose own folders are the series. The Ramadan library is created in batch 5 with its first folders and gets the rest in batch 6: created in one go, its 40 or so long paths come close to the longest address Jellyfin accepts. Left out by the owner until he reorganises them: three long series directly under the Arabic series folder, and the two season folders of Wadi al-Dhiab. Batches 10 to 12, written 2026-12-02 and waiting for the owner's approval: the Islamic audio (music), the clip libraries (homevideos), and last the guarded experiment of the filmed shilat, a clip library on the folders of two audio libraries (\"shares\": allowed to use the folders of the libraries it names; their audio is counted before and after). Clip and audio libraries work from the files alone (deploy/verify/lib/library-options.mjs). Paths are relative to \\\\<host>\\ and resolved on the server (tatweel, hidden direction marks and extra spaces in folder names do not matter; hamza and other letters do). Run by deploy/verify/jf-libraries.mjs, one batch at a time.",
   "host": "192.168.50.233",
   "batches": {
     "1": [
@@ -43,6 +43,20 @@
       {"name": "البرامج التلفزيونية", "type": "tvshows", "paths": [{"each": "sa7-05/SA7/sa7/البرأمج التلفزيونية"}, "sa7-05/SA7/قسم المواهب والمبدعين"]},
       {"name": "يوتيوب", "type": "tvshows", "paths": ["sa7-05/SA7/sa7/Youtube"]},
       {"name": "الدورات التعليمية", "type": "tvshows", "paths": ["sa7-05/SA7/قسم الدورات التعليمية", "sa7-05/SA7/قسم المكتبة التعلمية"]}
+    ],
+    "10": [
+      {"name": "المكتبة الإسلامية (صوتيات)", "type": "music", "paths": [{"each": "sa7-05/SA7/sa7/المكتبة الاسلامية", "except": ["التجويد", "محاظرات وبرامج", "تعليم الاطفال"]}]}
+    ],
+    "11": [
+      {"name": "المكتبة الإسلامية (مرئيات)", "type": "homevideos", "paths": ["sa7-05/SA7/sa7/المكتبة الاسلامية/التجويد", "sa7-05/SA7/sa7/المكتبة الاسلامية/محاظرات وبرامج", "sa7-05/SA7/sa7/المكتبة الاسلامية/تعليم الاطفال"]},
+      {"name": "كوميديا وترفيه", "type": "homevideos", "paths": ["sa7-05/SA7/sa7/كوميديا و ترفيه"]},
+      {"name": "القسم اليمني", "type": "homevideos", "paths": ["sa7-05/SA7/القسم اليمني"]},
+      {"name": "تيك توك", "type": "homevideos", "paths": ["sa7-05/SA7/فيديوهات تيك توك"]},
+      {"name": "قسم الأطفال", "type": "homevideos", "paths": ["sa7-05/SA7/قسم الطفل"]},
+      {"name": "المكتبة الرياضية", "type": "homevideos", "paths": ["sa7-05/SA7/sa7/المكتبة الرياضية"]}
+    ],
+    "12": [
+      {"name": "شيلات وزوامل مصوّرة", "type": "homevideos", "shares": ["الشيلات", "قصائد وزوامل"], "paths": ["sa7-05/SA7/قسم الشيلات", "sa7-05/SA7/sa7/قصائد و زوامل"]}
     ]
   }
 }
