@@ -176,16 +176,13 @@ describe('signing in', () => {
 });
 
 describe('the panel', () => {
-  it('lists the pages of Phase 5; each is reachable and says which task builds it', async () => {
+  it('lists the pages of Phase 5, all built now; an unknown page is "not found"', async () => {
     signedIn();
     const router = renderAt('/admin');
     const nav = await screen.findByRole('navigation', { name: 'أقسام الإدارة' });
     expect([...nav.querySelectorAll('a')].map((a) => a.textContent)).toEqual(ADMIN_PAGES.map((p) => p.label));
-    for (const p of ADMIN_PAGES.filter((x) => !['sections', 'protection', 'scan'].includes(x.path))) {
-      await act(() => router.navigate(`/admin/${p.path}`));
-      expect(screen.getByRole('heading', { name: p.label })).toBeTruthy();
-      expect(screen.getByText(new RegExp(p.task))).toBeTruthy();
-    }
+    // every Phase 5 page is built now: none says "being built"
+    expect(screen.queryByText(/قيد البناء/)).toBeNull();
     await act(() => router.navigate('/admin/nothing'));
     expect(screen.getByText('الصفحة غير موجودة')).toBeTruthy();
     expect(calls.filter((c) => c.url === '/api/admin/me')).toHaveLength(1);
@@ -218,8 +215,8 @@ describe('the panel', () => {
 
   it('a session that ends while the panel is open (401 on any admin call) brings the sign-in page back', async () => {
     const s = signedIn();
-    renderAt('/admin/blocked');
-    await screen.findByRole('heading', { name: 'المحاولات المرفوضة' });
+    renderAt('/admin/nothing-here');
+    await screen.findByText('الصفحة غير موجودة');
     s.end();
     await act(async () => {
       await expect(adminApi.get('/api/admin/settings')).rejects.toBeInstanceOf(ApiError);

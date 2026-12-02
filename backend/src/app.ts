@@ -21,6 +21,8 @@ import { saveSettings as saveCore } from './settings/save.js';
 import { REGISTRY } from './settings/registry.js';
 import { MAINTENANCE_KEYS, syncMaintenanceFiles, type MaintenancePaths } from './admin/maintenance.js';
 import { adminScanRoutes, type ScanDeps } from './admin/scan.js';
+import { adminBlockedRoutes } from './admin/blocked.js';
+import { BlockedLog } from './stream/blocked.js';
 
 export interface AppDeps {
   db: Db;
@@ -127,6 +129,10 @@ export function buildApp(d: AppDeps): FastifyInstance {
   adminSectionRoutes(app, { ...d.admin, db: d.db });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
+  // One log of refused /s/ and /dl/ requests: written by the stream routes, read by the admin (T074)
+  const blocked = d.stream?.blocked ?? new BlockedLog(d.db, { now: d.stream?.now });
+  app.addHook('onClose', async () => blocked.close());
+  adminBlockedRoutes(app, { db: d.db, now: d.stream?.now, flush: () => blocked.flush() });
   const nginx = d.nginx;
   const mp = d.maintenance;
   const isMaintenance = (k: string) => (MAINTENANCE_KEYS as readonly string[]).includes(k);
@@ -161,7 +167,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   });
   if (d.grantSecret) {
     const nasHost = d.nasHost ?? '192.168.50.233';
-    streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy });
+    streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy, blocked });
     playRoutes(app, { remux: null, now: d.stream?.now, ...d.play, db: d.db, grantSecret: d.grantSecret, nasHost, policy });
   }
 

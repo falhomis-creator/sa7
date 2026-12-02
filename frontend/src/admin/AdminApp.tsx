@@ -14,12 +14,13 @@ import { ApiError } from '../lib/api';
 import { ADMIN_KEY, adminApi, ME_KEY, ME_PATH, setUnauthorizedHandler, type AdminMe } from './api';
 import { Login } from './Login';
 import { ADMIN_PAGES, type AdminPage } from './nav';
+import Blocked from './Blocked';
 import Protection from './Protection';
 import Scan from './Scan';
 import Sections from './Sections';
 
 /** Pages that are built; the others say which task builds them. */
-const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan /> };
+const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, blocked: () => <Blocked /> };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
 
@@ -185,7 +186,7 @@ function Overview({ me }: { me: AdminMe }) {
   );
 }
 
-/** A page whose task is not built yet (T074 fills the last one in). */
+/** A page whose task is not built yet (the pages of later stories, listed in nav.ts with their task). */
 function NotYet({ page }: { page: AdminPage }) {
   return (
     <Page title={page.label}>
