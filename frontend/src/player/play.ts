@@ -1,4 +1,5 @@
 // T053 — Talking to the backend about playback (contract 3.9, 3.10).
+import { deadline } from '../lib/abort';
 import { api } from '../lib/api';
 import type { PlayRequest, PlayResponse } from '../lib/types';
 
@@ -27,11 +28,14 @@ export function stopPlay(playId: string): void {
  * gone, 429 too many connections, 503 maintenance or the NAS). null when nothing answered.
  */
 export async function streamStatus(url: string): Promise<number | null> {
+  const limit = deadline(5000); // not AbortSignal.timeout(): older phones do not have it
   try {
-    const r = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    const r = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: limit.signal });
     return r.status;
   } catch {
     return null;
+  } finally {
+    limit.done();
   }
 }
 

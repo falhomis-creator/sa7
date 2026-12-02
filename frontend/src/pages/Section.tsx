@@ -79,7 +79,7 @@ export default function Section() {
           <button
             type="button"
             // T057, FR-109: the whole section in the order shown, in the audio bar
-            onClick={() => audio.play(items.map((c) => cardToItem(c, first.section.name)), 0, sectionLoader(id, sort, q.data?.pages.at(-1)?.nextOffset ?? null))}
+            onClick={() => audio.play(items.map((c) => cardToItem(c, first.section.name)), 0, sectionLoader(id, sort, q.data?.pages[q.data.pages.length - 1]?.nextOffset ?? null))}
             className="ms-auto inline-flex items-center gap-2 rounded-full bg-accent px-5 py-2 font-bold text-accent-ink hover:brightness-110"
           >
             <PlayIcon className="size-4" />

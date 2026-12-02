@@ -7,6 +7,7 @@
 // - Decision a5: if the backend's X-Sa7-Build differs from this page's build, a newer version was
 //   deployed while the page was open, so the page reloads itself once (never in a loop).
 
+import { deadline } from './abort';
 import type { ErrorBody, ErrorCode } from './types';
 
 export const BUILD: string = typeof __SA7_BUILD__ === 'string' ? __SA7_BUILD__ : 'dev';
@@ -77,30 +78,33 @@ function withQuery(path: string, query?: RequestOptions['query']): string {
 }
 
 export async function request<T>(path: string, o: RequestOptions = {}, fetchImpl: typeof fetch = fetch): Promise<T> {
-  const timeout = AbortSignal.timeout(o.timeoutMs ?? 15_000);
-  const signal = o.signal ? AbortSignal.any([o.signal, timeout]) : timeout;
+  // not AbortSignal.timeout() / AbortSignal.any(): older phones do not have them (lib/abort.ts)
+  const limit = deadline(o.timeoutMs ?? 15_000, o.signal);
   const headers: Record<string, string> = { Accept: 'application/json', ...o.headers };
   if (o.body !== undefined) headers['Content-Type'] = 'application/json';
 
   let res: Response;
+  let text: string;
   try {
     res = await fetchImpl(withQuery(path, o.query), {
       method: o.method ?? 'GET',
       headers,
       body: o.body === undefined ? undefined : JSON.stringify(o.body),
-      signal,
+      signal: limit.signal,
       credentials: 'same-origin',
     });
+    checkBuild(res.headers.get('X-Sa7-Build'));
+    if (res.status === 204 || res.status === 304) return undefined as T;
+    // the body is part of the request: a reply that stops half way is a timeout too
+    text = await res.text();
   } catch (err) {
     if (o.signal?.aborted) throw err; // the page cancelled it (navigation): not an error to show
-    if (timeout.aborted) throw new ApiError('TIMEOUT', CLIENT_MESSAGES.TIMEOUT);
+    if (limit.timedOut()) throw new ApiError('TIMEOUT', CLIENT_MESSAGES.TIMEOUT);
     throw new ApiError('NETWORK', CLIENT_MESSAGES.NETWORK);
+  } finally {
+    limit.done();
   }
 
-  checkBuild(res.headers.get('X-Sa7-Build'));
-
-  if (res.status === 204 || res.status === 304) return undefined as T;
-  const text = await res.text();
   let data: unknown = undefined;
   if (text) {
     try {

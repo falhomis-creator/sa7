@@ -67,7 +67,7 @@ export function queueFromSection(qc: QueryClient, sectionId: number, start: Queu
     const index = cards.findIndex((c) => c.id === start.id);
     if (index < 0) continue;
     const name = pages[0]?.section.name ?? null;
-    const last = pages.at(-1);
+    const last = pages[pages.length - 1]; // not .at(-1): missing before iOS 15.4
     // the song started keeps what its own page knows (the artist), which the list does not carry
     const items = cards.map((c, i) => (i === index ? start : cardToItem(c, name)));
     return { items, index, more: sectionLoader(sectionId, key[2] as SectionSort, last?.nextOffset ?? null) };
