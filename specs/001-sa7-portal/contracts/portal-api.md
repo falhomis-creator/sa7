@@ -612,6 +612,18 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 الصيانة جزء من نفس المسار (`maintenance.enabled` و`maintenance.message` و`maintenance.live_exempt`)، وتسري خلال ثانية بلا إعادة تحميل.
 
+**قرارات T066** (اعتمدها المالك 2026-12-02، ويثبّتها `backend/tests/unit/nginx-manager.test.ts`):
+
+| # | القرار |
+|---|---|
+| م1 | فشل `nginx -s reload` بعد نجاح `nginx -t` يُعامل كفشل الفحص: تعود الملفات السابقة من `conf.prev`، ويُلغى الحفظ كله، ويُسجَّل `rolled_back`، والرد `422 NGINX_REJECTED` مع `details.step = "reload"`. هكذا تتطابق الملفات والقاعدة وما يعمل في Nginx. |
+| م2 | قيمة واحدة خاطئة ترفض الحفظ كله. كل مفاتيح الطلب تُسجَّل `rejected`؛ السبب للمفتاح الخاطئ، وللبقية أنها لم تُحفظ بسبب قيمة أخرى. و`details` فيه المفاتيح الخاطئة فقط. |
+| م3 | قالب لا يمتلئ خطأ نشر لا خطأ المدير: `500 INTERNAL` في السجل، لا `VALIDATION`، ولا يُكتب ولا يُحفظ شيء. وطلب حفظ فارغ `422 VALIDATION`. |
+| م4 | مفتاح Jellyfin يُحذف من مخرجات `nginx -t` قبل أن تصل إلى `details.output` أو `settings_audit.message`. |
+| م5 | `dl.conn_per_client` يُحفظ بلا إعادة تحميل ما دامت لا توجد مجلدات تنزيل (قبل T109)، لأنه لا يدخل الملف إلا داخل كتلة مجلد. وعموماً: إن لم يتغير أي ملف لا يُشغَّل Nginx إطلاقاً، لا `-t` ولا `reload`. |
+
+الواجهة الداخلية (T071): `saveSettings({ db, env, adminUserId, onApplied? }, changes)` ← `{ applied, reloaded, nginxFiles }`، والمسار يضيف `values`. `onApplied(keys)` يُستدعى بعد الحفظ النهائي فقط (لـ`PolicyCache.invalidate()` وملفات الصيانة).
+
 ### 6.5 المحاولات المرفوضة — T074 · FR-208
 
 `GET /api/admin/blocked?days=7` ← `{ "items": [{ "day", "ip", "reason", "count", "lastAt", "userAgent", "samplePath" }], "totals": { "<reason>": n } }`، مرتبة بالأحدث.
