@@ -6,11 +6,13 @@
 // - A channel the checker found stopped (T080) is marked "متوقفة" and still opens: it may be back
 //   before the next look, and the player says so itself if it is not.
 // - The list is asked again every minute while the page is open, so the marks follow the checker.
+// - T082: the channel last opened on this phone is offered first ("تابع"), if it is still there.
 
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
 import { EmptyState, ErrorState, Skeleton } from '../app/states';
 import { hueOf } from '../components/Poster';
+import { lastChannel } from '../device/store';
 import { api } from '../lib/api';
 import type { LiveChannel, LiveResponse } from '../lib/types';
 
@@ -90,6 +92,7 @@ export default function Live() {
   const { groups, channels } = q.data;
   const group = chosenGroup(params.get('g'), groups);
   const shown = group === null ? channels : channels.filter((c) => c.groupId === group);
+  const last = channels.find((c) => c.id === lastChannel()) ?? null;
   const tab = (on: boolean) => `shrink-0 rounded-full px-4 py-2 text-sm ${on ? 'bg-accent font-medium text-accent-ink' : 'bg-surface-2 hover:bg-line'}`;
   const choose = (id: number | null) => setParams(id === null ? {} : { g: String(id) }, { replace: true });
 
@@ -100,6 +103,18 @@ export default function Live() {
         <EmptyState title="لا قنوات مباشرة الآن">القنوات تظهر هنا حين يضيفها المشرف.</EmptyState>
       ) : (
         <>
+          {last && (
+            <Link to={`/live/${last.id}`} className="flex items-center gap-3 rounded-card bg-surface p-3 hover:bg-surface-2" aria-label={`تابع: ${last.name}`}>
+              <span className="size-12 shrink-0 overflow-hidden rounded-lg bg-surface-2">
+                <ChannelLogo channel={last} className="!p-1 text-[0.6rem]" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs text-muted">آخر قناة شاهدتها</span>
+                <span className="block truncate font-medium">{last.name}</span>
+              </span>
+              <span className="rounded-full bg-accent px-4 py-1.5 text-sm font-medium text-accent-ink">تابع</span>
+            </Link>
+          )}
           {groups.length > 0 && (
             <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1" role="group" aria-label="مجموعات القنوات">
               <button type="button" aria-pressed={group === null} onClick={() => choose(null)} className={tab(group === null)}>

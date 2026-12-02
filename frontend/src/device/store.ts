@@ -46,6 +46,18 @@ export function updateDevice(change: (d: DeviceData) => DeviceData): void {
   }
 }
 
+/** The live channel last opened on this phone (FR-1402), or null. */
+export function lastChannel(): number | null {
+  const live = readDevice().live;
+  const id = isRecord(live) ? live.lastChannelId : null;
+  return typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function setLastChannel(id: number): void {
+  if (lastChannel() === id) return;
+  updateDevice((d) => ({ ...d, live: { ...(isRecord(d.live) ? d.live : {}), lastChannelId: id } }));
+}
+
 export function playerPref(): 'auto' | 'vlc' {
   return readDevice().prefs?.player === 'vlc' ? 'vlc' : 'auto';
 }

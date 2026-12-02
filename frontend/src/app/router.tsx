@@ -12,6 +12,7 @@ import { Placeholder } from '../pages/Placeholder';
 import Search from '../pages/Search';
 import Section from '../pages/Section';
 import Title from '../pages/Title';
+import LivePlayer from '../player/LivePlayer';
 import Watch from '../player/Player';
 import { Layout } from './Layout';
 import { Spinner } from './states';
@@ -29,8 +30,7 @@ export const routes = [
       { index: true, element: <Home /> },
       { path: 'search', element: <Search /> },
       { path: 'live', element: <Live /> },
-      // the channel's player comes with T082
-      { path: 'live/:id', element: <Placeholder title="البث المباشر" text="مشغّل القناة يُضاف قريباً." /> },
+      { path: 'live/:id', element: <LivePlayer /> },
       { path: 'favorites', element: <Placeholder title="مفضلتي" text="الأعمال التي تضيفها للمفضلة تظهر هنا، محفوظة على جهازك." /> },
       { path: 'more', element: <More /> },
       { path: 'section/:id', element: <Section /> },
