@@ -62,6 +62,23 @@ export interface HomeResponse {
   rows: { section: SectionRef; items: TitleCard[] }[];
 }
 
+/** §4 GET /api/live/channels (T079-T081). status is the checker's word, one look a minute (T080). */
+export type ChannelStatus = 'ok' | 'stalled' | 'missing' | 'unknown';
+export interface LiveChannel {
+  id: number;
+  name: string;
+  groupId: number | null;
+  /** /live-logos/<file>?v=... or null. */
+  logo: string | null;
+  /** /live/<file>.m3u8 through nginx, or a full address elsewhere. */
+  url: string;
+  status: ChannelStatus;
+}
+export interface LiveResponse {
+  groups: { id: number; name: string }[];
+  channels: LiveChannel[];
+}
+
 /** §3.4 GET /api/sections/{id}/items */
 export type SectionSort = 'added' | 'name' | 'year' | 'rating';
 export interface SectionPage extends Page<TitleCard> {

@@ -5,6 +5,7 @@
 import { createBrowserRouter } from 'react-router';
 import GetVlc from '../pages/GetVlc';
 import Home from '../pages/Home';
+import Live from '../pages/Live';
 import More from '../pages/More';
 import NotFound from '../pages/NotFound';
 import { Placeholder } from '../pages/Placeholder';
@@ -27,7 +28,9 @@ export const routes = [
     children: [
       { index: true, element: <Home /> },
       { path: 'search', element: <Search /> },
-      { path: 'live', element: <Placeholder title="البث المباشر" text="القنوات المباشرة تظهر هنا." /> },
+      { path: 'live', element: <Live /> },
+      // the channel's player comes with T082
+      { path: 'live/:id', element: <Placeholder title="البث المباشر" text="مشغّل القناة يُضاف قريباً." /> },
       { path: 'favorites', element: <Placeholder title="مفضلتي" text="الأعمال التي تضيفها للمفضلة تظهر هنا، محفوظة على جهازك." /> },
       { path: 'more', element: <More /> },
       { path: 'section/:id', element: <Section /> },
