@@ -184,12 +184,19 @@ describe('libraries-plan.json', () => {
     }
   });
 
-  it('only the filmed shilat share folders, with the two audio libraries, in a batch of their own', () => {
-    const sharing = entries.filter((e) => e.shares);
-    expect(sharing.map((e) => [e.batch, e.name, e.type, e.shares])).toEqual([['12', 'شيلات وزوامل مصوّرة', 'homevideos', ['الشيلات', 'قصائد وزوامل']]]);
-    expect(plan.batches['12']).toHaveLength(1);
-    // the libraries it names are audio libraries of an earlier batch
-    for (const n of sharing[0]?.shares ?? []) expect(entries.find((e) => e.name === n)).toMatchObject({ batch: '1', type: 'music' });
+  it('no library shares the folders of another (the filmed shilat wait for a folder of their own, owner decision 2026-12-02)', () => {
+    expect(entries.filter((e) => e.shares)).toEqual([]);
+    expect(Object.keys(plan.batches)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
+    // and no folder is given to two libraries
+    const seen = new Map<string, string>();
+    for (const e of entries) {
+      for (const p of e.paths) {
+        const rel = typeof p === 'string' ? p : `${p.each}/*`;
+        const other = seen.get(rel);
+        expect(other === undefined || other === e.name, `${rel}: ${other} and ${e.name}`).toBe(true);
+        seen.set(rel, e.name);
+      }
+    }
   });
 
   it('the long series the owner has not reorganised stay out', () => {
