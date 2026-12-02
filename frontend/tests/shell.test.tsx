@@ -59,6 +59,21 @@ describe('layout', () => {
     renderAt('/nowhere');
     expect(screen.getByText('الصفحة غير موجودة')).toBeTruthy();
   });
+
+  // The old library's addresses, as subscribers' phones still ask for them (nginx log, 2026-12-02).
+  it.each(['/Default.aspx?AccessStat=Home', '/Default.aspx?NewPath=XFxOQVNhN1xzYTctMDZc', '/default.ASPX', '/Ply/OSPlayer.aspx'])('an address of the old library opens the home page: %s', async (old) => {
+    const router = renderAt(old);
+    expect(await screen.findByText('لا توجد أعمال بعد')).toBeTruthy();
+    expect(screen.queryByText('الصفحة غير موجودة')).toBeNull();
+    expect(router.state.location.pathname).toBe('/');
+    expect(router.state.location.search).toBe('');
+    expect(fetch).toHaveBeenCalledWith('/api/home', expect.anything());
+  });
+
+  it('only those: another unknown address with "aspx" in it still says so', () => {
+    renderAt('/aspx/notes');
+    expect(screen.getByText('الصفحة غير موجودة')).toBeTruthy();
+  });
 });
 
 describe('search box', () => {
