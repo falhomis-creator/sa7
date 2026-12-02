@@ -38,6 +38,8 @@ export interface StreamPolicy {
   maintenance: boolean;
   /** maintenance.message: what subscribers read in the 503 of /api (T072). */
   maintenanceMessage?: string;
+  /** maintenance.live_exempt: the live channels stay open in maintenance (the default) unless this is false. */
+  liveExempt?: boolean;
   /** stream.remux_max_sessions (0-40, 0 = route b off). Read here so all playback settings share one cache. */
   remuxMax: number;
 }
@@ -56,6 +58,7 @@ export function readStreamPolicy(db: Db): StreamPolicy {
     blockedAgents: prepareAgents(readSetting(db, 'stream.blocked_agents', DEFAULT_BLOCKED_AGENTS as string[], isAgentList)),
     maintenance: readSetting(db, 'maintenance.enabled', false, isBool),
     maintenanceMessage: readSetting(db, 'maintenance.message', DEFAULT_MAINTENANCE_MESSAGE, isMessage),
+    liveExempt: readSetting(db, 'maintenance.live_exempt', true, isBool),
     remuxMax: readSetting(db, 'stream.remux_max_sessions', 10, isIntIn(0, 40)),
   };
 }

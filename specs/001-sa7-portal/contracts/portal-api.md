@@ -399,7 +399,9 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 
 | المسار | المهمة | الطلب | الرد |
 |---|---|---|---|
-| `GET /api/live/channels` | T079 · FR-1401، FR-1402 | — | `{ "groups": [{id, name}], "channels": [{ "id", "name", "groupId", "logo": "/live-logos/3.webp" \| null, "url": "/live/live1.m3u8" \| "http://…", "status": "ok" \| "stalled" \| "missing" \| "unknown" }] }` |
+| `GET /api/live/channels` | T079 · FR-1401، FR-1402 | — | `{ "groups": [{id, name}], "channels": [{ "id", "name", "groupId", "logo": "/live-logos/3.webp?v=…" \| null, "url": "/live/live1.m3u8" \| "http://…", "status": "ok" \| "stalled" \| "missing" \| "unknown" }] }` |
+
+*(T079)* القنوات الظاهرة فقط بترتيب المدير، والمجموعات التي فيها قناة ظاهرة بترتيبها. `?v=` في عنوان الشعار يتغير مع تعديل القناة، فلا يبقى الشعار القديم في ذاكرة الجوال (Nginx يحفظ `/live-logos/` يوماً). في الصيانة تبقى القائمة تعمل إلا إن كان `maintenance.live_exempt = false` فتردّ `503 MAINTENANCE` برسالة المدير.
 | `POST /api/events/view` | T104 | `{ "kind": "live", "channelId": 2 }` | `204`. لمشاهدات البث في الإحصاءات فقط؛ مشاهدات الأعمال تُسجَّل من `POST /api/play`. |
 | `GET /api/announcements` | T094 · FR-1301 | — | `{ "items": [{ "id", "kind": "offer" \| "news" \| "maintenance", "text", "link" \| null, "version": "<updated_at>", "dismissible": bool }] }` |
 | `POST /api/requests` | T095 · FR-1101، FR-1102 | `{ "title": 1–120 حرفاً, "kind": "movie" \| "series" \| "other", "note": ≤300 \| null }` | `201 { "id", "merged": bool, "status": "new" }`. المطابقات الموجودة تعرضها الواجهة قبل الإرسال من `/api/search`. |
@@ -713,6 +715,25 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | التنزيلات | `/api/admin/download-roots`، `PUT /api/admin/download-dirs/{id}` (`{ "hidden" }`)، `POST /api/admin/download-roots/{id}/index` | T109 | إضافة جذر أو حذفه تمر بخطوات §6.4 (توليد `sa7-dynamic-dl.conf` و`nginx -t`). |
 | الإحصاءات | `GET /api/admin/stats?range=today\|7d\|30d` ← `{ "watchingNow", "devices": {…}, "routes": {…}, "topIncompatible": [{ title, compat, views }], "connRejected": n }` | T113 | `connRejected` من سجل Nginx (رفض `429`). |
 | التصنيفات | `GET /api/admin/genres`، `PUT /api/admin/genres/{id}` (`label`، `suggest`) | T107 | |
+
+#### القنوات (T079، قرارات n1–n7 بانتظار اعتماد المالك)
+
+- `GET /api/admin/channels` ← `{ "liveDir": { "path", "exists", "files": ["live1.m3u8", …] }, "groups": [{ id, name, sortOrder, channels }], "channels": [{ id, name, groupId, logo, url, status, sourceType, source, visible, sortOrder, checkedAt }] }`. `files` ملفات القوائم الموجودة في المجلد الآن (200 على الأكثر)، لتُختار القناة منها.
+- `POST /api/admin/channels` `{ name, groupId?, sourceType: "local" | "url", source, visible? }` ← `201` القناة. `PUT /api/admin/channels/{id}` أي جزء منها. `DELETE` ← `204` ويُحذف ملف شعارها.
+- `PUT /api/admin/channels/order` و`PUT /api/admin/channel-groups/order`: `{ "ids": [...] }` كل عنصر مرة واحدة، والرد القائمة كاملة.
+- `POST /api/admin/channels/{id}/logo`: جسم الطلب هو الصورة نفسها (`Content-Type: image/png | image/jpeg | image/webp`). `DELETE …/logo` يزيله.
+- `POST /api/admin/channels/import` ← `{ added, groupsAdded, …القائمة كاملة }`.
+- مجموعات القنوات: `POST` `{ name }`، `PUT /{id}` `{ name }`، `DELETE /{id}`.
+
+| # | القرار |
+|---|---|
+| n1 | الملف أو الرابط الواحد لا يكون قناتين: `422` بـ`source`. |
+| n2 | المجموعة التي فيها قنوات لا تُحذف (`409` مع العدد) حتى تُنقل قنواتها، كالتبويبات في الأقسام. |
+| n3 | الاستيراد كله أو لا شيء: سطر خاطئ يرفض الكل، وكل سطر خاطئ يُذكر برقمه (`line N`). المجموعة غير الموجودة تُنشأ. الفاصلة اللاتينية والعربية مقبولتان، و200 سطر على الأكثر. |
+| n4 | الرابط الخارجي `http` أو `https` فقط، ويُرفض إن كان فيه اسم مستخدم أو كلمة مرور (يراه كل المشتركين). الجوال يشغّله مباشرة من مصدره، لا عبر السيرفر. |
+| n5 | الشعار PNG أو JPEG أو WebP حتى 512KB (`413` فوقها). النوع يُقرأ من محتوى الصورة لا من اسمها، فلا SVG ولا GIF. الملف `data\logos\<رقم القناة>.<png|jpg|webp>`. |
+| n6 | الملف المحلي اسم قائمة فقط بالحروف التي يخدمها Nginx (`A-Z a-z 0-9 _ -` ثم `.m3u8`)، ويجب أن يكون موجوداً في المجلد عند الحفظ بحروفه نفسها. قناة غاب ملفها لاحقاً تبقى ويمكن تسميتها وإخفاؤها. تغيير `live.dir` يُبقي القنوات بأسماء ملفاتها. تغيير مصدر القناة ينسى حالتها عند الفاحص. |
+| n7 | حقل «مجلد البث» في صفحة القنوات نفسها، ويُحفظ عبر مدير Nginx كأي إعداد يحتاج إعادة تحميل. |
 
 ---
 

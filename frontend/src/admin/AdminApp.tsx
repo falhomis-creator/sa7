@@ -15,12 +15,13 @@ import { ADMIN_KEY, adminApi, ME_KEY, ME_PATH, setUnauthorizedHandler, type Admi
 import { Login } from './Login';
 import { ADMIN_PAGES, type AdminPage } from './nav';
 import Blocked from './Blocked';
+import Channels from './Channels';
 import Protection from './Protection';
 import Scan from './Scan';
 import Sections from './Sections';
 
 /** Pages that are built; the others say which task builds them. */
-const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, blocked: () => <Blocked /> };
+const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, blocked: () => <Blocked /> };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
 

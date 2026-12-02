@@ -17,12 +17,13 @@ import { adminAuthRoutes, type AdminDeps } from './admin/auth.js';
 import { adminSectionRoutes } from './admin/sections.js';
 import { adminProtectionRoutes } from './admin/protection.js';
 import { saveSettings as saveWithNginx, type SaveContext } from './nginx/manager.js';
-import { saveSettings as saveCore } from './settings/save.js';
+import { currentValue, saveSettings as saveCore } from './settings/save.js';
 import { REGISTRY } from './settings/registry.js';
 import { MAINTENANCE_KEYS, syncMaintenanceFiles, type MaintenancePaths } from './admin/maintenance.js';
 import { adminScanRoutes, type ScanDeps } from './admin/scan.js';
 import { adminBlockedRoutes } from './admin/blocked.js';
 import { BlockedLog } from './stream/blocked.js';
+import { liveRoutes } from './live/channels.js';
 
 export interface AppDeps {
   db: Db;
@@ -54,6 +55,8 @@ export interface AppDeps {
   maintenance?: MaintenancePaths;
   /** T073: the library scanner and the catalogue sync behind /api/admin/scan and /sync. */
   scan?: Omit<ScanDeps, 'db'>;
+  /** T079: the live channels. dataDir holds the logos; liveDirInitial is SA7_LIVE_DIR, used until live.dir is set. */
+  live?: { dataDir: string; liveDirInitial: string };
 }
 
 /** Grants travel in /s/<grant>/ and /dl/<grant>/ paths: logs show only their start. */
@@ -129,6 +132,14 @@ export function buildApp(d: AppDeps): FastifyInstance {
   adminSectionRoutes(app, { ...d.admin, db: d.db });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
+  if (d.live) {
+    const live = d.live;
+    const liveDir = () => {
+      const v = currentValue(d.db, 'live.dir');
+      return typeof v === 'string' && v.trim() !== '' ? v : live.liveDirInitial;
+    };
+    liveRoutes(app, { db: d.db, dataDir: live.dataDir, liveDir, policy, now: d.admin?.now ?? d.stream?.now });
+  }
   // One log of refused /s/ and /dl/ requests: written by the stream routes, read by the admin (T074)
   const blocked = d.stream?.blocked ?? new BlockedLog(d.db, { now: d.stream?.now });
   app.addHook('onClose', async () => blocked.close());

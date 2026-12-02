@@ -68,6 +68,8 @@ export async function main(): Promise<FastifyInstance> {
       maintenance: maintenancePaths,
       // T073: "تحديث المكتبة الآن" (Jellyfin scan with the admin key, then the catalogue sync)
       scan: { scanner, sync },
+      // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
+      live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
       stream: { hls: remux },
       play: { remux },
       logger: {

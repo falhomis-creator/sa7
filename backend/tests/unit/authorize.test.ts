@@ -476,7 +476,7 @@ describe('helpers', () => {
     migrate(db);
     let t = 0;
     const cache = new PolicyCache(db, { now: () => t, ttlMs: 5000 });
-    expect(cache.get()).toEqual({ rate: RATE_DEFAULTS, blockedAgents: DEFAULT_BLOCKED_AGENTS, maintenance: false, maintenanceMessage: 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', remuxMax: 10 });
+    expect(cache.get()).toEqual({ rate: RATE_DEFAULTS, blockedAgents: DEFAULT_BLOCKED_AGENTS, maintenance: false, maintenanceMessage: 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', liveExempt: true, remuxMax: 10 });
     db.prepare("INSERT INTO settings (key, value) VALUES ('maintenance.enabled', 'true'), ('stream.blocked_agents', '[\"MyGrabber\"]')").run();
     expect(cache.get().maintenance).toBe(false);
     t = 5000;

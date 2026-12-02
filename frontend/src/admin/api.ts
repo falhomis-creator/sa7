@@ -5,7 +5,9 @@
 // - A 401 from any admin call means the session ended (12 hours idle, 7 days, new password, signed
 //   out elsewhere): the handler the admin app registers takes the owner back to the sign-in page.
 
+import { deadline } from '../lib/abort';
 import { ApiError, request, type RequestOptions } from '../lib/api';
+import type { ErrorBody } from '../lib/types';
 
 export const ADMIN_HEADER = { 'X-Sa7-Admin': '1' } as const;
 /** Query keys of the admin pages all start with this, so signing out can drop them together. */
@@ -46,6 +48,39 @@ export const adminApi = {
   put: <T>(path: string, body?: unknown, o?: Opts) => adminRequest<T>(path, { ...o, method: 'PUT', body }),
   del: <T>(path: string, o?: Opts) => adminRequest<T>(path, { ...o, method: 'DELETE' }),
 };
+
+/**
+ * Sends a file as the body itself (a channel's logo, T079). The JSON client cannot: it would turn
+ * the picture into text. Same header, same errors, same end of session as the other admin calls.
+ */
+export async function adminUpload<T>(path: string, file: Blob, fetchImpl: typeof fetch = fetch): Promise<T> {
+  const limit = deadline(30_000);
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetchImpl(path, { method: 'POST', headers: { ...ADMIN_HEADER, Accept: 'application/json', 'Content-Type': file.type || 'application/octet-stream' }, body: file, signal: limit.signal, credentials: 'same-origin' });
+    text = await res.text();
+  } catch {
+    throw new ApiError(limit.timedOut() ? 'TIMEOUT' : 'NETWORK', limit.timedOut() ? 'الاستراحة بطيئة الآن، حاول مرة أخرى.' : 'تعذّر الاتصال بالاستراحة. تأكد من اتصالك بشبكة الواي فاي.');
+  } finally {
+    limit.done();
+  }
+  let data: unknown;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    throw new ApiError('BAD_RESPONSE', 'حدث خطأ، حاول مرة أخرى.', res.status);
+  }
+  if (!res.ok) {
+    const e = (data as Partial<ErrorBody> | undefined)?.error;
+    if (e?.code === 'UNAUTHORIZED') onUnauthorized?.();
+    // too large is refused before the backend looks at the picture: it only says "bad request"
+    if (res.status === 413) throw new ApiError(e?.code ?? 'BAD_RESPONSE', 'الصورة أكبر من 512 كيلوبايت.', 413);
+    if (e?.code && e.message) throw new ApiError(e.code, e.message, res.status, e.details ?? null);
+    throw new ApiError('BAD_RESPONSE', 'حدث خطأ، حاول مرة أخرى.', res.status);
+  }
+  return data as T;
+}
 
 /** "15 دقيقة", "دقيقة واحدة"... for the lock message. */
 export function minutesText(seconds: number): string {
