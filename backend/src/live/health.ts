@@ -7,6 +7,8 @@
 // A playlist is rewritten with every segment, a few seconds apart, so a whole minute without a new
 // sequence already means a stop; two looks keep one slow moment from raising an alarm.
 // A playlist without a sequence tag is judged by the time it was last written.
+// A playlist that only lists qualities (a master playlist) is written once and never again: the
+// channel is judged by the first quality it lists, the file a player goes on to read (T083).
 //
 // When a channel subscribers can see goes from working to stopped, its alert opens: it is counted in
 // the header of /admin (GET /api/admin/me, channelsDown) and listed on the channels page until the
@@ -50,11 +52,27 @@ interface Row {
 /** What one look at a playlist file tells. */
 export type Look = { kind: 'missing' } | { kind: 'unreadable' } | { kind: 'found'; marker: number; ended: boolean };
 
+/** A playlist beside the channel's own, by the names nginx serves (as LOCAL_SOURCE in channels.ts). */
+const SIBLING = /^[A-Za-z0-9_-]{1,80}\.m3u8$/;
+
+/** The first quality a master playlist lists, when it is a file in the same folder; null otherwise. */
+export function firstVariant(text: string): string | null {
+  let next = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const l = raw.trim();
+    if (l.startsWith('#EXT-X-STREAM-INF')) next = true;
+    else if (next && l !== '' && !l.startsWith('#')) return SIBLING.test(l) ? l : null;
+  }
+  return null;
+}
+
 /**
  * The marker that moves while a channel runs: #EXT-X-MEDIA-SEQUENCE, or without that tag the second
  * the file was last written. A playlist that says it has ended (#EXT-X-ENDLIST) is found but ended.
+ * A master playlist is followed once to its first quality; a quality that is missing is a channel
+ * that is missing.
  */
-export function lookAt(file: string): Look {
+export function lookAt(file: string, follow = true): Look {
   let text: string;
   let mtime: number;
   try {
@@ -65,6 +83,8 @@ export function lookAt(file: string): Look {
     const code = (e as NodeJS.ErrnoException).code;
     return code === 'ENOENT' || code === 'ENOTDIR' ? { kind: 'missing' } : { kind: 'unreadable' };
   }
+  const variant = follow ? firstVariant(text) : null;
+  if (variant) return lookAt(path.join(path.dirname(file), variant), false);
   const m = /^#EXT-X-MEDIA-SEQUENCE:\s*(\d{1,15})\s*$/m.exec(text);
   return { kind: 'found', marker: m ? Number(m[1]) : mtime, ended: /^#EXT-X-ENDLIST\s*$/m.test(text) };
 }

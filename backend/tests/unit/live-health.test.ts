@@ -9,7 +9,7 @@ import { setPassword } from '../../src/admin/auth.js';
 import { buildApp } from '../../src/app.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
-import { CHECK_INTERVAL_MS, LiveHealth, lookAt, shownStatus, STALE_AFTER_S, STALLED_AFTER } from '../../src/live/health.js';
+import { CHECK_INTERVAL_MS, firstVariant, LiveHealth, lookAt, shownStatus, STALE_AFTER_S, STALLED_AFTER } from '../../src/live/health.js';
 
 const NOW = 1_796_083_200; // 2026-12-01T00:00:00Z
 const PW = 'كلمة-سر-طويلة 2026';
@@ -270,6 +270,41 @@ describe('lookAt', () => {
     expect(lookAt(path.join(liveDir, 'c.m3u8'))).toMatchObject({ marker: 12 });
     expect(lookAt(path.join(liveDir, 'none.m3u8'))).toEqual({ kind: 'missing' });
     expect(lookAt(path.join(liveDir, 'a.m3u8', 'x'))).toEqual({ kind: 'missing' }); // under a file
+  });
+
+  it('a master playlist is judged by the first quality it lists, once', () => {
+    const master = (name: string, ...lines: string[]) => writeFileSync(path.join(liveDir, name), ['#EXTM3U', ...lines, ''].join('\r\n'));
+    master('m.m3u8', '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720', '# a note', 'm_720.m3u8', '#EXT-X-STREAM-INF:BANDWIDTH=800000', 'm_360.m3u8');
+    playlist('m_720.m3u8', 900);
+    playlist('m_360.m3u8', 5);
+    expect(lookAt(path.join(liveDir, 'm.m3u8'))).toEqual({ kind: 'found', marker: 900, ended: false });
+    // the quality is not there: the channel cannot play
+    master('gone.m3u8', '#EXT-X-STREAM-INF:BANDWIDTH=1', 'nothing_here.m3u8');
+    expect(lookAt(path.join(liveDir, 'gone.m3u8'))).toEqual({ kind: 'missing' });
+    // a quality somewhere else (another folder, another server) is not followed: the file's own time, as before
+    for (const [i, where] of ['sub/m_720.m3u8', '../m_720.m3u8', 'http://tv.example/m_720.m3u8', 'm_720.ts'].entries()) {
+      master(`far${i}.m3u8`, '#EXT-X-STREAM-INF:BANDWIDTH=1', where);
+      utimesSync(path.join(liveDir, `far${i}.m3u8`), NOW, NOW + 5);
+      expect(lookAt(path.join(liveDir, `far${i}.m3u8`))).toEqual({ kind: 'found', marker: NOW + 5, ended: false });
+    }
+    // a master that lists a master: followed once only
+    master('loop.m3u8', '#EXT-X-STREAM-INF:BANDWIDTH=1', 'loop.m3u8');
+    utimesSync(path.join(liveDir, 'loop.m3u8'), NOW, NOW + 9);
+    expect(lookAt(path.join(liveDir, 'loop.m3u8'))).toEqual({ kind: 'found', marker: NOW + 9, ended: false });
+    expect(firstVariant('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:3\n#EXTINF:4,\nx.ts\n')).toBeNull();
+  });
+
+  it('a channel with qualities: working while its first quality moves, stopped when it does not', () => {
+    addChannel('بجودات', 'm.m3u8');
+    writeFileSync(path.join(liveDir, 'm.m3u8'), '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nm_720.m3u8\n');
+    playlist('m_720.m3u8', 10);
+    look();
+    playlist('m_720.m3u8', 20);
+    look();
+    expect(state()).toMatchObject({ status: 'ok', seq: 20 });
+    look();
+    look();
+    expect(state()).toMatchObject({ status: 'stalled' });
   });
 
   it('a channel without the tag is judged by the time its file was written', () => {
