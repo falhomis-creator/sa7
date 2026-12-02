@@ -22,6 +22,7 @@ import { JellyfinClient } from './jellyfin/client.js';
 import { nightlyCleanup } from './db/housekeeping.js';
 import { SyncScheduler } from './jellyfin/schedule.js';
 import { CatalogSync } from './jellyfin/sync.js';
+import { LibraryScanner } from './admin/scan.js';
 import { RemuxManager, scheduleTranscodeCleaning } from './playback/remux.js';
 import { isIntIn, readSetting } from './settings/read.js';
 import { syncMaintenanceFiles } from './admin/maintenance.js';
@@ -47,6 +48,10 @@ export async function main(): Promise<FastifyInstance> {
     // Route b sessions (T043). Logged through the app once it exists.
     const remuxLog = { warn: (o: object, msg: string) => app?.log.warn(o, msg) };
     const remux = new RemuxManager({ jf, log: remuxLog });
+    // The catalogue sync and the admin's library scan (T025, T073), logged through the app too.
+    const syncLog = { info: (s: string) => app?.log.info(s), warn: (s: string) => app?.log.warn(s) };
+    const sync = new CatalogSync(db, jf, { log: syncLog });
+    const scanner = new LibraryScanner({ db, jf, sync, log: syncLog });
 
     app = buildApp({
       db,
@@ -61,6 +66,8 @@ export async function main(): Promise<FastifyInstance> {
       nginx: { env: process.env },
       // T072: data\maintenance*.* for nginx; the page the owner's message goes into
       maintenance: maintenancePaths,
+      // T073: "تحديث المكتبة الآن" (Jellyfin scan with the admin key, then the catalogue sync)
+      scan: { scanner, sync },
       stream: { hls: remux },
       play: { remux },
       logger: {
@@ -82,7 +89,6 @@ export async function main(): Promise<FastifyInstance> {
     if (m.backupFile) log.info({ file: m.backupFile }, 'database copied before migrating');
     log.info({ db: config.paths.db, version: m.current, applied: m.applied.map((x) => x.name) }, 'database ready');
 
-    const sync = new CatalogSync(db, jf, { log: { info: (s) => log.info(s), warn: (s) => log.warn(s) } });
     const interrupted = sync.recoverInterrupted();
     if (interrupted) log.warn(`${interrupted} catalogue sync(s) were interrupted by the last stop`);
     const scheduler = new SyncScheduler(sync, db, {

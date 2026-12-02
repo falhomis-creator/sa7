@@ -18,6 +18,7 @@ import type {
   PlaybackInfoResponse,
   PublicSystemInfo,
   TaskInfo,
+  VirtualFolderInfo,
 } from './types.js';
 
 export const DEVICE_ID = 'sa7-portal-backend';
@@ -387,6 +388,11 @@ export class JellyfinClient {
       admin: true,
       query: { metadataRefreshMode: 'Default', imageRefreshMode: 'Default', replaceAllMetadata: false, replaceAllImages: false, regenerateTrickplay: false },
     });
+  }
+
+  /** Libraries with the progress of a refresh of each (admin key; T073 follows one library's scan). */
+  async virtualFolders(): Promise<VirtualFolderInfo[]> {
+    return (await this.json<VirtualFolderInfo[]>('GET', '/Library/VirtualFolders', { admin: true })) ?? [];
   }
 
   /** State and progress of Jellyfin's "Scan media library" task, or null if not found. */

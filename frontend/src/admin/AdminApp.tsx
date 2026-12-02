@@ -15,10 +15,11 @@ import { ADMIN_KEY, adminApi, ME_KEY, ME_PATH, setUnauthorizedHandler, type Admi
 import { Login } from './Login';
 import { ADMIN_PAGES, type AdminPage } from './nav';
 import Protection from './Protection';
+import Scan from './Scan';
 import Sections from './Sections';
 
 /** Pages that are built; the others say which task builds them. */
-const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection /> };
+const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan /> };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
 
@@ -184,7 +185,7 @@ function Overview({ me }: { me: AdminMe }) {
   );
 }
 
-/** A page whose task is not built yet (T072-T074 fill them in). */
+/** A page whose task is not built yet (T074 fills the last one in). */
 function NotYet({ page }: { page: AdminPage }) {
   return (
     <Page title={page.label}>

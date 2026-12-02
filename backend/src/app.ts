@@ -20,6 +20,7 @@ import { saveSettings as saveWithNginx, type SaveContext } from './nginx/manager
 import { saveSettings as saveCore } from './settings/save.js';
 import { REGISTRY } from './settings/registry.js';
 import { MAINTENANCE_KEYS, syncMaintenanceFiles, type MaintenancePaths } from './admin/maintenance.js';
+import { adminScanRoutes, type ScanDeps } from './admin/scan.js';
 
 export interface AppDeps {
   db: Db;
@@ -49,6 +50,8 @@ export interface AppDeps {
   nginx?: Pick<SaveContext, 'env' | 'exe' | 'run' | 'templatesDir'>;
   /** T072: where nginx looks for the maintenance flags and page. Without it maintenance.* is refused. */
   maintenance?: MaintenancePaths;
+  /** T073: the library scanner and the catalogue sync behind /api/admin/scan and /sync. */
+  scan?: Omit<ScanDeps, 'db'>;
 }
 
 /** Grants travel in /s/<grant>/ and /dl/<grant>/ paths: logs show only their start. */
@@ -123,6 +126,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   adminAuthRoutes(app, { ...d.admin, db: d.db });
   adminSectionRoutes(app, { ...d.admin, db: d.db });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
+  if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
   const nginx = d.nginx;
   const mp = d.maintenance;
   const isMaintenance = (k: string) => (MAINTENANCE_KEYS as readonly string[]).includes(k);

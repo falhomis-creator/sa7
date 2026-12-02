@@ -105,6 +105,16 @@ export interface PublicSystemInfo {
   StartupWizardCompleted?: boolean | null;
 }
 
+/** GET /Library/VirtualFolders: one library, and the progress of a refresh started on it. */
+export interface VirtualFolderInfo {
+  Name?: string | null;
+  ItemId?: string | null;
+  CollectionType?: string | null;
+  /** 0-100 while a refresh of this library runs. */
+  RefreshProgress?: number | null;
+  RefreshStatus?: 'Idle' | 'Active' | string | null;
+}
+
 export interface TaskInfo {
   Name?: string | null;
   Key?: string | null;
