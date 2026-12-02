@@ -268,7 +268,7 @@ describe('/api/admin sign-in and guard (contract 6, 6.1)', () => {
     it('me: the name and the header counters (pending sections now, the others with their stories)', async () => {
       db.raw.exec(`INSERT INTO sections (jf_id, jf_name, kind, status) VALUES ('${'a'.repeat(32)}', 'x', 'movies', 'pending'), ('${'b'.repeat(32)}', 'y', 'movies', 'pending'), ('${'c'.repeat(32)}', 'z', 'movies', 'active')`);
       const r = await call('/api/admin/me', { cookie: await signIn() });
-      expect(r.json()).toEqual({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 2 } });
+      expect(r.json()).toEqual({ username: 'fares', maintenance: false, alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 2 } });
       expect(r.headers['cache-control']).toBe('no-store');
     });
 

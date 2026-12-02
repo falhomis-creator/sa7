@@ -37,6 +37,8 @@ export interface SaveContext {
   run?: Runner;
   onApplied?: (keys: string[]) => void;
   now?: () => number;
+  /** Inside the transaction, before the nginx step (T072: the maintenance files). Throws to undo. */
+  beforeNginx?: (keys: string[]) => void;
 }
 export type { SaveResult };
 
@@ -70,6 +72,7 @@ export function saveSettings(ctx: SaveContext, changes: Record<string, unknown>)
       ...(ctx.onApplied ? { onApplied: ctx.onApplied } : {}),
       extraCheck: (key, value) => (key === 'live.dir' ? liveDirProblem(value) : null),
       inTx: (keys) => {
+        ctx.beforeNginx?.(keys);
         if (!keys.some((k) => REGISTRY.get(k)?.reload)) return { reloaded: false, nginxFiles: [] };
 
         // 1. the files for the values inside this transaction

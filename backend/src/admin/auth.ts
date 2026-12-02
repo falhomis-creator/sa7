@@ -22,6 +22,7 @@ import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import { clientKey, isFromServer } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
+import { currentValue } from '../settings/save.js';
 
 export const COOKIE = 'sa7_admin';
 export const MAX_FAILED = 5;
@@ -287,6 +288,7 @@ export function adminAuthRoutes(app: FastifyInstance, d: AdminDeps): void {
   app.get('/api/admin/me', async (req) => {
     const pending = Number((d.db.prepare("SELECT count(*) AS n FROM sections WHERE status = 'pending'").get() as { n: number }).n);
     // reports, requests and channelsDown come with their stories (T094-T097, T080).
-    return { username: req.admin?.username, alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: pending } };
+    const maintenance = currentValue(d.db, 'maintenance.enabled') === true; // the header shows it (T072)
+    return { username: req.admin?.username, maintenance, alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: pending } };
   });
 }

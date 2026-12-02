@@ -6,7 +6,7 @@
 //
 // `since`: a key whose effect does not exist yet is listed (so GET shows the whole table) but is
 // refused when saved, with the task that brings it. As each task lands it removes its keys there:
-//   T072  maintenance.*        T095/T096 community.*     T101 matches.enabled
+//   T095/T096 community.*     T101 matches.enabled
 //   T105  trending.min_devices T107 suggest.min_rating T109 dl.rate_kbps, dl.allowed_exts
 
 import { DEFAULT_BLOCKED_AGENTS } from '../stream/blocklist.js';
@@ -44,11 +44,12 @@ const num = (min: number, max: number, step = 0.1): Check => (v) => {
 const bool: Check = (v) => (typeof v === 'boolean' ? ok(v) : no('true or false'));
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\x00-\x1f\x7f]/;
-const text = (min: number, max: number): Check => (v) => {
+/** Text of min-max characters; `lines`: line breaks allowed (kept as \n). */
+const text = (min: number, max: number, lines = false): Check => (v) => {
   if (typeof v !== 'string') return no('text');
-  const t = v.normalize('NFC').trim();
+  const t = v.normalize('NFC').replace(/\r\n?/g, '\n').trim();
   if ([...t].length < min || [...t].length > max) return no(`${min} to ${max} characters`);
-  if (CONTROL.test(t)) return no('no control characters');
+  if (CONTROL.test(lines ? t.replace(/\n/g, '') : t)) return no(lines ? 'no control characters (line breaks are fine)' : 'no control characters');
   return ok(t);
 };
 const clock: Check = (v) => (typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? ok(v) : no('HH:MM (Yemen time)'));
@@ -94,9 +95,9 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('dl.rate_kbps', 1024, int(64, 10240), { min: 64, max: 10240, unit: 'KB/s', since: 'T109' }),
   def('dl.conn_per_client', 2, int(1, 6), { min: 1, max: 6, unit: 'connections', reload: true }),
   def('dl.allowed_exts', ['.exe', '.zip', '.rar', '.apk'], exts, { min: 0, max: 30, since: 'T109' }),
-  def('maintenance.enabled', false, bool, { since: 'T072' }),
-  def('maintenance.message', 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', text(1, 300), { min: 1, max: 300, since: 'T072' }),
-  def('maintenance.live_exempt', true, bool, { since: 'T072' }),
+  def('maintenance.enabled', false, bool),
+  def('maintenance.message', 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', text(1, 300, true), { min: 1, max: 300 }),
+  def('maintenance.live_exempt', true, bool),
   def('live.dir', null, folder, { reload: true }),
   def('badges.new_days', 14, int(1, 90), { min: 1, max: 90, unit: 'days' }),
   def('suggest.min_rating', 7.0, num(0, 10), { min: 0, max: 10, since: 'T107' }),

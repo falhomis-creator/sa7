@@ -24,6 +24,7 @@ import { SyncScheduler } from './jellyfin/schedule.js';
 import { CatalogSync } from './jellyfin/sync.js';
 import { RemuxManager, scheduleTranscodeCleaning } from './playback/remux.js';
 import { isIntIn, readSetting } from './settings/read.js';
+import { syncMaintenanceFiles } from './admin/maintenance.js';
 
 export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
@@ -33,6 +34,7 @@ export async function main(): Promise<FastifyInstance> {
   let app: FastifyInstance | null = null;
   try {
     const m = migrate(db, { backupDir: path.join(config.paths.data, 'backups') });
+    const maintenancePaths = { dataDir: config.paths.data, builtInPage: path.join(config.paths.root, 'frontend', 'dist', 'maintenance.html') };
 
     const jf = new JellyfinClient({
       url: config.jellyfin.url,
@@ -57,6 +59,8 @@ export async function main(): Promise<FastifyInstance> {
       apps: { dir: path.join(config.paths.root, 'data', 'apps') },
       // T071: "Save" in /admin writes nginx\conf\ and reloads the Sa7Nginx service (same account)
       nginx: { env: process.env },
+      // T072: data\maintenance*.* for nginx; the page the owner's message goes into
+      maintenance: maintenancePaths,
       stream: { hls: remux },
       play: { remux },
       logger: {
@@ -68,6 +72,13 @@ export async function main(): Promise<FastifyInstance> {
     });
     const log = app.log;
     for (const n of configNotices(config)) log.warn(n);
+    // T072: the maintenance files follow the database, whatever happened while the backend was stopped
+    try {
+      const mt = syncMaintenanceFiles(db, maintenancePaths);
+      if (mt.enabled) log.warn(`maintenance is ON${mt.liveExempt ? ' (live channels open)' : ''}`);
+    } catch (e) {
+      log.error({ err: e }, 'maintenance files could not be written');
+    }
     if (m.backupFile) log.info({ file: m.backupFile }, 'database copied before migrating');
     log.info({ db: config.paths.db, version: m.current, applied: m.applied.map((x) => x.name) }, 'database ready');
 

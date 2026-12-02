@@ -20,7 +20,7 @@ import type { TitleKind } from '../jellyfin/mapping.js';
 import { clientKey } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
 import { RateLimiter } from '../lib/rateLimit.js';
-import type { StreamPolicy } from '../stream/authorize.js';
+import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
 import { BADGE_COLUMNS, FILE_INFO_COLUMNS, badges, episodeFileBadges, fileInfo, readNewDays, type BadgeRow, type Badges, type FileInfoRow } from './badges.js';
 import { VISIBLE_JOINS, VISIBLE_SQL } from './visibility.js';
 
@@ -147,7 +147,7 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
       reply.header('Retry-After', String(lim.retryAfterS));
       throw new AppError('RATE_LIMITED');
     }
-    if (d.policy().maintenance) throw new AppError('MAINTENANCE');
+    if (d.policy().maintenance) throw maintenanceError(d.policy());
     const tag = `"${createHash('sha1').update(`${version.get()}|${req.url}`).digest('base64url').slice(0, 22)}"`;
     reply.header('ETag', tag).header('Cache-Control', 'no-cache');
     const sent = req.headers['if-none-match'];

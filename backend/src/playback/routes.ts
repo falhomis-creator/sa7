@@ -18,7 +18,7 @@ import { clientKey } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
 import { RateLimiter } from '../lib/rateLimit.js';
 import { contentTypeFor, splitNasPath } from '../stream/accel.js';
-import type { StreamPolicy } from '../stream/authorize.js';
+import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
 import { decide, playFileFromRow, type Caps, type Decision, type MediaFileColumns } from './decide.js';
 import { externalLinks, isSafeHost, urlName } from './external.js';
 import { grantTtl, issueGrant, verifyGrant } from './grants.js';
@@ -208,7 +208,7 @@ export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
       throw new AppError('RATE_LIMITED');
     }
     const policy = d.policy();
-    if (policy.maintenance) throw new AppError('MAINTENANCE');
+    if (policy.maintenance) throw maintenanceError(policy);
 
     const parsed = bodySchema.safeParse(req.body ?? {});
     if (!parsed.success) {

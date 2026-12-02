@@ -97,7 +97,7 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
   return (
     <div role="alert" className="mx-auto flex max-w-sm flex-col items-center gap-3 py-12 text-center">
       <Icon className="size-10 text-faint" />
-      <p className="text-lg font-medium">{l.title}</p>
+      <p className="whitespace-pre-line text-lg font-medium">{l.title}</p>
       {l.hint && <p className="text-sm text-muted">{l.hint}</p>}
       <div className="mt-1 flex flex-wrap justify-center gap-3">
         {l.retry && onRetry && (

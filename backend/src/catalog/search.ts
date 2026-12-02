@@ -17,7 +17,7 @@ import { MAX_QUERY_CHARS, matchQuery, normalize, stem, words } from '../db/norma
 import { clientKey } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
 import { RateLimiter } from '../lib/rateLimit.js';
-import type { StreamPolicy } from '../stream/authorize.js';
+import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
 import { BADGE_COLUMNS, badges, readNewDays, type BadgeRow } from './badges.js';
 import type { TitleCard } from './routes.js';
 import { VISIBLE_JOINS, VISIBLE_SQL } from './visibility.js';
@@ -66,7 +66,7 @@ export function searchRoutes(app: FastifyInstance, d: SearchDeps): void {
       reply.header('Retry-After', String(lim.retryAfterS));
       throw new AppError('RATE_LIMITED');
     }
-    if (d.policy().maintenance) throw new AppError('MAINTENANCE');
+    if (d.policy().maintenance) throw maintenanceError(d.policy());
     const rawLimit = req.query.limit;
     if (rawLimit !== undefined && !/^\d{1,2}$/.test(rawLimit)) throw new AppError('BAD_REQUEST');
     const limit = rawLimit === undefined ? 24 : Number(rawLimit);

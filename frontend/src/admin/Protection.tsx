@@ -4,13 +4,15 @@
 // sessions and the blocked download programs. One "حفظ" sends only what changed; the server checks
 // every value (registry) and refuses the whole save if one is wrong, with the reason per field.
 // A key that is not in use yet (meta.since) shows disabled with the task that brings it.
-// Below: the change log (settings_audit), newest first. Maintenance comes with T072.
+// Below: the change log (settings_audit), newest first.
+// T072: maintenance at the top, its own form and button (FR-304): on/off, the message subscribers
+// read (1-300 characters, line breaks kept), and whether the live channels stay open. No nginx reload.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
-import { ADMIN_KEY, adminApi } from './api';
+import { ADMIN_KEY, adminApi, ME_KEY } from './api';
 
 type Value = number | boolean | string | string[] | null;
 interface Meta {
@@ -48,7 +50,13 @@ export const FIELDS: { key: string; label: string; hint: string; step?: number }
   { key: 'stream.remux_max_sessions', label: 'جلسات التحويل الخفيف', hint: 'أقصى عدد من المشاهدات بالمسار ب (MKV) في وقت واحد. 0 يوقف المسار ب.' },
 ];
 export const AGENTS = 'stream.blocked_agents';
-const LABELS: Record<string, string> = Object.fromEntries([...FIELDS.map((f) => [f.key, f.label]), [AGENTS, 'البرامج المحظورة']]);
+const LABELS: Record<string, string> = Object.fromEntries([
+  ...FIELDS.map((f) => [f.key, f.label]),
+  [AGENTS, 'البرامج المحظورة'],
+  ['maintenance.enabled', 'وضع الصيانة'],
+  ['maintenance.message', 'رسالة الصيانة'],
+  ['maintenance.live_exempt', 'البث المباشر أثناء الصيانة'],
+]);
 const UNIT: Record<string, string> = { 'KB/s': 'كيلوبايت/ث', KB: 'كيلوبايت', x: 'ضعف', sessions: 'جلسة', connections: 'اتصال' };
 const RESULT: Record<AuditItem['result'], string> = { applied: 'طُبّق', rejected: 'رُفض', rolled_back: 'رُفض من Nginx وأُعيد السابق' };
 
@@ -57,7 +65,8 @@ export function mbps(kbps: number): string {
   const m = (kbps * 8) / 1024;
   return `≈ ${m >= 10 ? Math.round(m) : Math.round(m * 10) / 10} ميجابت/ث`;
 }
-const show = (v: unknown): string => (Array.isArray(v) ? `${v.length} برنامجاً` : v === null || v === undefined ? 'الافتراضي' : String(v));
+const show = (v: unknown): string =>
+  Array.isArray(v) ? `${v.length} برنامجاً` : v === null || v === undefined ? 'الافتراضي' : v === true ? 'نعم' : v === false ? 'لا' : String(v);
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export default function Protection() {
@@ -128,6 +137,8 @@ function Form({ data }: { data: Settings }) {
         <p className="text-sm text-muted">التغيير يسري على الطلبات الجديدة خلال ثوانٍ، والمشاهدات الجارية تكمل دون انقطاع.</p>
       </header>
 
+      <Maintenance data={data} />
+
       <form onSubmit={submit} aria-label="الحماية والسرعة" className="space-y-6" noValidate>
         <Group title="سرعة المشاهدة">
           {FIELDS.slice(0, 4).map((f) => (
@@ -183,6 +194,92 @@ function Form({ data }: { data: Settings }) {
       </form>
 
       <Audit />
+    </section>
+  );
+}
+
+export const MESSAGE_MAX = 300;
+
+function Maintenance({ data }: { data: Settings }) {
+  const qc = useQueryClient();
+  const on = data.values['maintenance.enabled'] === true;
+  const [message, setMessage] = useState(String(data.values['maintenance.message'] ?? ''));
+  const [liveOpen, setLiveOpen] = useState(data.values['maintenance.live_exempt'] !== false);
+  const [error, setError] = useState<string | null>(null);
+  const length = [...message.trim()].length;
+
+  const save = useMutation({
+    mutationFn: (changes: Record<string, unknown>) => adminApi.put<{ values: Record<string, Value> }>('/api/admin/settings', { changes }),
+    onSuccess: (r) => {
+      setError(null);
+      qc.setQueryData<Settings>(KEY, (d) => (d ? { ...d, values: r.values } : d));
+      void qc.invalidateQueries({ queryKey: ME_KEY });
+      void qc.invalidateQueries({ queryKey: AUDIT_KEY });
+    },
+    onError: (e) => {
+      const details = e instanceof ApiError && e.details && typeof e.details === 'object' ? Object.values(e.details as Record<string, string>).join('، ') : null;
+      setError(e instanceof ApiError ? `${e.message}${details ? ` (${details})` : ''}` : 'حدث خطأ، حاول مرة أخرى.');
+    },
+  });
+  /** The message and the live choice when they changed, with the state asked for. */
+  const send = (enabled: boolean) => {
+    if (length < 1 || length > MESSAGE_MAX) return setError(`اكتب رسالة من 1 إلى ${MESSAGE_MAX} حرف.`);
+    const changes: Record<string, unknown> = {};
+    if (enabled !== on) changes['maintenance.enabled'] = enabled;
+    if (message.trim() !== String(data.values['maintenance.message'] ?? '')) changes['maintenance.message'] = message;
+    if (liveOpen !== (data.values['maintenance.live_exempt'] !== false)) changes['maintenance.live_exempt'] = liveOpen;
+    if (Object.keys(changes).length === 0) return;
+    save.mutate(changes);
+  };
+
+  return (
+    <section aria-labelledby="mt-title" className={`space-y-4 rounded-card border p-4 ${on ? 'border-danger/60 bg-danger/5' : 'border-line bg-surface'}`}>
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 id="mt-title" className="font-medium">
+          وضع الصيانة
+        </h2>
+        <span role="status" className={`rounded-full px-3 py-0.5 text-sm ${on ? 'bg-danger/15 text-danger' : 'bg-ok/15 text-ok'}`}>
+          {on ? 'مفعّل: المشتركون يرون صفحة الصيانة' : 'متوقف: الاستراحة تعمل'}
+        </span>
+      </div>
+      <label className="block space-y-1.5">
+        <span className="text-sm text-muted">الرسالة التي يراها المشتركون</span>
+        <textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={3} maxLength={MESSAGE_MAX + 20} className="w-full rounded-lg border border-line bg-bg px-3 py-2" />
+        <span className={`block text-xs ${length > MESSAGE_MAX ? 'text-danger' : 'text-faint'}`}>
+          {length} / {MESSAGE_MAX}
+        </span>
+      </label>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={liveOpen} onChange={(e) => setLiveOpen(e.target.checked)} className="size-4 accent-accent" />
+        <span>إبقاء البث المباشر يعمل أثناء الصيانة</span>
+      </label>
+      <p className="text-xs text-faint">لوحة الإدارة تبقى تعمل أثناء الصيانة. التفعيل والإيقاف فوريان ولا يعيدان تحميل Nginx.</p>
+      {error && (
+        <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-3">
+        {on ? (
+          <>
+            <button type="button" disabled={save.isPending} onClick={() => send(false)} className="rounded-full bg-ok px-5 py-2 font-medium text-bg disabled:opacity-50">
+              إيقاف الصيانة وإعادة الاستراحة
+            </button>
+            <button type="button" disabled={save.isPending} onClick={() => send(true)} className="rounded-full bg-surface-2 px-5 py-2 disabled:opacity-50">
+              حفظ الرسالة
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" disabled={save.isPending} onClick={() => send(true)} className="rounded-full bg-danger px-5 py-2 font-medium text-white disabled:opacity-50">
+              تفعيل الصيانة الآن
+            </button>
+            <button type="button" disabled={save.isPending} onClick={() => send(false)} className="rounded-full bg-surface-2 px-5 py-2 disabled:opacity-50">
+              حفظ دون تفعيل
+            </button>
+          </>
+        )}
+      </div>
     </section>
   );
 }

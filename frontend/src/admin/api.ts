@@ -15,6 +15,8 @@ export const ME_PATH = '/api/admin/me';
 
 export interface AdminMe {
   username: string;
+  /** maintenance.enabled (T072): the header says so while subscribers see the maintenance page. */
+  maintenance?: boolean;
   alerts: { reports: number; requests: number; channelsDown: number; pendingSections: number };
 }
 

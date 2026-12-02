@@ -7,7 +7,8 @@
 <meta http-equiv="refresh" content="120">
 <title>استراحة نت صح - صيانة</title>
 <!-- T029: built-in maintenance page. nginx shows data\maintenance.html instead when the backend has
-     written one with the owner's message (setting maintenance.message). No outside files: only the
+     written one with the owner's message (setting maintenance.message), put in place of the text of
+     the paragraph marked data-sa7-message (T072, backend/src/admin/maintenance.ts). No outside files: only the
      local font, and the page still reads well without it. Reloads itself every 2 minutes. -->
 <style>
   @font-face { font-family: "IBM Plex Sans Arabic"; font-weight: 400; font-display: swap; src: url("/fonts/plex-arabic-arabic-400.woff2") format("woff2"); }
@@ -44,7 +45,7 @@
     </svg>
   </div>
   <h1>استراحة <span>نت صح</span> في صيانة</h1>
-  <p>الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.</p>
+  <p data-sa7-message>الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.</p>
   <a href="/">حاول مرة أخرى</a>
   <small>تتحدث الصفحة وحدها كل دقيقتين.</small>
 </main>

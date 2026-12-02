@@ -16,6 +16,9 @@ const META = {
   'stream.conn_per_client': { default: 3, min: 1, max: 10, unit: 'connections', reload: true, since: null as string | null },
   'stream.remux_max_sessions': { default: 10, min: 0, max: 40, unit: 'sessions', reload: false, since: null as string | null },
   'stream.blocked_agents': { default: AGENTS, min: 0, max: 200, unit: null, reload: false, since: null },
+  'maintenance.enabled': { default: false, min: null, max: null, unit: null, reload: false, since: null },
+  'maintenance.message': { default: 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', min: 1, max: 300, unit: null, reload: false, since: null },
+  'maintenance.live_exempt': { default: true, min: null, max: null, unit: null, reload: false, since: null },
 };
 let values: Record<string, unknown>;
 let calls: { url: string; method: string; body: unknown }[];
@@ -24,7 +27,8 @@ let auditItems: unknown[];
 
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
 beforeEach(() => {
-  values = { 'stream.rate_factor': 1.5, 'stream.rate_min_kbps': 256, 'stream.rate_max_kbps': 2048, 'stream.burst_kb': 4096, 'stream.conn_per_client': 3, 'stream.remux_max_sessions': 10, 'stream.blocked_agents': ['wget', 'idm/'] };
+  values = { 'stream.rate_factor': 1.5, 'stream.rate_min_kbps': 256, 'stream.rate_max_kbps': 2048, 'stream.burst_kb': 4096, 'stream.conn_per_client': 3, 'stream.remux_max_sessions': 10, 'stream.blocked_agents': ['wget', 'idm/'],
+    'maintenance.enabled': false, 'maintenance.message': 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', 'maintenance.live_exempt': true };
   calls = [];
   reply = null;
   auditItems = [];
@@ -34,7 +38,7 @@ beforeEach(() => {
       const method = init.method ?? 'GET';
       const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
       calls.push({ url, method, body });
-      if (url === '/api/admin/me') return json({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 0 } });
+      if (url === '/api/admin/me') return json({ username: 'fares', maintenance: values['maintenance.enabled'] === true, alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 0 } });
       if (url === '/api/admin/settings' && method === 'GET') return json({ values, meta: META });
       if (url.startsWith('/api/admin/settings/audit')) return json({ items: auditItems });
       if (url === '/api/admin/settings' && method === 'PUT') {
@@ -61,7 +65,9 @@ async function open() {
   await screen.findByRole('form', { name: 'الحماية والسرعة' });
 }
 const field = (label: string) => screen.getByLabelText(new RegExp(label)) as HTMLInputElement;
-const saveBtn = () => screen.getByRole('button', { name: /حفظ/ }) as HTMLButtonElement;
+const saveBtn = () => screen.getByRole('button', { name: /^(حفظ|جارٍ الحفظ…)$/ }) as HTMLButtonElement;
+const agentsBox = () => screen.getByLabelText(/جزء من اسم البرنامج/) as HTMLTextAreaElement;
+const form = () => screen.getByRole('form', { name: 'الحماية والسرعة' });
 const puts = () => calls.filter((c) => c.method === 'PUT');
 
 describe('the form', () => {
@@ -71,7 +77,7 @@ describe('the form', () => {
     expect(field('معامل السرعة').value).toBe('1.5');
     expect(screen.getByText('256–20480 كيلوبايت/ث')).toBeTruthy();
     expect(screen.getByText(/≈ 16 ميجابت\/ث/)).toBeTruthy();
-    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('wget\nidm/');
+    expect((agentsBox() as HTMLTextAreaElement).value).toBe('wget\nidm/');
     expect(saveBtn().disabled).toBe(true);
   });
 
@@ -101,16 +107,16 @@ describe('the form', () => {
     fireEvent.change(field('سقف سرعة المشاهدة'), { target: { value: '3072' } });
     fireEvent.change(field('معامل السرعة'), { target: { value: '1.50' } }); // the same number
     expect(screen.getByText(/تغييرات لم تُحفظ: سقف سرعة المشاهدة$/)).toBeTruthy();
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'wget\n  idm/ \n\nFDM/' } });
+    fireEvent.change(agentsBox(), { target: { value: 'wget\n  idm/ \n\nFDM/' } });
     fireEvent.click(saveBtn());
-    expect((await screen.findByRole('status')).textContent).toContain('حُفظ');
+    expect((await within(form()).findByRole('status')).textContent).toContain('حُفظ');
     expect(puts()).toEqual([{ url: '/api/admin/settings', method: 'PUT', body: { changes: { 'stream.rate_max_kbps': 3072, 'stream.blocked_agents': ['wget', 'idm/', 'FDM/'] } } }]);
     const log = await screen.findByRole('table');
     expect(within(log).getByText('سقف سرعة المشاهدة')).toBeTruthy();
     expect(within(log).getAllByText('طُبّق')).toHaveLength(2);
     expect(field('سقف سرعة المشاهدة').value).toBe('3072');
     // the form starts again from what the server saved (cleaned), so nothing shows as unsaved
-    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('wget\nidm/\nfdm/');
+    expect((agentsBox() as HTMLTextAreaElement).value).toBe('wget\nidm/\nfdm/');
     expect(screen.queryByText(/تغييرات لم تُحفظ/)).toBeNull();
     expect(saveBtn().disabled).toBe(true);
   });
@@ -147,7 +153,7 @@ describe('the form', () => {
   it('the first list comes back with one button', async () => {
     await open();
     fireEvent.click(screen.getByRole('button', { name: 'إرجاع القائمة الأولى' }));
-    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(AGENTS.join('\n'));
+    expect((agentsBox() as HTMLTextAreaElement).value).toBe(AGENTS.join('\n'));
     expect(screen.getByText('3 برنامجاً (حتى 200، كل سطر 2–60 حرفاً)')).toBeTruthy();
     fireEvent.click(saveBtn());
     await waitFor(() => expect(puts()).toHaveLength(1));
@@ -176,4 +182,52 @@ describe('the log', () => {
 
 it('mbps', () => {
   expect([mbps(2048), mbps(256), mbps(100)]).toEqual(['≈ 16 ميجابت/ث', '≈ 2 ميجابت/ث', '≈ 0.8 ميجابت/ث']);
+});
+
+describe('maintenance (T072)', () => {
+  const box = () => screen.getByRole('region', { name: 'وضع الصيانة' });
+  it('off: says the portal works; "turn on now" sends the switch only, then the header and the box say it is on', async () => {
+    await open();
+    expect(within(box()).getByRole('status').textContent).toBe('متوقف: الاستراحة تعمل');
+    expect(screen.queryByText('الصيانة مفعّلة')).toBeNull();
+    fireEvent.click(within(box()).getByRole('button', { name: 'تفعيل الصيانة الآن' }));
+    await waitFor(() => expect(within(box()).getByRole('status').textContent).toBe('مفعّل: المشتركون يرون صفحة الصيانة'));
+    expect(puts()).toEqual([{ url: '/api/admin/settings', method: 'PUT', body: { changes: { 'maintenance.enabled': true } } }]);
+    // the header reads /me again and shows the badge
+    expect(await screen.findByRole('link', { name: 'الصيانة مفعّلة' })).toBeTruthy();
+    fireEvent.click(within(box()).getByRole('button', { name: 'إيقاف الصيانة وإعادة الاستراحة' }));
+    await waitFor(() => expect(within(box()).getByRole('status').textContent).toBe('متوقف: الاستراحة تعمل'));
+    expect(puts()[1]?.body).toEqual({ changes: { 'maintenance.enabled': false } });
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'الصيانة مفعّلة' })).toBeNull());
+  });
+
+  it('message and live channels: sent with the switch, or saved without turning it on', async () => {
+    await open();
+    fireEvent.change(within(box()).getByLabelText(/الرسالة التي يراها المشتركون/), { target: { value: 'نعود الساعة 6\nشكراً' } });
+    fireEvent.click(within(box()).getByLabelText('إبقاء البث المباشر يعمل أثناء الصيانة'));
+    expect(within(box()).getByText('19 / 300')).toBeTruthy();
+    fireEvent.click(within(box()).getByRole('button', { name: 'حفظ دون تفعيل' }));
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ changes: { 'maintenance.message': 'نعود الساعة 6\nشكراً', 'maintenance.live_exempt': false } });
+    expect(within(box()).getByRole('status').textContent).toBe('متوقف: الاستراحة تعمل');
+  });
+
+  it('an empty or too long message is not sent', async () => {
+    await open();
+    const m = within(box()).getByLabelText(/الرسالة التي يراها المشتركون/);
+    for (const v of ['   ', 'م'.repeat(301)]) {
+      fireEvent.change(m, { target: { value: v } });
+      fireEvent.click(within(box()).getByRole('button', { name: 'تفعيل الصيانة الآن' }));
+      expect(within(box()).getByRole('alert').textContent).toContain('من 1 إلى 300');
+    }
+    expect(puts()).toEqual([]);
+  });
+
+  it('a refusal from the server shows its reason', async () => {
+    reply = () => json({ error: { code: 'VALIDATION', message: 'تحقق من القيم المدخلة.', details: { 'maintenance.message': 'no control characters (line breaks are fine)' } } }, 422);
+    await open();
+    fireEvent.change(within(box()).getByLabelText(/الرسالة التي يراها المشتركون/), { target: { value: 'x' } });
+    fireEvent.click(within(box()).getByRole('button', { name: 'حفظ دون تفعيل' }));
+    expect((await within(box()).findByRole('alert')).textContent).toContain('line breaks are fine');
+  });
 });

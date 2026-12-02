@@ -95,6 +95,11 @@ function Frame({ me }: { me: AdminMe }) {
           <Link to="/admin" className="shrink-0 font-bold">
             لوحة الإدارة <span className="text-accent">نت صح</span>
           </Link>
+          {me.maintenance && (
+            <Link to="/admin/protection" className="rounded-full bg-danger/15 px-3 py-1 text-sm text-danger">
+              الصيانة مفعّلة
+            </Link>
+          )}
           {pending > 0 && (
             <Link to="/admin/sections" className="rounded-full bg-warn/15 px-3 py-1 text-sm text-warn" aria-label={`أقسام جديدة بانتظار التفعيل: ${pending}`}>
               أقسام جديدة: {pending}

@@ -19,6 +19,7 @@ import { adminProtectionRoutes } from './admin/protection.js';
 import { saveSettings as saveWithNginx, type SaveContext } from './nginx/manager.js';
 import { saveSettings as saveCore } from './settings/save.js';
 import { REGISTRY } from './settings/registry.js';
+import { MAINTENANCE_KEYS, syncMaintenanceFiles, type MaintenancePaths } from './admin/maintenance.js';
 
 export interface AppDeps {
   db: Db;
@@ -46,6 +47,8 @@ export interface AppDeps {
    * Without it a setting that needs nginx is refused (a backend started for tests of other routes).
    */
   nginx?: Pick<SaveContext, 'env' | 'exe' | 'run' | 'templatesDir'>;
+  /** T072: where nginx looks for the maintenance flags and page. Without it maintenance.* is refused. */
+  maintenance?: MaintenancePaths;
 }
 
 /** Grants travel in /s/<grant>/ and /dl/<grant>/ paths: logs show only their start. */
@@ -121,13 +124,36 @@ export function buildApp(d: AppDeps): FastifyInstance {
   adminSectionRoutes(app, { ...d.admin, db: d.db });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   const nginx = d.nginx;
+  const mp = d.maintenance;
+  const isMaintenance = (k: string) => (MAINTENANCE_KEYS as readonly string[]).includes(k);
+  // T072: the maintenance files follow the values inside the save's transaction, before nginx
+  const files = (keys: string[]) => {
+    if (mp && keys.some(isMaintenance)) syncMaintenanceFiles(d.db, mp);
+  };
+  const refuse = (k: string) =>
+    !nginx && REGISTRY.get(k)?.reload ? 'nginx is not managed by this backend' : !mp && isMaintenance(k) ? 'the maintenance files are not managed by this backend' : null;
   adminProtectionRoutes(app, {
     ...d.admin,
     db: d.db,
     onApplied: () => cache.invalidate(),
-    save: nginx
-      ? (o, changes) => saveWithNginx({ ...nginx, db: o.db, adminUserId: o.adminUserId, ...(o.now ? { now: o.now } : {}), ...(o.onApplied ? { onApplied: o.onApplied } : {}) }, changes)
-      : (o, changes) => saveCore({ ...o, extraCheck: (k) => (REGISTRY.get(k)?.reload ? 'nginx is not managed by this backend' : null) }, changes),
+    save: (o, changes) => {
+      try {
+        return nginx
+          ? saveWithNginx({ ...nginx, db: o.db, adminUserId: o.adminUserId, beforeNginx: files, ...(o.now ? { now: o.now } : {}), ...(o.onApplied ? { onApplied: o.onApplied } : {}) }, changes)
+          : saveCore({ ...o, extraCheck: refuse, inTx: (keys) => (files(keys), { reloaded: false, nginxFiles: [] }) }, changes);
+      } catch (e) {
+        // undone: the files go back to what the database says now
+        // (a refused value touched nothing: only an undone save may have written them)
+        if (mp && !(e instanceof AppError && e.code === 'VALIDATION') && Object.keys(changes).some(isMaintenance)) {
+          try {
+            syncMaintenanceFiles(d.db, mp);
+          } catch (again) {
+            app.log.error({ err: again }, 'maintenance files could not be put back');
+          }
+        }
+        throw e;
+      }
+    },
   });
   if (d.grantSecret) {
     const nasHost = d.nasHost ?? '192.168.50.233';

@@ -72,7 +72,8 @@ describe('GET /api/admin/settings', () => {
     });
     expect(b.meta['stream.rate_max_kbps']).toEqual({ default: 2048, min: 256, max: 20480, unit: 'KB/s', reload: false, since: null });
     expect(b.meta['stream.conn_per_client']).toMatchObject({ reload: true, since: null });
-    expect(b.meta['maintenance.enabled']).toMatchObject({ since: 'T072' });
+    expect(b.meta['maintenance.enabled']).toMatchObject({ since: null });
+    expect(b.meta['matches.enabled']).toMatchObject({ since: 'T101' });
   });
 
   it('a stored value that is no longer valid shows (and runs) the default', async () => {
@@ -126,7 +127,8 @@ describe('PUT /api/admin/settings', () => {
       ['stream.blocked_agents', ['ok', 'bad\nline']],
       ['sync.nightly_at', '25:00'],
       ['stream.conn_per_client', 4], // nginx is not managed by this test backend
-      ['maintenance.enabled', true], // T072
+      ['maintenance.enabled', true], // the maintenance files are not managed by this test backend
+      ['matches.enabled', true], // T101
       ['nope', 1],
       ['constructor', 1],
     ];
@@ -141,7 +143,8 @@ describe('PUT /api/admin/settings', () => {
     expect(stored()).toEqual({});
     expect(audit().map((a) => [a.key, a.result])).toEqual(bad.map(([k]) => [k, 'rejected']));
     expect(audit().find((a) => a.key === 'stream.conn_per_client')?.message).toContain('nginx is not managed');
-    expect(audit().find((a) => a.key === 'maintenance.enabled')?.message).toContain('T072');
+    expect(audit().find((a) => a.key === 'maintenance.enabled')?.message).toContain('maintenance files are not managed');
+    expect(audit().find((a) => a.key === 'matches.enabled')?.message).toContain('T101');
   });
 
   it('one bad value refuses the whole save; the good keys are logged as not saved (m2)', async () => {

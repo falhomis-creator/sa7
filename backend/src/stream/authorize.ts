@@ -19,6 +19,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/db.js';
 import { clientKey } from '../lib/clientKey.js';
+import { AppError } from '../lib/errors.js';
 import { verifyGrant, type GrantKind } from '../playback/grants.js';
 import { BurstTracker, readRateSettings, streamRate, type ByteRange, type RateSettings } from '../playback/rate.js';
 import { isIntIn, readSetting } from '../settings/read.js';
@@ -35,17 +36,26 @@ export interface StreamPolicy {
   rate: RateSettings;
   blockedAgents: readonly string[];
   maintenance: boolean;
+  /** maintenance.message: what subscribers read in the 503 of /api (T072). */
+  maintenanceMessage?: string;
   /** stream.remux_max_sessions (0-40, 0 = route b off). Read here so all playback settings share one cache. */
   remuxMax: number;
 }
 
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
+export const DEFAULT_MAINTENANCE_MESSAGE = 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.';
+// eslint-disable-next-line no-control-regex
+const isMessage = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && [...v].length <= 300 && !/[\x00-\x09\x0b-\x1f\x7f]/.test(v);
+
+/** The 503 every subscriber route answers in maintenance, with the owner's message (contract 1.7). */
+export const maintenanceError = (p: StreamPolicy) => new AppError('MAINTENANCE', p.maintenanceMessage ? { message: p.maintenanceMessage } : {});
 
 export function readStreamPolicy(db: Db): StreamPolicy {
   return {
     rate: readRateSettings(db),
     blockedAgents: prepareAgents(readSetting(db, 'stream.blocked_agents', DEFAULT_BLOCKED_AGENTS as string[], isAgentList)),
     maintenance: readSetting(db, 'maintenance.enabled', false, isBool),
+    maintenanceMessage: readSetting(db, 'maintenance.message', DEFAULT_MAINTENANCE_MESSAGE, isMessage),
     remuxMax: readSetting(db, 'stream.remux_max_sessions', 10, isIntIn(0, 40)),
   };
 }

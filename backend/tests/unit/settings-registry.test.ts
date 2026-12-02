@@ -76,6 +76,7 @@ describe('the readers take what the registry lets through, and nothing else', ()
     'stream.remux_max_sessions': (db) => readStreamPolicy(db).remuxMax,
     'stream.blocked_agents': (db) => readStreamPolicy(db).blockedAgents,
     'maintenance.enabled': (db) => readStreamPolicy(db).maintenance,
+    'maintenance.message': (db) => readStreamPolicy(db).maintenanceMessage,
     'badges.new_days': readNewDays,
     'sync.interval_min': (db) => scheduler(db).settings().intervalMin,
     'sync.nightly_at': (db) => scheduler(db).settings().nightlyAt,
@@ -84,6 +85,7 @@ describe('the readers take what the registry lets through, and nothing else', ()
     const d = REGISTRY.get(key);
     const base: unknown[] = ['5', null, true, false, [], {}, -1, 0, 1, 1.5, 2.5, 7, 64, 255, 256, 4096, 4097, 20480, 20481, 65536, 65537, '04:00', '24:00', '4:00', 'x'];
     if (d?.min !== undefined && d.max !== undefined && typeof d.default === 'number') base.push(d.min, d.max, d.min - 1, d.max + 1, d.min - 0.5, d.max + 0.5);
+    if (key === 'maintenance.message') base.push('نعود قريباً', 'سطر\nثانٍ', 'م'.repeat(300), 'م'.repeat(301), '  ', 'tab\tx');
     if (key === 'stream.blocked_agents') base.push(['wget', 'aria2'], ['x'], ['a'.repeat(60)], ['a'.repeat(61)], Array.from({ length: 200 }, (_, i) => `agent${i}`), Array.from({ length: 201 }, (_, i) => `agent${i}`));
     return base;
   };
