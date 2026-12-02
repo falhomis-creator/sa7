@@ -22,7 +22,7 @@
 //   - FR-207 (T062, harden.ts): no download button, no picture in picture, no long-press or
 //     right-click menu, no remote playback; the file's address is never shown on the page (the
 //     computer's VLC link in route c is the one exception, decided with T054).
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { playerPref, setPlayerPref } from '../device/store';
 import { BackIcon, PlayIcon } from '../app/icons';
@@ -337,7 +337,11 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Sh
     setTrouble(null);
     setNeedsTap(false);
   }
-  useEffect(() => {
+  // Layout effects, not passive ones: they run inside the commit that puts the new stream in the
+  // <video>, so no media event of the new stream can arrive before them. As passive effects they
+  // ran a moment later, and an event in that moment was judged with the old stream's state (a
+  // "playing" forgotten, or an error dropped as belonging to the stream before).
+  useLayoutEffect(() => {
     started.current = false;
   }, [play.playId]);
 
@@ -359,7 +363,7 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Sh
   );
   /** The stream on screen now: a late answer about an older one is ignored. */
   const shownUrl = useRef(play.stream.url);
-  useEffect(() => {
+  useLayoutEffect(() => {
     shownUrl.current = play.stream.url;
   }, [play.stream.url]);
   /** The <video> failed: look at the stream to learn why. */
