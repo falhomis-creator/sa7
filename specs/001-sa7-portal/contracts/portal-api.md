@@ -83,6 +83,16 @@
 - `/api/*` للمشترك يرد `503 MAINTENANCE`، عدا `GET /api/health` دائماً، و`GET /api/live/channels` عند استثناء البث.
 - `/api/admin/*` و`/admin` يعملان كالعادة (FR-304).
 
+**قرارات T072** (اعتمدها المالك 2026-12-02، ويثبّتها `admin-maintenance.test.ts` و`tests/integration/maintenance.test.ts`):
+
+| # | القرار |
+|---|---|
+| ص1 | `maintenance.message` من 1 إلى 300 حرف، والأسطر مسموحة (`\n`). تظهر بأسطرها في صفحة الصيانة (`<br>`) وفي `error.message` لرد `503 MAINTENANCE`. |
+| ص2 | البث المباشر يبقى يعمل أثناء الصيانة افتراضياً (`maintenance.live_exempt = true`)؛ إيقافه اختيار المدير، ويكتب `data\maintenance-live.flag`. |
+| ص3 | الخلفية تكتب ملفات الصيانة من القاعدة عند كل تشغيل، وداخل معاملة كل حفظ، وتعيدها من القاعدة إن أُلغي الحفظ. الإيقاف الصحيح من اللوحة لا بحذف الملف يدوياً. |
+
+الملفات في `<root>\data\`: `maintenance.flag` (موجود ما دامت مفعّلة)، و`maintenance-live.flag` (مفعّلة والبث غير مستثنى)، و`maintenance.html` (الصفحة المدمجة `frontend/dist/maintenance.html` مع الرسالة في الفقرة المعلّمة `data-sa7-message`، والنص محمي من HTML). لا يُعاد تحميل Nginx. `GET /api/admin/me` يضيف `maintenance: boolean`.
+
 ---
 
 ## 2. الأنواع المشتركة
@@ -633,6 +643,8 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 6. الرد `200 { "applied": ["…"], "reloaded": true, "values": {…} }`.
 
 الصيانة جزء من نفس المسار (`maintenance.enabled` و`maintenance.message` و`maintenance.live_exempt`)، وتسري خلال ثانية بلا إعادة تحميل.
+
+التفعيل والإيقاف عبر هذا المسار نفسه بمفاتيح `maintenance.*` (قرارات T072 في §1.7).
 
 **قرارات T070** (اعتمدها المالك 2026-12-02، ويثبّتها `admin-protection.test.ts` و`settings-registry.test.ts`):
 
