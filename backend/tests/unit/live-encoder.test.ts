@@ -43,8 +43,8 @@ const lib = (await import(pathToFileURL(path.resolve(import.meta.dirname, '../..
 const { parseConfig, outputs, ffmpegArgs, stallAfterS, backoffMs, writerOf, makeLimiter } = lib;
 
 const DIR = path.resolve('/media/live');
-const V1 = '@device_pnp_\\\\?\\usb#vid_534d&pid_2109&mi_00#6&2ff232d5&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\\global';
-const A1 = '@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\\wave_{8352DA27-8BC3-4852-A19B-9FA24A16B363}';
+const V1 = '@device_pnp_\\\\?\\usb#vid_534d&pid_2109&mi_00#6&1a2b3c4d&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\\global';
+const A1 = '@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\\wave_{AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB}';
 const base = (more: object = {}, channels: unknown[] = [{ name: 'live1', video: V1, audio: A1 }]) => JSON.stringify({ ffmpeg: path.resolve('/tools/ffmpeg'), dir: DIR, channels, ...more });
 const one = (c: object): Channel => {
   const r = parseConfig(base({}, [c]));
