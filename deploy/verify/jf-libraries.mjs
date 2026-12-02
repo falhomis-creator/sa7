@@ -7,12 +7,18 @@
 //   0. Checks, before anything is changed: every folder exists and Jellyfin can read it; no folder
 //      is in, inside or around a folder of another library; a library that already exists has the
 //      planned kind (a library's kind cannot be changed later).
+//      A library with "shares": ["<library>", ...] in the plan may use the folders of those libraries
+//      (the guarded experiment of the filmed shilat: a clip library on the folders of two audio
+//      libraries). Their audio is counted first, kept in logs\verify\jf-libraries-guard.json, and
+//      counted again after the scan: if any of them lost audio the script stops there, before the
+//      catalogue sync, and says what to do. It never deletes a library itself.
 //   1. If a scan is running, waits for it first (Jellyfin is slow to take changes while it scans).
 //      Creates the libraries through Jellyfin's API with refreshLibrary=false, so that Jellyfin does
 //      not start reading the NAS before the portal's options are on them. A library that is already
 //      there only gets its missing folders. Nothing is ever deleted.
 //   2. Runs jf-configure.mjs (nothing written to the NAS, no folder watching, Arabic metadata
-//      first), then checks those options on the new libraries.
+//      first; clip and audio libraries from the files alone: no internet data, no picture cut from
+//      the video), then checks those options on the new libraries. Not as wanted: no scan.
 //   3. Starts the library scan and waits for it, showing its progress; then counts what each new
 //      library holds.
 //   4. Runs the catalogue sync (backend\dist\cli\sync.js), lists the sections and activates the
@@ -28,7 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT, fail, finish, heading, info, jfFetch, jfJson, pass, readEnv, sleep, warn } from './lib/common.mjs';
-import { LIBRARY_OPTIONS } from './lib/library-options.mjs';
+import { describeSources, isLocalOnly, optionsDiff, optionsFor } from './lib/library-options.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -116,6 +122,30 @@ async function jellyfinReads(dir) {
   return r.ok;
 }
 
+/** Item types and fetcher names of a library kind, from Jellyfin (only the kinds that work from the files alone need them). */
+const availableByKind = new Map();
+async function available(kind) {
+  if (!isLocalOnly(kind)) return [];
+  if (!availableByKind.has(kind)) {
+    availableByKind.set(kind, (await jfJson(`/Libraries/AvailableOptions?libraryContentType=${encodeURIComponent(kind)}&isNewLibrary=false`, { token: key })).TypeOptions ?? []);
+  }
+  return availableByKind.get(kind);
+}
+
+/** How many audio items a library holds now (the guard of a library that shares its folders). */
+async function audioCount(lib) {
+  const q = new URLSearchParams({ parentId: lib.ItemId, recursive: 'true', includeItemTypes: 'Audio', limit: '0' });
+  return (await jfJson(`/Items?${q}`, { token: key })).TotalRecordCount ?? 0;
+}
+const GUARD_FILE = path.join(OUT, 'jf-libraries-guard.json');
+const readGuard = () => {
+  try {
+    return JSON.parse(fs.readFileSync(GUARD_FILE, 'utf8'));
+  } catch {
+    return {};
+  }
+};
+
 function node(script, scriptArgs = [], { cwd = ROOT, quiet = false } = {}) {
   const r = spawnSync(process.execPath, [script, ...scriptArgs], { cwd, encoding: 'utf8', stdio: quiet ? ['ignore', 'pipe', 'pipe'] : 'inherit', windowsHide: true });
   return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
@@ -145,6 +175,7 @@ async function check(batch) {
   info('Libraries now', libs.map((l) => `${l.Name} [${l.CollectionType ?? 'mixed'}]`).join(', ') || 'none');
   const todo = [];
   const planned = [];
+  const guards = [];
   let ok = true;
   const bad = (name, detail) => {
     fail(name, detail);
@@ -167,6 +198,16 @@ async function check(batch) {
       bad(label, 'no folders');
       continue;
     }
+    const shares = lib.shares ?? [];
+    const unknown = shares.filter((n) => !byName(libs, n));
+    if (unknown.length) {
+      bad(label, `"shares" names a library that is not in Jellyfin: ${unknown.join(', ')}`);
+      continue;
+    }
+    if (isLocalOnly(lib.type) && !(await available(lib.type)).length) {
+      bad(label, `Jellyfin gave no item types for "${lib.type}" libraries: internet data and picture cutting could not be switched off`);
+      continue;
+    }
     const existing = byName(libs, lib.name);
     if (existing && (existing.CollectionType ?? 'mixed') !== lib.type) {
       bad(label, `a library with this name exists as ${existing.CollectionType ?? 'mixed'}: its kind cannot be changed`);
@@ -177,7 +218,8 @@ async function check(batch) {
     let fine = true;
     for (const p of paths) {
       if (have.includes(samePath(p))) continue;
-      const clash = libs.flatMap((l) => (l.Locations ?? []).map((loc) => ({ lib: l.Name, loc }))).find((x) => related(p, x.loc));
+      // the folders of the libraries named in "shares" are allowed, and only the very same folder
+      const clash = libs.flatMap((l) => (l.Locations ?? []).map((loc) => ({ lib: l.Name, loc }))).find((x) => related(p, x.loc) && !(shares.includes(x.lib) && samePath(p) === samePath(x.loc)));
       const twin = planned.find((x) => related(p, x.path));
       if (clash) bad(label, `${p} is the same as, inside or around ${clash.loc} of library "${clash.lib}"`);
       else if (twin) bad(label, `${p} is the same as, inside or around ${twin.path}, planned for "${twin.lib}"`);
@@ -198,10 +240,51 @@ async function check(batch) {
       info(label, `already there; ${missing.length} folder(s) to add:`);
     } else pass(label, `already there with its ${paths.length} folder(s)`);
     for (const p of existing ? missing : paths) info('     +', p);
+    if (shares.length) {
+      // The numbers before the library exists are the ones to hold on to: a second run (after a
+      // stop) must not take numbers already damaged as the start.
+      const kept = readGuard()[lib.name] ?? null;
+      const before = {};
+      for (const n of shares) before[n] = kept?.[n] ?? (await audioCount(byName(libs, n)));
+      guards.push({ lib: lib.name, before, fresh: !kept });
+      warn(`${label} shares folders`, `with ${shares.map((n) => `"${n}" (${before[n]} audio${kept ? ', counted before the first run' : ''})`).join(', ')}: an experiment; if one of them loses audio after the scan the script stops before the catalogue sync`);
+    }
   }
   if (!ok) stop('Plan', 'not applied: nothing was changed');
   pass('Plan', todo.length ? `${todo.length} library(ies) to create or extend` : 'everything is already in Jellyfin');
-  return todo;
+  return { todo, guards };
+}
+
+/** Writes the audio counts taken before a sharing library is created (once: never overwritten). */
+function keepGuards(guards) {
+  const fresh = guards.filter((g) => g.fresh);
+  if (!fresh.length) return;
+  const all = readGuard();
+  for (const g of fresh) all[g.lib] = g.before;
+  fs.mkdirSync(OUT, { recursive: true });
+  fs.writeFileSync(GUARD_FILE, JSON.stringify(all, null, 2));
+  info('Guard', `audio counts kept in ${GUARD_FILE}`);
+}
+
+/** After the scan: no library that shares its folders may have lost audio. */
+async function checkGuards(guards) {
+  if (!guards.length) return;
+  heading('3b. The libraries that share their folders');
+  const libs = await libraries();
+  let lost = false;
+  for (const g of guards) {
+    for (const [name, before] of Object.entries(g.before)) {
+      const l = byName(libs, name);
+      const now = l ? await audioCount(l) : 0;
+      if (now < before) {
+        lost = true;
+        fail(`"${name}" audio`, `${before} before "${g.lib}", ${now} now: ${before - now} lost`);
+      } else pass(`"${name}" audio`, `${before} before "${g.lib}", ${now} now`);
+    }
+  }
+  if (lost) {
+    stop('Experiment', 'audio was lost. This script ran no catalogue sync, and the sync the portal runs every few minutes never removes titles, so subscribers still see what they had until the full sync of the night (04:00). Do NOT run sync.js. To undo before then: remove the new library in Jellyfin (Dashboard > Libraries; it only forgets the library, no file is touched), scan again, and run this command without --apply to count. Tell Claude first');
+  }
 }
 
 /**
@@ -234,7 +317,7 @@ async function create(todo) {
     if (t.create) {
       const q = new URLSearchParams({ name: t.lib.name, collectionType: t.lib.type, refreshLibrary: 'false' });
       for (const p of t.create) q.append('paths', p);
-      const r = await change(`/Library/VirtualFolders?${q}`, { LibraryOptions: LIBRARY_OPTIONS });
+      const r = await change(`/Library/VirtualFolders?${q}`, { LibraryOptions: optionsFor(t.lib.type, await available(t.lib.type)) });
       if (r && !r.ok) stop(`"${t.lib.name}" created`, `HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
       if (!r) slow = true;
     } else {
@@ -269,9 +352,10 @@ async function configure(batch) {
   const libs = await libraries();
   for (const lib of batch) {
     const o = byName(libs, lib.name)?.LibraryOptions ?? {};
-    const wrong = Object.keys(LIBRARY_OPTIONS).filter((k) => JSON.stringify(o[k]) !== JSON.stringify(LIBRARY_OPTIONS[k]));
+    const wanted = optionsFor(lib.type, await available(lib.type), o);
+    const wrong = optionsDiff(lib.type, o, wanted);
     if (wrong.length) stop(`Options "${lib.name}"`, `not as wanted: ${wrong.join(', ')}; no scan was started`);
-    pass(`Options "${lib.name}"`, 'nothing written to the NAS, no folder watching, no trickplay or chapter images');
+    pass(`Options "${lib.name}"`, `nothing written to the NAS, no folder watching, no trickplay or chapter images; ${describeSources(lib.type, wanted)}`);
   }
 }
 
@@ -427,8 +511,9 @@ async function main() {
   const batch = plan.batches?.[BATCH ?? ''];
   if (!batch) stop('Batch', `--batch=<${Object.keys(plan.batches ?? {}).join('|')}> is needed`);
   if (!key) stop('Jellyfin', 'JELLYFIN_ADMIN_API_KEY not in .env');
-  const todo = await check(batch);
+  const { todo, guards } = await check(batch);
   if (!APPLY) return info('Dry run', 'nothing was changed. To do it: the same command with --apply');
+  keepGuards(guards);
   const done = (step) => STOP_AFTER === step && (info('Stopped', `after "${step}", as asked (--stop-after)`), true);
   if (todo.length) await waitWhileScanning();
   await create(todo);
@@ -436,6 +521,7 @@ async function main() {
   await configure(batch);
   if (done('configure')) return;
   await scan(batch);
+  await checkGuards(guards);
   if (done('scan')) return;
   await sync();
   if (done('sync')) return;
