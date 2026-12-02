@@ -634,6 +634,19 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 الصيانة جزء من نفس المسار (`maintenance.enabled` و`maintenance.message` و`maintenance.live_exempt`)، وتسري خلال ثانية بلا إعادة تحميل.
 
+**قرارات T070** (اعتمدها المالك 2026-12-02، ويثبّتها `admin-protection.test.ts` و`settings-registry.test.ts`):
+
+| # | القرار |
+|---|---|
+| ح1 | `stream.rate_min_kbps` لا يكون أعلى من `stream.rate_max_kbps`، محسوباً مع القيم المحفوظة. الخطأ على مفتاح الحد الأدنى. |
+| ح2 | `stream.rate_factor` (و`suggest.min_rating`) بخطوات 0.1. |
+| ح3 | `stream.blocked_agents` يُحفظ مقصوصاً بحروف صغيرة وكل مدخل مرة واحدة؛ `settings_audit.new_value` يحفظ ما كتبه المدير كما هو. القائمة الفارغة مسموحة. |
+| ح4 | مفتاح لم يُبنَ أثره بعد (`meta.since`) يظهر في `GET` ويُرفض حفظه `422` مع المهمة التي تفعّله، والواجهة تعرضه معطّلاً. يُزال `since` مع كل مهمة. |
+
+`GET /api/admin/settings` يضيف إلى `meta` الحقل `since`، و`GET .../audit` يضيف `admin` (اسم من حفظ). سجل الإعدادات في الكود: `backend/src/settings/registry.ts`.
+
+**تنبيه المالك (2026-12-02):** سرعة التحميل وحدوده (`dl.*`) مستقلة ومحصورة في التحميل، ولا تمس سرعة المشاهدة ولا استقرارها (منطقة `sa7_dl` غير `sa7_stream`). انظر T110.
+
 **قرارات T066** (اعتمدها المالك 2026-12-02، ويثبّتها `backend/tests/unit/nginx-manager.test.ts`):
 
 | # | القرار |
