@@ -13,6 +13,7 @@ import { catalogRoutes } from './catalog/routes.js';
 import { searchRoutes } from './catalog/search.js';
 import { playRoutes, type PlayDeps } from './playback/routes.js';
 import { PolicyCache, streamRoutes, type StreamDeps } from './stream/authorize.js';
+import { adminAuthRoutes, type AdminDeps } from './admin/auth.js';
 
 export interface AppDeps {
   db: Db;
@@ -33,6 +34,8 @@ export interface AppDeps {
   logger?: FastifyServerOptions['logger'];
   /** T055: the folder nginx serves at /apps/ (<root>/data/apps). Without it GET /api/vlc says nothing is there. */
   apps?: VlcDeps;
+  /** T067 on: test hooks for /api/admin (clock). */
+  admin?: Omit<AdminDeps, 'db'>;
 }
 
 /** Grants travel in /s/<grant>/ and /dl/<grant>/ paths: logs show only their start. */
@@ -103,6 +106,8 @@ export function buildApp(d: AppDeps): FastifyInstance {
   catalogRoutes(app, { db: d.db, build: d.build, policy, now: d.stream?.now });
   searchRoutes(app, { db: d.db, policy, now: d.stream?.now });
   vlcRoutes(app, d.apps ?? { dir: '' });
+  // /api/admin/*: from the server only, X-Sa7-Admin on changes, a session (contract 6, T067).
+  adminAuthRoutes(app, { ...d.admin, db: d.db });
   if (d.grantSecret) {
     const nasHost = d.nasHost ?? '192.168.50.233';
     streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy });
