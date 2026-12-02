@@ -254,7 +254,6 @@ async function oneChannel(c) {
     return out;
   }
   const newest = resolveUri(m.at, p.segments[p.segments.length - 1].uri).path;
-  out.segment = newest;
   const s = await req(`${phone}${newest}`, { bytes: true });
   const type = s.headers.get('content-type') ?? '';
   const cache = s.headers.get('cache-control') ?? '';
@@ -284,6 +283,8 @@ async function oneChannel(c) {
     }
   }
   if (misses) say('FAIL', 'the playlist while watching', `${misses} request(s) without an answer in ${watch} s`);
+  // steps 5 and 6 are tried on a channel that plays: one whose segment came and whose list moved
+  out.working = fresh > 0 && s.status === 200 && s.buf.length > 0;
   if (fresh > 0) say('PASS', `moving for ${watch} s`, `${fresh} new segment(s), the last one ${last}`);
   else say('FAIL', `moving for ${watch} s`, 'no new segment: the program writing this channel has stopped, or it writes somewhere else');
   return out;
@@ -320,7 +321,7 @@ async function open(first, settings) {
     const vlc = await req(`${phone}${first.url}`, { headers: { 'User-Agent': VLC } });
     if (vlc.status === 200) pass('VLC asks for a channel', `HTTP 200 (${VLC})`);
     else fail('VLC asks for a channel', `HTTP ${vlc.status}: the "open in VLC" button would not work`);
-  } else warn('Requests at once, VLC', 'no working channel to try with');
+  } else warn('Requests at once, VLC', 'not tried: no channel is playing now');
 
   const none = [];
   for (const p of ['/live/sa7-verify-none.m3u8', '/live/sa7-verify-none.ts', '/live/', '/live/sa7-verify.mp4', '/live/sa7-verify.txt', '/live/sub/sa7-verify.m3u8']) {
@@ -409,11 +410,11 @@ try {
       if (e) {
         await phoneList(e.channels).catch((x) => fail('phoneList stopped', x.message));
         const done = await throughNginx(e.local).catch((x) => (fail('throughNginx stopped', x.message), []));
-        const first = done.find((d) => d.segment) ?? null;
+        const first = done.find((d) => d.working) ?? null;
         const settings = (await admin('/api/admin/settings').catch(() => null))?.json?.values ?? null;
         await open(first, settings).catch((x) => fail('open stopped', x.message));
         if (!VIEWERS) info('Many viewers', 'not tried: run with -Viewers 200 for step 6');
-        else if (!first) fail('Many viewers', 'no working channel to watch');
+        else if (!first) fail('Many viewers', 'no channel is playing now');
         else load = await viewers(first).catch((x) => (fail('viewers stopped', x.message), null));
       }
     }
