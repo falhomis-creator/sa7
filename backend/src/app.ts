@@ -14,6 +14,7 @@ import { searchRoutes } from './catalog/search.js';
 import { playRoutes, type PlayDeps } from './playback/routes.js';
 import { PolicyCache, streamRoutes, type StreamDeps } from './stream/authorize.js';
 import { adminAuthRoutes, type AdminDeps } from './admin/auth.js';
+import { adminSectionRoutes } from './admin/sections.js';
 
 export interface AppDeps {
   db: Db;
@@ -108,6 +109,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   vlcRoutes(app, d.apps ?? { dir: '' });
   // /api/admin/*: from the server only, X-Sa7-Admin on changes, a session (contract 6, T067).
   adminAuthRoutes(app, { ...d.admin, db: d.db });
+  adminSectionRoutes(app, { ...d.admin, db: d.db });
   if (d.grantSecret) {
     const nasHost = d.nasHost ?? '192.168.50.233';
     streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy });

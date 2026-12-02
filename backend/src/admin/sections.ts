@@ -1,0 +1,312 @@
+// T069 — "إدارة الأقسام والترتيب" (FR-1601, FR-1602, FR-1605; contract 6.2; data-model.md "tabs",
+// "sections").
+//
+//   GET    /api/admin/sections          every tab and every section, whatever its status
+//   PUT    /api/admin/sections/{id}     display name, icon, kind, tab, status, language badge,
+//                                       home row, trending exclusion (any of them)
+//   PUT    /api/admin/sections/order    the whole result of a drag: { tabs: [{ id, sectionIds }] }
+//   POST   /api/admin/tabs              PUT /api/admin/tabs/{id}   PUT /api/admin/tabs/order
+//   DELETE /api/admin/tabs/{id}         only an empty tab
+//
+// Order: sections.sort_order is ONE sequence over all sections, tab by tab in the tabs' order, then
+// the sections without a tab. Every reader (home rows, /api/sections, the CLI) orders by it alone,
+// so after any change of order (sections or tabs) the whole sequence is written again.
+//
+// Only the portal's own tables change: nothing is written to the NAS or to Jellyfin's libraries
+// (FR-1605). A section Jellyfin no longer has ("gone") keeps its settings but cannot be activated.
+// The section editor takes any subset of fields, so later options (a download button per section,
+// see the owner's note in tasks.md) are one more optional field here and one more control there.
+
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { Db } from '../db/db.js';
+import { AppError } from '../lib/errors.js';
+
+/** Icon names the front end can draw (frontend/src/lib/sectionIcons.tsx has the same list). */
+export const SECTION_ICONS = ['film', 'tv', 'sparkles', 'music', 'mic', 'star', 'globe', 'kids', 'theater', 'book', 'ball', 'heart'] as const;
+export type SectionIcon = (typeof SECTION_ICONS)[number];
+
+export const KINDS = ['movies', 'series', 'clips', 'audio'] as const;
+export const LANG_BADGES = ['subbed', 'dubbed', 'none'] as const;
+export const DISPLAY_NAME_MAX = 60;
+export const TAB_NAME_MAX = 30;
+
+export interface AdminTab {
+  id: number;
+  name: string;
+  icon: string | null;
+  visible: boolean;
+  sortOrder: number;
+}
+export interface AdminSection {
+  id: number;
+  jfName: string;
+  displayName: string | null;
+  icon: string | null;
+  kind: string;
+  tabId: number | null;
+  sortOrder: number;
+  status: 'pending' | 'active' | 'hidden' | 'gone';
+  langBadge: 'subbed' | 'dubbed' | 'none' | null;
+  homeRow: boolean;
+  trendingExcluded: boolean;
+  itemCount: number;
+  collectionType: string | null;
+  lastSyncedAt: string | null;
+}
+
+// ------------------------------------------------------------------ reading
+const SECTION_COLUMNS = `s.id, s.jf_name, s.display_name, s.icon, s.kind, s.tab_id, s.sort_order, s.status, s.lang_badge,
+  s.home_row, s.trending_excluded, s.jf_collection_type, s.last_synced_at, (SELECT count(*) FROM titles t WHERE t.section_id = s.id) AS titles`;
+
+interface SectionRow {
+  id: number;
+  jf_name: string;
+  display_name: string | null;
+  icon: string | null;
+  kind: string;
+  tab_id: number | null;
+  sort_order: number;
+  status: AdminSection['status'];
+  lang_badge: AdminSection['langBadge'];
+  home_row: number;
+  trending_excluded: number;
+  jf_collection_type: string | null;
+  last_synced_at: number | null;
+  titles: number;
+}
+
+function section(r: SectionRow): AdminSection {
+  return {
+    id: Number(r.id),
+    jfName: r.jf_name,
+    displayName: r.display_name,
+    icon: r.icon,
+    kind: r.kind,
+    tabId: r.tab_id === null ? null : Number(r.tab_id),
+    sortOrder: Number(r.sort_order),
+    status: r.status,
+    langBadge: r.lang_badge,
+    homeRow: r.home_row === 1,
+    trendingExcluded: r.trending_excluded === 1,
+    itemCount: Number(r.titles),
+    collectionType: r.jf_collection_type,
+    lastSyncedAt: r.last_synced_at === null ? null : new Date(Number(r.last_synced_at) * 1000).toISOString(),
+  };
+}
+
+function tab(r: { id: number; name: string; icon: string | null; visible: number; sort_order: number }): AdminTab {
+  return { id: Number(r.id), name: r.name, icon: r.icon, visible: r.visible === 1, sortOrder: Number(r.sort_order) };
+}
+
+export function listTabs(db: Db): AdminTab[] {
+  return (db.prepare('SELECT id, name, icon, visible, sort_order FROM tabs ORDER BY sort_order, id').all() as never[]).map(tab);
+}
+export function listAdminSections(db: Db): AdminSection[] {
+  return (db.prepare(`SELECT ${SECTION_COLUMNS} FROM sections s ORDER BY s.sort_order, s.id`).all() as unknown as SectionRow[]).map(section);
+}
+function oneSection(db: Db, id: number): AdminSection | null {
+  const r = db.prepare(`SELECT ${SECTION_COLUMNS} FROM sections s WHERE s.id = ?`).get(id) as SectionRow | undefined;
+  return r ? section(r) : null;
+}
+
+/**
+ * Writes sort_order 1..n over all sections: tab by tab in the tabs' order, then those without a tab.
+ * Inside a tab, `inTab` gives the order (a drag); otherwise the current order is kept.
+ */
+function renumber(db: Db, now: number, inTab?: Map<number | null, number[]>): void {
+  const all = db.prepare('SELECT id, tab_id, sort_order FROM sections ORDER BY sort_order, id').all() as { id: number; tab_id: number | null; sort_order: number }[];
+  const groups = new Map<number | null, number[]>();
+  for (const t of listTabs(db)) groups.set(t.id, []);
+  groups.set(null, []);
+  for (const s of all) (groups.get(s.tab_id) ?? (groups.get(null) as number[])).push(Number(s.id));
+  if (inTab) for (const [k, ids] of inTab) groups.set(k, ids);
+  const set = db.prepare('UPDATE sections SET sort_order = ?, updated_at = ? WHERE id = ? AND sort_order <> ?');
+  let n = 0;
+  for (const ids of groups.values()) for (const id of ids) set.run(++n, now, id, n);
+}
+
+// ------------------------------------------------------------------ checks
+const nul = <T extends z.ZodType>(t: T) => t.nullable();
+// eslint-disable-next-line no-control-regex
+const plainText = (max: number) => z.string().transform((s) => s.normalize('NFC').trim()).pipe(z.string().max(max).regex(/^[^\x00-\x1f\x7f]*$/, 'no control characters'));
+const icon = z.enum(SECTION_ICONS);
+
+const sectionPatch = z
+  .object({
+    displayName: nul(plainText(DISPLAY_NAME_MAX)),
+    icon: nul(icon),
+    kind: z.enum(KINDS),
+    tabId: nul(z.number().int().positive()),
+    status: z.enum(['active', 'hidden']),
+    langBadge: nul(z.enum(LANG_BADGES)),
+    homeRow: z.boolean(),
+    trendingExcluded: z.boolean(),
+  })
+  .partial()
+  .strict()
+  .refine((o) => Object.keys(o).length > 0, 'nothing to change');
+
+const tabBody = z.object({ name: plainText(TAB_NAME_MAX).pipe(z.string().min(1)), icon: nul(icon).optional(), visible: z.boolean().optional() }).strict();
+const tabPatch = tabBody.partial().strict().refine((o) => Object.keys(o).length > 0, 'nothing to change');
+const sectionOrder = z.object({ tabs: z.array(z.object({ id: nul(z.number().int().positive()), sectionIds: z.array(z.number().int().positive()).max(1000) }).strict()).max(200) }).strict();
+const tabOrder = z.object({ ids: z.array(z.number().int().positive()).max(200) }).strict();
+
+/** { field: "why" } from a zod error, for 422 VALIDATION. */
+function invalid(e: z.ZodError): AppError {
+  const details: Record<string, string> = {};
+  for (const i of e.issues) details[i.path.length ? i.path.join('.') : 'body'] ??= i.message;
+  return new AppError('VALIDATION', { details });
+}
+function parse<T>(schema: z.ZodType<T>, body: unknown): T {
+  const r = schema.safeParse(body ?? {});
+  if (!r.success) throw invalid(r.error);
+  return r.data;
+}
+const idParam = (v: string): number => {
+  if (!/^\d{1,9}$/.test(v)) throw new AppError('NOT_FOUND', { message: 'غير موجود.' });
+  return Number(v);
+};
+const tabExists = (db: Db, id: number) => db.prepare('SELECT 1 FROM tabs WHERE id = ?').get(id) !== undefined;
+
+// ------------------------------------------------------------------ changes
+export type SectionPatch = z.infer<typeof sectionPatch>;
+
+export function updateSection(db: Db, id: number, patch: SectionPatch, now: number): AdminSection {
+  return db.tx(() => {
+    const cur = oneSection(db, id);
+    if (!cur) throw new AppError('NOT_FOUND', { message: 'لا يوجد قسم بهذا الرقم.' });
+    if (patch.status && cur.status === 'gone') throw new AppError('CONFLICT', { message: 'هذه المكتبة لم تعد في Jellyfin، فلا تُفعَّل ولا تُخفى.' });
+    if (patch.tabId != null && !tabExists(db, patch.tabId)) throw new AppError('VALIDATION', { details: { tabId: 'no such tab' } });
+    const cols: [string, unknown][] = [];
+    if ('displayName' in patch) cols.push(['display_name', patch.displayName === '' || patch.displayName === undefined ? null : patch.displayName]);
+    if ('icon' in patch) cols.push(['icon', patch.icon ?? null]);
+    if (patch.kind) cols.push(['kind', patch.kind]);
+    if ('tabId' in patch) cols.push(['tab_id', patch.tabId ?? null]);
+    if (patch.status) cols.push(['status', patch.status]);
+    if ('langBadge' in patch) cols.push(['lang_badge', patch.langBadge ?? null]);
+    if (patch.homeRow !== undefined) cols.push(['home_row', patch.homeRow ? 1 : 0]);
+    if (patch.trendingExcluded !== undefined) cols.push(['trending_excluded', patch.trendingExcluded ? 1 : 0]);
+    db.prepare(`UPDATE sections SET ${cols.map(([c]) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(cols.map(([, v]) => v) as never[]), now, id);
+    // A section moved to another tab goes to the end of that tab.
+    if ('tabId' in patch && (patch.tabId ?? null) !== cur.tabId) {
+      db.prepare('UPDATE sections SET sort_order = (SELECT coalesce(max(sort_order), 0) + 1 FROM sections) WHERE id = ?').run(id);
+      renumber(db, now);
+    }
+    return oneSection(db, id) as AdminSection;
+  });
+}
+
+export function orderSections(db: Db, groups: { id: number | null; sectionIds: number[] }[], now: number): void {
+  db.tx(() => {
+    const all = new Set((db.prepare('SELECT id FROM sections').all() as { id: number }[]).map((r) => Number(r.id)));
+    const seenTabs = new Set<number | null>();
+    const seen = new Set<number>();
+    const details: Record<string, string> = {};
+    for (const g of groups) {
+      if (seenTabs.has(g.id)) details[`tab ${g.id ?? 'none'}`] = 'listed twice';
+      seenTabs.add(g.id);
+      if (g.id !== null && !tabExists(db, g.id)) details[`tab ${g.id}`] = 'no such tab';
+      for (const s of g.sectionIds) {
+        if (seen.has(s)) details[`section ${s}`] = 'listed twice';
+        else if (!all.has(s)) details[`section ${s}`] = 'no such section';
+        seen.add(s);
+      }
+    }
+    for (const s of all) if (!seen.has(s)) details[`section ${s}`] = 'missing';
+    if (Object.keys(details).length) throw new AppError('VALIDATION', { details });
+    const move = db.prepare('UPDATE sections SET tab_id = ?, updated_at = ? WHERE id = ? AND tab_id IS NOT ?');
+    const inTab = new Map<number | null, number[]>();
+    for (const g of groups) {
+      for (const s of g.sectionIds) move.run(g.id, now, s, g.id);
+      inTab.set(g.id, g.sectionIds);
+    }
+    renumber(db, now, inTab);
+  });
+}
+
+export function createTab(db: Db, body: { name: string; icon?: string | null | undefined }): AdminTab {
+  return db.tx(() => {
+    if (db.prepare('SELECT 1 FROM tabs WHERE name = ?').get(body.name)) throw new AppError('VALIDATION', { details: { name: 'a tab with this name exists' } });
+    const r = db.prepare('INSERT INTO tabs (name, icon, sort_order) VALUES (?, ?, (SELECT coalesce(max(sort_order), 0) + 1 FROM tabs)) RETURNING id').get(body.name, body.icon ?? null) as { id: number };
+    return listTabs(db).find((t) => t.id === Number(r.id)) as AdminTab;
+  });
+}
+
+export function updateTab(db: Db, id: number, patch: { name?: string | undefined; icon?: string | null | undefined; visible?: boolean | undefined }): AdminTab {
+  return db.tx(() => {
+    if (!tabExists(db, id)) throw new AppError('NOT_FOUND', { message: 'لا يوجد تبويب بهذا الرقم.' });
+    if (patch.name !== undefined && db.prepare('SELECT 1 FROM tabs WHERE name = ? AND id <> ?').get(patch.name, id))
+      throw new AppError('VALIDATION', { details: { name: 'a tab with this name exists' } });
+    if (patch.name !== undefined) db.prepare('UPDATE tabs SET name = ? WHERE id = ?').run(patch.name, id);
+    if (patch.icon !== undefined) db.prepare('UPDATE tabs SET icon = ? WHERE id = ?').run(patch.icon, id);
+    if (patch.visible !== undefined) db.prepare('UPDATE tabs SET visible = ? WHERE id = ?').run(patch.visible ? 1 : 0, id);
+    return listTabs(db).find((t) => t.id === id) as AdminTab;
+  });
+}
+
+export function orderTabs(db: Db, ids: number[], now: number): void {
+  db.tx(() => {
+    const all = listTabs(db).map((t) => t.id);
+    if (ids.length !== all.length || new Set(ids).size !== ids.length || !all.every((id) => ids.includes(id)))
+      throw new AppError('VALIDATION', { details: { ids: 'every tab exactly once' } });
+    const set = db.prepare('UPDATE tabs SET sort_order = ? WHERE id = ?');
+    ids.forEach((id, i) => set.run(i + 1, id));
+    renumber(db, now);
+  });
+}
+
+export function deleteTab(db: Db, id: number): void {
+  db.tx(() => {
+    if (!tabExists(db, id)) throw new AppError('NOT_FOUND', { message: 'لا يوجد تبويب بهذا الرقم.' });
+    const n = Number((db.prepare('SELECT count(*) AS n FROM sections WHERE tab_id = ?').get(id) as { n: number }).n);
+    if (n > 0) throw new AppError('CONFLICT', { message: `في هذا التبويب ${n} قسم: انقلها إلى تبويب آخر أولاً.`, details: { sections: n } });
+    db.prepare('DELETE FROM tabs WHERE id = ?').run(id);
+  });
+}
+
+// ------------------------------------------------------------------ routes
+export interface SectionsDeps {
+  db: Db;
+  now?: () => number;
+}
+
+export function adminSectionRoutes(app: FastifyInstance, d: SectionsDeps): void {
+  const nowS = () => Math.floor((d.now ?? Date.now)() / 1000);
+  const both = () => ({ tabs: listTabs(d.db), sections: listAdminSections(d.db) });
+
+  app.get('/api/admin/sections', async () => both());
+
+  app.put('/api/admin/sections/order', async (req) => {
+    orderSections(d.db, parse(sectionOrder, req.body).tabs, nowS());
+    req.log.info({ admin: req.admin?.username }, 'sections reordered');
+    return both();
+  });
+
+  app.put<{ Params: { id: string } }>('/api/admin/sections/:id', async (req) => {
+    const id = idParam(req.params.id);
+    const patch = parse(sectionPatch, req.body);
+    const s = updateSection(d.db, id, patch, nowS());
+    req.log.info({ admin: req.admin?.username, section: id, fields: Object.keys(patch) }, 'section changed');
+    return s;
+  });
+
+  app.post('/api/admin/tabs', async (req, reply) => {
+    const t = createTab(d.db, parse(tabBody, req.body));
+    req.log.info({ admin: req.admin?.username, tab: t.id }, 'tab added');
+    return reply.code(201).send(t);
+  });
+
+  app.put('/api/admin/tabs/order', async (req) => {
+    orderTabs(d.db, parse(tabOrder, req.body).ids, nowS());
+    return both();
+  });
+
+  app.put<{ Params: { id: string } }>('/api/admin/tabs/:id', async (req) => updateTab(d.db, idParam(req.params.id), parse(tabPatch, req.body)));
+
+  app.delete<{ Params: { id: string } }>('/api/admin/tabs/:id', async (req, reply) => {
+    deleteTab(d.db, idParam(req.params.id));
+    req.log.info({ admin: req.admin?.username, tab: req.params.id }, 'tab deleted');
+    return reply.code(204).send();
+  });
+}

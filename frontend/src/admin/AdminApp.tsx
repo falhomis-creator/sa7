@@ -14,6 +14,10 @@ import { ApiError } from '../lib/api';
 import { ADMIN_KEY, adminApi, ME_KEY, ME_PATH, setUnauthorizedHandler, type AdminMe } from './api';
 import { Login } from './Login';
 import { ADMIN_PAGES, type AdminPage } from './nav';
+import Sections from './Sections';
+
+/** Pages that are built; the others say which task builds them. */
+const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections /> };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
 
@@ -128,7 +132,7 @@ function Frame({ me }: { me: AdminMe }) {
           <Routes>
             <Route index element={<Overview me={me} />} />
             {ADMIN_PAGES.map((p) => (
-              <Route key={p.path} path={p.path} element={<NotYet page={p} />} />
+              <Route key={p.path} path={p.path} element={BUILT[p.path]?.() ?? <NotYet page={p} />} />
             ))}
             <Route path="*" element={<Page title="الصفحة غير موجودة">
               <Link to="/admin" className="text-accent underline underline-offset-4">العودة إلى لوحة الإدارة</Link>
@@ -174,7 +178,7 @@ function Overview({ me }: { me: AdminMe }) {
   );
 }
 
-/** A page whose task is not built yet (T069-T074 fill them in). */
+/** A page whose task is not built yet (T070-T074 fill them in). */
 function NotYet({ page }: { page: AdminPage }) {
   return (
     <Page title={page.label}>

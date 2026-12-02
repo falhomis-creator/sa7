@@ -181,7 +181,7 @@ describe('the panel', () => {
     const router = renderAt('/admin');
     const nav = await screen.findByRole('navigation', { name: 'أقسام الإدارة' });
     expect([...nav.querySelectorAll('a')].map((a) => a.textContent)).toEqual(ADMIN_PAGES.map((p) => p.label));
-    for (const p of ADMIN_PAGES) {
+    for (const p of ADMIN_PAGES.filter((x) => x.path !== 'sections')) {
       await act(() => router.navigate(`/admin/${p.path}`));
       expect(screen.getByRole('heading', { name: p.label })).toBeTruthy();
       expect(screen.getByText(new RegExp(p.task))).toBeTruthy();

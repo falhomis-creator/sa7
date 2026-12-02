@@ -97,11 +97,12 @@ export class CatalogVersion {
         `SELECT
            (SELECT coalesce(max(id), 0) FROM sync_runs WHERE items_changed > 0 OR items_removed > 0) AS sync,
            (SELECT coalesce(group_concat(id || ':' || items_seen), '') FROM sync_runs WHERE status = 'running') AS running,
-           (SELECT coalesce(max(updated_at), 0) || ':' || count(*) FROM sections) AS sections,
+           (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || status || ':' || sort_order || ':' || coalesce(tab_id, '') || ':' || kind || ':' || home_row || ':'
+              || coalesce(lang_badge, '') || ':' || coalesce(icon, '') || ':' || coalesce(display_name, '') || ':' || updated_at AS v FROM sections ORDER BY id)) AS sections,
            (SELECT coalesce(max(updated_at), 0) || ':' || count(*) FROM title_overrides) AS overrides,
            (SELECT coalesce(min(hidden_until), 0) FROM title_overrides WHERE hidden_until > ?) AS unhide,
            (SELECT coalesce(max(updated_at), 0) || ':' || count(*) FROM settings) AS settings,
-           (SELECT count(*) || ':' || coalesce(sum(visible), 0) || ':' || coalesce(sum(sort_order), 0) FROM tabs) AS tabs,
+           (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || name || ':' || coalesce(icon, '') || ':' || sort_order || ':' || visible AS v FROM tabs ORDER BY id)) AS tabs,
            (SELECT count(*) FROM genres) AS genres`,
       )
       .get(nowS) as Record<string, string | number>;
