@@ -716,7 +716,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | الإحصاءات | `GET /api/admin/stats?range=today\|7d\|30d` ← `{ "watchingNow", "devices": {…}, "routes": {…}, "topIncompatible": [{ title, compat, views }], "connRejected": n }` | T113 | `connRejected` من سجل Nginx (رفض `429`). |
 | التصنيفات | `GET /api/admin/genres`، `PUT /api/admin/genres/{id}` (`label`، `suggest`) | T107 | |
 
-#### القنوات (T079، قرارات n1–n7 بانتظار اعتماد المالك)
+#### القنوات (T079، قرارات n1–n7 اعتمدها المالك 2026-12-02)
 
 - `GET /api/admin/channels` ← `{ "liveDir": { "path", "exists", "files": ["live1.m3u8", …] }, "groups": [{ id, name, sortOrder, channels }], "channels": [{ id, name, groupId, logo, url, status, sourceType, source, visible, sortOrder, checkedAt }] }`. `files` ملفات القوائم الموجودة في المجلد الآن (200 على الأكثر)، لتُختار القناة منها.
 - `POST /api/admin/channels` `{ name, groupId?, sourceType: "local" | "url", source, visible? }` ← `201` القناة. `PUT /api/admin/channels/{id}` أي جزء منها. `DELETE` ← `204` ويُحذف ملف شعارها.
