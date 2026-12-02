@@ -7,7 +7,8 @@
 //   0. Checks, before anything is changed: every folder exists and Jellyfin can read it; no folder
 //      is in, inside or around a folder of another library; a library that already exists has the
 //      planned kind (a library's kind cannot be changed later).
-//   1. Creates the libraries through Jellyfin's API with refreshLibrary=false, so that Jellyfin does
+//   1. If a scan is running, waits for it first (Jellyfin is slow to take changes while it scans).
+//      Creates the libraries through Jellyfin's API with refreshLibrary=false, so that Jellyfin does
 //      not start reading the NAS before the portal's options are on them. A library that is already
 //      there only gets its missing folders. Nothing is ever deleted.
 //   2. Runs jf-configure.mjs (nothing written to the NAS, no folder watching, Arabic metadata
@@ -38,6 +39,12 @@ const BATCH = opt('batch');
 const STOP_AFTER = opt('stop-after');
 const SCAN_TIMEOUT_MS = Number(opt('scan-timeout', 240)) * 60_000;
 const POLL_MS = Number(process.env.SA7_LIBS_POLL_MS || 5000);
+// The four below are shortened by the tests only.
+const CHANGE_TIMEOUT_MS = Number(process.env.SA7_LIBS_CHANGE_MS || 300_000);
+const SLOW_CHANGE_WAIT_MS = Number(process.env.SA7_LIBS_SLOW_WAIT_MS || 300_000);
+const SILENCE_MS = Number(process.env.SA7_LIBS_SILENCE_MS || 900_000);
+const IDLE_RESTART_MS = Number(process.env.SA7_LIBS_IDLE_MS || 120_000);
+const QUIET_LINE_MS = 600_000;
 const OUT = path.join(ROOT, 'logs', 'verify');
 const env = readEnv();
 const key = env.JELLYFIN_ADMIN_API_KEY;
@@ -197,24 +204,59 @@ async function check(batch) {
   return todo;
 }
 
+/**
+ * A change to the libraries. Jellyfin can take minutes over one (it did not answer in 30 s while
+ * a scan was running, 2026-12-02), so it gets a long time; no answer at all returns null and the
+ * caller looks at what Jellyfin shows instead of giving up.
+ */
+async function change(url, body) {
+  try {
+    return await jfFetch(url, { method: 'POST', token: key, body, timeoutMs: CHANGE_TIMEOUT_MS });
+  } catch (e) {
+    warn('Jellyfin was slow', `${e.message}: looking at what it shows now`);
+    return null;
+  }
+}
+
+/** Libraries are not changed while Jellyfin scans: it is slow to answer then, and a new library would wait for the next scan anyway. */
+async function waitWhileScanning() {
+  const t = await scanTask();
+  if (!t || t.State === 'Idle') return;
+  heading('0b. A library scan is running: waiting for it before changing the libraries');
+  await waitForScan(null, Date.now() + SCAN_TIMEOUT_MS);
+  pass('Library scan', 'the earlier one has finished');
+}
+
 async function create(todo) {
   heading('1. Libraries (created without a scan)');
   for (const t of todo) {
+    let slow = false;
     if (t.create) {
       const q = new URLSearchParams({ name: t.lib.name, collectionType: t.lib.type, refreshLibrary: 'false' });
       for (const p of t.create) q.append('paths', p);
-      const r = await jfFetch(`/Library/VirtualFolders?${q}`, { method: 'POST', token: key, body: { LibraryOptions: LIBRARY_OPTIONS } });
-      if (!r.ok) stop(`"${t.lib.name}" created`, `HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+      const r = await change(`/Library/VirtualFolders?${q}`, { LibraryOptions: LIBRARY_OPTIONS });
+      if (r && !r.ok) stop(`"${t.lib.name}" created`, `HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+      if (!r) slow = true;
     } else {
       for (const p of t.add) {
-        const r = await jfFetch('/Library/VirtualFolders/Paths?refreshLibrary=false', { method: 'POST', token: key, body: { Name: t.lib.name, PathInfo: { Path: p } } });
-        if (!r.ok) stop(`"${t.lib.name}" folder added`, `${p}: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+        const r = await change('/Library/VirtualFolders/Paths?refreshLibrary=false', { Name: t.lib.name, PathInfo: { Path: p } });
+        if (r && !r.ok) stop(`"${t.lib.name}" folder added`, `${p}: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+        if (!r) slow = true;
       }
     }
-    const now = byName(await libraries(), t.lib.name);
     const want = t.create ?? t.add;
-    const lost = want.filter((p) => !(now?.Locations ?? []).map(samePath).includes(samePath(p)));
-    if (!now || (now.CollectionType ?? 'mixed') !== t.lib.type || lost.length) stop(`"${t.lib.name}"`, `Jellyfin does not show it as planned (kind ${now?.CollectionType ?? 'none'}, missing ${lost.join(', ') || 'nothing'})`);
+    // Jellyfin goes on with a change after the answer was given up on: when one was slow, what
+    // Jellyfin shows is asked again for a few minutes before saying it is not as planned.
+    const until = Date.now() + (slow ? SLOW_CHANGE_WAIT_MS : 0);
+    let now;
+    let lost;
+    for (;;) {
+      now = byName(await libraries(), t.lib.name);
+      lost = want.filter((p) => !(now?.Locations ?? []).map(samePath).includes(samePath(p)));
+      if ((now && !lost.length) || Date.now() >= until) break;
+      await sleep(POLL_MS);
+    }
+    if (!now || (now.CollectionType ?? 'mixed') !== t.lib.type || lost.length) stop(`"${t.lib.name}"`, `Jellyfin does not show it as planned (kind ${now?.CollectionType ?? 'none'}, missing ${lost.join(', ') || 'nothing'})${slow ? '. Jellyfin was slow to answer: run this same command again, it goes on from where things are' : ''}`);
     pass(`"${t.lib.name}" ${t.create ? 'created' : 'extended'}`, `${t.lib.type}, ${want.length} folder(s), no scan started`);
   }
   if (!todo.length) info('Libraries', 'nothing to create');
@@ -235,21 +277,57 @@ async function configure(batch) {
 
 const scanTask = async () => (await jfJson('/ScheduledTasks', { token: key })).find((t) => t.Key === 'RefreshLibrary');
 
-/** Waits until the scan task is idle. since: only a run that ended after this time counts as ours. */
+/**
+ * Waits until the scan task is idle. since: only a run that ended after this time counts as ours.
+ * A scan of hours meets a Jellyfin that does not answer for a moment, or that was restarted: a
+ * silence shorter than SILENCE_MS is waited out, and our own scan, found idle without having
+ * ended (Jellyfin restarted and forgot it), is started again, a few times at most.
+ */
 async function waitForScan(since, deadline) {
-  let shown = -100;
+  let shown = -1;
   let last = Date.now();
+  let silentSince = null;
+  let idleSince = null;
+  let restarts = 0;
   for (;;) {
-    const t = await scanTask();
+    if (Date.now() > deadline) stop('Library scan', `still running after ${Math.round(SCAN_TIMEOUT_MS / 60000)} minutes. It goes on in Jellyfin; run this same command again later and it will wait for it, then go on`);
+    let t;
+    try {
+      t = await scanTask();
+    } catch (e) {
+      const first = silentSince === null;
+      silentSince ??= Date.now();
+      if (Date.now() - silentSince >= SILENCE_MS) stop('Library scan', `Jellyfin has not answered for ${Math.round(SILENCE_MS / 60000)} minutes (${e.message}). Start Jellyfin, then run this same command again: it goes on from where things are`);
+      if (first || Date.now() - last >= 60_000) {
+        warn('  Jellyfin does not answer', `${e.message}: waiting`);
+        last = Date.now();
+      }
+      await sleep(POLL_MS);
+      continue;
+    }
+    if (silentSince !== null) info('  Jellyfin answers again', `after ${Math.round((Date.now() - silentSince) / 1000)} s`);
+    silentSince = null;
+    if (!t) stop('Library scan', 'Jellyfin has no "RefreshLibrary" task');
     const ended = Date.parse(t.LastExecutionResult?.EndTimeUtc ?? '') || 0;
     if (t.State === 'Idle' && (since === null || ended >= since)) return t.LastExecutionResult ?? null;
+    if (t.State === 'Idle') {
+      // ours, and it is neither running nor ended
+      idleSince ??= Date.now();
+      if (Date.now() - idleSince >= IDLE_RESTART_MS) {
+        if (restarts >= 3) stop('Library scan', 'it stopped without finishing, three times: look at the Jellyfin log, then run this same command again');
+        restarts++;
+        const r = await jfFetch('/Library/Refresh', { method: 'POST', token: key }).catch(() => null);
+        warn('  scan', `not running and not finished (was Jellyfin restarted?): ${r?.ok ? 'started again' : 'could not be started again yet'} (${restarts} of 3)`);
+        idleSince = null;
+      }
+    } else idleSince = null;
     const pct = Math.floor(t.CurrentProgressPercentage ?? 0);
-    if (t.State !== 'Idle' && (pct >= shown + 5 || Date.now() - last >= 60_000)) {
+    // a line when the number moves, and one every ten minutes while it does not
+    if (t.State !== 'Idle' && (pct !== shown || Date.now() - last >= QUIET_LINE_MS)) {
       info('  scanning', `${pct}%`);
       shown = pct;
       last = Date.now();
     }
-    if (Date.now() > deadline) stop('Library scan', `still running after ${Math.round(SCAN_TIMEOUT_MS / 60000)} minutes. It goes on in Jellyfin; run this same command again later and it will wait for it, then go on`);
     await sleep(POLL_MS);
   }
 }
@@ -352,6 +430,7 @@ async function main() {
   const todo = await check(batch);
   if (!APPLY) return info('Dry run', 'nothing was changed. To do it: the same command with --apply');
   const done = (step) => STOP_AFTER === step && (info('Stopped', `after "${step}", as asked (--stop-after)`), true);
+  if (todo.length) await waitWhileScanning();
   await create(todo);
   if (done('create')) return;
   await configure(batch);
