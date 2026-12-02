@@ -20,9 +20,23 @@ import {
 
 const GATE = 'gate-nginx';
 const argv = process.argv.slice(2);
+// "--seconds 600" and "--seconds=600" (verify-phase0.ps1 passes the second form). A value that is
+// not a positive number stops the script instead of falling back to the default without a word.
 const arg = (n, d) => {
-  const i = argv.indexOf(`--${n}`);
-  return i >= 0 && argv[i + 1] !== undefined ? Number(argv[i + 1]) : d;
+  let raw;
+  const eq = argv.find((a) => a.startsWith(`--${n}=`));
+  if (eq !== undefined) raw = eq.slice(n.length + 3);
+  else {
+    const i = argv.indexOf(`--${n}`);
+    if (i >= 0) raw = argv[i + 1];
+  }
+  if (raw === undefined) return d;
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v <= 0) {
+    console.error(`--${n}: "${raw}" is not a positive number`);
+    process.exit(2);
+  }
+  return v;
 };
 const SECONDS = arg('seconds', 300);
 const CONNS = arg('connections', 300);
