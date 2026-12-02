@@ -23,12 +23,15 @@ export class ApiError extends Error {
   readonly code: ClientErrorCode;
   readonly status: number | null;
   readonly details: unknown;
-  constructor(code: ClientErrorCode, message: string, status: number | null = null, details: unknown = null) {
+  /** Seconds from the Retry-After header (429 RATE_LIMITED, 423 LOCKED), when the server sent one. */
+  readonly retryAfter: number | null;
+  constructor(code: ClientErrorCode, message: string, status: number | null = null, details: unknown = null, retryAfter: number | null = null) {
     super(message);
     this.name = 'ApiError';
     this.code = code;
     this.status = status;
     this.details = details;
+    this.retryAfter = retryAfter;
   }
   /** Worth trying again by itself (the network or the server, not the request). */
   get retryable(): boolean {
@@ -110,7 +113,9 @@ export async function request<T>(path: string, o: RequestOptions = {}, fetchImpl
   }
   if (!res.ok) {
     const e = (data as Partial<ErrorBody> | undefined)?.error;
-    if (e?.code && e.message) throw new ApiError(e.code, e.message, res.status, e.details ?? null);
+    const ra = res.headers.get('Retry-After');
+    const retryAfter = ra && /^\d{1,6}$/.test(ra.trim()) ? Number(ra.trim()) : null;
+    if (e?.code && e.message) throw new ApiError(e.code, e.message, res.status, e.details ?? null, retryAfter);
     throw new ApiError('BAD_RESPONSE', CLIENT_MESSAGES.BAD_RESPONSE, res.status);
   }
   return data as T;

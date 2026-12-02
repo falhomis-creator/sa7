@@ -1,0 +1,20 @@
+// T068 — The admin pages of Phase 5 (US3). Later stories add their own (channels T079,
+// announcements T094, requests T095, reports T096, matches T101, picks T106, downloads T109,
+// statistics T113): one line here and one route in AdminApp.tsx.
+
+export interface AdminPage {
+  /** Path under /admin. */
+  path: string;
+  label: string;
+  /** One line on the overview page. */
+  about: string;
+  /** The task that builds it; shown until then. */
+  task: string;
+}
+
+export const ADMIN_PAGES: readonly AdminPage[] = [
+  { path: 'sections', label: 'الأقسام والترتيب', about: 'ترتيب الأقسام والتبويبات، الإخفاء، الاسم الظاهر، وتفعيل المكتبات الجديدة.', task: 'T069' },
+  { path: 'protection', label: 'الحماية والسرعة', about: 'سقف السرعة، عدد الاتصالات، البرامج المحظورة، ووضع الصيانة.', task: 'T070' },
+  { path: 'scan', label: 'تحديث المكتبة', about: 'فحص الملفات الجديدة على الـ NAS ومزامنة الفهرس، مع عرض التقدم.', task: 'T073' },
+  { path: 'blocked', label: 'المحاولات المرفوضة', about: 'برامج التحميل والروابط المنسوخة والمنتهية التي رفضها السيرفر.', task: 'T074' },
+];

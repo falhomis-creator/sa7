@@ -1,5 +1,7 @@
-// T027 — Routes. Pages of later stories are placeholders until then; /admin (US2) will be loaded
-// on demand so subscribers never download it.
+// T027 — Routes. Pages of later stories are placeholders until then.
+// T068: /admin is a route of its own, outside the subscribers' frame, and its code is loaded with
+// import() only when it is opened, so subscribers never download it. Nothing else may import
+// from ../admin (tests/admin.test.tsx checks it).
 import { createBrowserRouter } from 'react-router';
 import GetVlc from '../pages/GetVlc';
 import Home from '../pages/Home';
@@ -11,8 +13,14 @@ import Section from '../pages/Section';
 import Title from '../pages/Title';
 import Watch from '../player/Player';
 import { Layout } from './Layout';
+import { Spinner } from './states';
 
 export const routes = [
+  {
+    path: '/admin/*',
+    HydrateFallback: Spinner,
+    lazy: async () => ({ Component: (await import('../admin/AdminApp')).default }),
+  },
   {
     path: '/',
     element: <Layout />,
