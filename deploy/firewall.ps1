@@ -121,11 +121,13 @@ function Test-PortIn($List, [int]$Port) {
     return $false
 }
 
-# Every enabled inbound allow rule, with its protocol, ports and program, read in three bulk calls.
+# Every enabled inbound allow rule with what limits it, read in bulk: protocol and ports, program,
+# app package (Windows Store apps such as Cortana: they never cover a program like nginx), Windows
+# service, and remote addresses.
 function Get-AllowTable {
     $t = @{}
     foreach ($r in @(Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue)) {
-        $t[$r.Name] = [pscustomobject]@{ Name = $r.DisplayName; Profile = [string]$r.Profile; Protocol = 'Any'; Ports = @('Any'); Program = 'any' }
+        $t[$r.Name] = [pscustomobject]@{ Name = $r.DisplayName; Profile = [string]$r.Profile; Protocol = 'Any'; Ports = @('Any'); Program = 'any'; Package = ''; Service = 'Any'; Remote = 'Any' }
     }
     foreach ($f in @(Get-NetFirewallPortFilter -All -ErrorAction SilentlyContinue)) {
         $x = $t[$f.InstanceID]
@@ -133,22 +135,47 @@ function Get-AllowTable {
     }
     foreach ($f in @(Get-NetFirewallApplicationFilter -All -ErrorAction SilentlyContinue)) {
         $x = $t[$f.InstanceID]
-        if ($x -and $f.Program -and [string]$f.Program -ne 'Any') { $x.Program = [Environment]::ExpandEnvironmentVariables([string]$f.Program).ToLowerInvariant() }
+        if (-not $x) { continue }
+        if ($f.Program -and [string]$f.Program -ne 'Any') { $x.Program = [Environment]::ExpandEnvironmentVariables([string]$f.Program).ToLowerInvariant() }
+        if ($f.Package -and [string]$f.Package -ne '*') { $x.Package = [string]$f.Package }
+    }
+    foreach ($f in @(Get-NetFirewallServiceFilter -All -ErrorAction SilentlyContinue)) {
+        $x = $t[$f.InstanceID]
+        if ($x -and $f.Service -and [string]$f.Service -ne 'Any') { $x.Service = [string]$f.Service }
+    }
+    foreach ($f in @(Get-NetFirewallAddressFilter -All -ErrorAction SilentlyContinue)) {
+        $x = $t[$f.InstanceID]
+        if ($x) { $x.Remote = (@($f.RemoteAddress) -join ', ') }
     }
     return $t
 }
 
-# Allow rules that would let this listener in on one of the network types in use.
-function Find-Allow($Table, [string]$Proto, [int]$Port, [string]$ProgramPath, $Profiles) {
+# Allow rules that would let this listener in on one network type (Public or Private).
+#   - app-package rules never count (they are for Windows Store apps);
+#   - a rule for a Windows service counts for svchost listeners only, and is marked "(service rule)":
+#     which service owns the port is not read here;
+#   - "System" in a rule is the kernel (http.sys for IIS, SMB), the process named System here.
+function Find-Allow($Table, [string]$Proto, [int]$Port, [string]$ProcName, [string]$ProgramPath, [string]$NetType) {
     $prog = if ($ProgramPath) { $ProgramPath.ToLowerInvariant() } else { '' }
     $num = if ($Proto -eq 'TCP') { '6' } else { '17' }
     return @($Table.Values | Where-Object {
         $r = $_
+        (-not $r.Package) -and
+        ($r.Profile -eq 'Any' -or $r.Profile -match $NetType) -and
         ($r.Protocol -eq 'Any' -or $r.Protocol -eq $Proto -or $r.Protocol -eq $num) -and
         (Test-PortIn $r.Ports $Port) -and
-        ($r.Program -eq 'any' -or ($prog -and $r.Program -eq $prog)) -and
-        ($r.Profile -eq 'Any' -or @($Profiles | Where-Object { $r.Profile -match $_ }).Count -gt 0)
+        ($r.Program -eq 'any' -or ($prog -and $r.Program -eq $prog) -or ($r.Program -eq 'system' -and $ProcName -eq 'System')) -and
+        ($r.Service -eq 'Any' -or $ProcName -eq 'svchost')
     })
+}
+
+function Format-Allow($Rules) {
+    $first = @($Rules | Sort-Object { $_.Service -ne 'Any' } | Select-Object -First 1)[0]
+    $t = "'$($first.Name)'"
+    if ($first.Service -ne 'Any') { $t += ' (service rule)' }
+    if ($first.Remote -ne 'Any') { $t += " from $($first.Remote)" }
+    if ($Rules.Count -gt 1) { $t += " +$($Rules.Count - 1)" }
+    return $t
 }
 
 # ---------------------------------------------------------------- run
@@ -291,12 +318,19 @@ try {
         $addrs = (@($g.Group | Select-Object -ExpandProperty Addr -Unique) -join ', ')
         $what = "$($l.Proto) $($l.Port) $who ($addrs)"
         if ($l.Proto -eq 'TCP' -and @($Locked | Where-Object { $_.Port -eq $l.Port }).Count) { Add-Check 'INFO' $what 'closed on purpose (T063)'; continue }
-        $allow = @(Find-Allow $table $l.Proto $l.Port $path $profilesInUse)
-        if ($allow.Count) { Add-Check 'INFO' $what ("stays open: " + ((@($allow | Select-Object -First 2) | ForEach-Object { "'$($_.Name)' [$($_.Profile)]" }) -join ', ')) }
-        else { $closing++; Add-Check 'WARN' $what "NO allow rule: would be CLOSED to the network if the firewall were on for $($profilesInUse -join '/')" }
+        $parts = @()
+        $shut = $false
+        foreach ($pf in $profilesInUse) {
+            $allow = @(Find-Allow $table $l.Proto $l.Port $who $path $pf)
+            if ($allow.Count) { $parts += "${pf}: open by $(Format-Allow $allow)" }
+            else { $parts += "${pf}: CLOSED"; $shut = $true }
+        }
+        if ($shut) { $closing++; Add-Check 'WARN' $what ($parts -join ' | ') }
+        else { Add-Check 'INFO' $what ($parts -join ' | ') }
     }
-    if ($closing) { Add-Check 'INFO' 'Before turning the firewall on' "$closing listener(s) above would close; each needs an allow rule first if it must stay reachable (rules for Windows services by service name are not read here)" }
-    else { Add-Check 'INFO' 'Before turning the firewall on' 'every listener above already has an allow rule' }
+    Add-Check 'INFO' 'Reading the list' 'open/CLOSED = what the firewall would do on that network type if it were on (today it is off on both). The subscribers come through the Public network (Embedded LOM 1 Port 1)'
+    if ($closing) { Add-Check 'INFO' 'Before turning the firewall on' "$closing listener(s) above would close on at least one network type; each one that must stay reachable needs an allow rule first" }
+    else { Add-Check 'INFO' 'Before turning the firewall on' 'every listener above has an allow rule on every network type in use' }
 
     # ------------------------------------------------------------ 6. result
     Write-Step '6. Now'
