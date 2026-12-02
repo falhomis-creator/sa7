@@ -18,7 +18,9 @@
 // The folder itself is changed with PUT /api/admin/settings { "live.dir": ... } (nginx manager).
 // Logos are files in <data>\logos\, named by the backend (<channel id>.<png|jpg|webp>) and served
 // by nginx as /live-logos/; the kind is read from the picture's first bytes, never from its name.
-// The state of a channel (ok, stalled, missing) is written by the checker of T080.
+// The state of a channel (ok, stalled, missing) is written by the checker (live/health.ts, T080);
+// here it is only shown, and the owner says when he has seen the alerts:
+//   POST   /api/admin/channels/alerts/seen    closes every open alert
 
 import type { FastifyInstance } from 'fastify';
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -26,7 +28,9 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
+import { currentValue } from '../settings/save.js';
 import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
+import { closeAlerts, shownStatus } from './health.js';
 
 export const CHANNEL_NAME_MAX = 60;
 export const GROUP_NAME_MAX = 30;
@@ -61,6 +65,10 @@ export interface AdminChannel extends LiveChannel {
   sortOrder: number;
   /** When the checker last looked (T080); null before the first look. */
   checkedAt: string | null;
+  /** When its playlist last moved, as the checker saw it. */
+  lastChangeAt: string | null;
+  /** It stopped and the owner has not said he saw it yet (counted in the header of /admin). */
+  alert: boolean;
 }
 export interface LiveFolder {
   path: string;
@@ -80,6 +88,12 @@ export interface LiveDeps {
   now?: () => number;
 }
 
+/** The live folder in effect: the setting live.dir once the owner has set it, SA7_LIVE_DIR from .env until then. */
+export function liveDirOf(db: Db, initial: string): string {
+  const v = currentValue(db, 'live.dir');
+  return typeof v === 'string' && v.trim() !== '' ? v : initial;
+}
+
 // ------------------------------------------------------------------ reading
 interface ChannelRow {
   id: number;
@@ -93,33 +107,40 @@ interface ChannelRow {
   updated_at: number;
   status: ChannelStatus | null;
   checked_at: number | null;
+  last_change_at: number | null;
+  alert_open: number | null;
 }
-const CHANNEL_SQL = `SELECT c.id, c.name, c.logo_file, c.group_id, c.source_type, c.source, c.sort_order, c.visible, c.updated_at, h.status, h.checked_at
+const CHANNEL_SQL = `SELECT c.id, c.name, c.logo_file, c.group_id, c.source_type, c.source, c.sort_order, c.visible, c.updated_at,
+    h.status, h.checked_at, h.last_change_at, h.alert_open
   FROM channels c LEFT JOIN channel_health h ON h.channel_id = c.id`;
+const iso = (s: number | null): string | null => (s === null ? null : new Date(Number(s) * 1000).toISOString());
 
 /** The address a phone plays: /live/<file> through nginx, or the outside address as it is. */
 export const channelUrl = (r: { source_type: string; source: string }): string => (r.source_type === 'local' ? `/live/${r.source}` : r.source);
 /** The logo's address; ?v= changes with the channel so a replaced picture is not served from the phone's cache. */
 const logoUrl = (r: { logo_file: string | null; updated_at: number }): string | null => (r.logo_file ? `/live-logos/${r.logo_file}?v=${Number(r.updated_at)}` : null);
 
-function adminChannel(r: ChannelRow): AdminChannel {
+function adminChannel(r: ChannelRow, now: number): AdminChannel {
   return {
     id: Number(r.id),
     name: r.name,
     groupId: r.group_id === null ? null : Number(r.group_id),
     logo: logoUrl(r),
     url: channelUrl(r),
-    status: r.status ?? 'unknown',
+    status: shownStatus(r.status, r.checked_at, now),
     sourceType: r.source_type,
     source: r.source,
     visible: r.visible === 1,
     sortOrder: Number(r.sort_order),
-    checkedAt: r.checked_at === null ? null : new Date(Number(r.checked_at) * 1000).toISOString(),
+    checkedAt: iso(r.checked_at),
+    lastChangeAt: iso(r.last_change_at),
+    alert: r.alert_open === 1,
   };
 }
 
-export function listAdminChannels(db: Db): AdminChannel[] {
-  return (db.prepare(`${CHANNEL_SQL} ORDER BY c.sort_order, c.id`).all() as unknown as ChannelRow[]).map(adminChannel);
+/** now (seconds) decides whether the checker's word is still fresh enough to show (live/health.ts). */
+export function listAdminChannels(db: Db, now: number): AdminChannel[] {
+  return (db.prepare(`${CHANNEL_SQL} ORDER BY c.sort_order, c.id`).all() as unknown as ChannelRow[]).map((r) => adminChannel(r, now));
 }
 export function listAdminGroups(db: Db): AdminGroup[] {
   return (
@@ -131,14 +152,14 @@ export function listAdminGroups(db: Db): AdminGroup[] {
     }[]
   ).map((g) => ({ id: Number(g.id), name: g.name, sortOrder: Number(g.sort_order), channels: Number(g.n) }));
 }
-function oneChannel(db: Db, id: number): AdminChannel | null {
+function oneChannel(db: Db, id: number, now: number): AdminChannel | null {
   const r = db.prepare(`${CHANNEL_SQL} WHERE c.id = ?`).get(id) as ChannelRow | undefined;
-  return r ? adminChannel(r) : null;
+  return r ? adminChannel(r, now) : null;
 }
 
 /** What subscribers get: visible channels in the owner's order, and the groups that have one. */
-export function listLive(db: Db): { groups: LiveGroup[]; channels: LiveChannel[] } {
-  const channels = listAdminChannels(db)
+export function listLive(db: Db, now: number): { groups: LiveGroup[]; channels: LiveChannel[] } {
+  const channels = listAdminChannels(db, now)
     .filter((c) => c.visible)
     .map(({ id, name, groupId, logo, url, status }) => ({ id, name, groupId, logo, url, status }));
   const used = new Set(channels.map((c) => c.groupId));
@@ -255,13 +276,13 @@ export function createChannel(db: Db, body: ChannelInput, liveDir: string, now: 
          VALUES (?, ?, ?, ?, ?, (SELECT coalesce(max(sort_order), 0) + 1 FROM channels), ?, ?) RETURNING id`,
       )
       .get(body.name, body.groupId ?? null, body.sourceType, body.source, body.visible === false ? 0 : 1, now, now) as { id: number };
-    return oneChannel(db, Number(r.id)) as AdminChannel;
+    return oneChannel(db, Number(r.id), now) as AdminChannel;
   });
 }
 
 export function updateChannel(db: Db, id: number, patch: ChannelPatch, liveDir: string, now: number): AdminChannel {
   return db.tx(() => {
-    const cur = oneChannel(db, id);
+    const cur = oneChannel(db, id, now);
     if (!cur) throw noChannel();
     const next = { groupId: 'groupId' in patch ? patch.groupId : cur.groupId, sourceType: patch.sourceType ?? cur.sourceType, source: patch.source ?? cur.source };
     // The source is looked at only when it changes: a channel whose file is gone for now can still be renamed or hidden.
@@ -275,7 +296,7 @@ export function updateChannel(db: Db, id: number, patch: ChannelPatch, liveDir: 
     if (cols.length) db.prepare(`UPDATE channels SET ${cols.map(([c]) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(cols.map(([, v]) => v) as never[]), now, id);
     // another source: what the checker knew is about the old one
     if (sourceChanged) db.prepare('DELETE FROM channel_health WHERE channel_id = ?').run(id);
-    return oneChannel(db, id) as AdminChannel;
+    return oneChannel(db, id, now) as AdminChannel;
   });
 }
 
@@ -398,7 +419,7 @@ export function setLogo(db: Db, dataDir: string, id: number, picture: Buffer, no
   renameSync(tmp, path.join(dir, file));
   if (row.logo_file !== file) removeLogoFile(dataDir, row.logo_file);
   db.prepare('UPDATE channels SET logo_file = ?, updated_at = ? WHERE id = ?').run(file, now, id);
-  return oneChannel(db, id) as AdminChannel;
+  return oneChannel(db, id, now) as AdminChannel;
 }
 
 export function clearLogo(db: Db, dataDir: string, id: number, now: number): AdminChannel {
@@ -406,7 +427,7 @@ export function clearLogo(db: Db, dataDir: string, id: number, now: number): Adm
   if (!row) throw noChannel();
   db.prepare('UPDATE channels SET logo_file = NULL, updated_at = ? WHERE id = ?').run(now, id);
   removeLogoFile(dataDir, row.logo_file);
-  return oneChannel(db, id) as AdminChannel;
+  return oneChannel(db, id, now) as AdminChannel;
 }
 
 export function deleteChannel(db: Db, dataDir: string, id: number): void {
@@ -419,14 +440,14 @@ export function deleteChannel(db: Db, dataDir: string, id: number): void {
 // ------------------------------------------------------------------ routes
 export function liveRoutes(app: FastifyInstance, d: LiveDeps): void {
   const nowS = () => Math.floor((d.now ?? Date.now)() / 1000);
-  const everything = () => ({ liveDir: readLiveFolder(d.liveDir()), groups: listAdminGroups(d.db), channels: listAdminChannels(d.db) });
+  const everything = () => ({ liveDir: readLiveFolder(d.liveDir()), groups: listAdminGroups(d.db), channels: listAdminChannels(d.db, nowS()) });
   const who = (req: { admin?: { username: string } | undefined }) => req.admin?.username;
 
   app.get('/api/live/channels', async () => {
     const p = d.policy?.();
     // the channels stay open in maintenance unless the owner closed them too (contract 1.7)
     if (p?.maintenance && p.liveExempt === false) throw maintenanceError(p);
-    return listLive(d.db);
+    return listLive(d.db, nowS());
   });
 
   app.get('/api/admin/channels', async () => everything());
@@ -435,6 +456,12 @@ export function liveRoutes(app: FastifyInstance, d: LiveDeps): void {
     const c = createChannel(d.db, parse(channelBody, req.body), d.liveDir(), nowS());
     req.log.info({ admin: who(req), channel: c.id }, 'channel added');
     return reply.code(201).send(c);
+  });
+
+  app.post('/api/admin/channels/alerts/seen', async (req) => {
+    const n = closeAlerts(d.db);
+    req.log.info({ admin: who(req), alerts: n }, 'channel alerts seen');
+    return everything();
   });
 
   app.put('/api/admin/channels/order', async (req) => {

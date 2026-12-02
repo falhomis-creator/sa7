@@ -3,14 +3,16 @@
 //
 // A channel is a playlist file in the live folder (picked from the files found there) or a full
 // address elsewhere. Every change is one request; the page then shows what the server says, so a
-// refusal leaves the page as the server has it. The state of each channel comes from the checker
-// of T080 ("لم تُفحص بعد" until then).
+// refusal leaves the page as the server has it.
+// T080: the state of each channel comes from the checker (one look a minute); the page asks again
+// every half minute, lists the channels that stopped until the owner says he has seen them, and
+// says of an outside address that it is not checked.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
-import { ADMIN_KEY, adminApi, adminUpload } from './api';
+import { ADMIN_KEY, adminApi, adminUpload, ME_KEY } from './api';
 
 export type ChannelStatus = 'ok' | 'stalled' | 'missing' | 'unknown';
 export interface AdminChannel {
@@ -25,6 +27,10 @@ export interface AdminChannel {
   visible: boolean;
   sortOrder: number;
   checkedAt: string | null;
+  /** When its playlist last moved, as the checker saw it (T080). */
+  lastChangeAt?: string | null;
+  /** It stopped and the owner has not said he saw it yet. */
+  alert?: boolean;
 }
 export interface AdminGroup {
   id: number;
@@ -104,7 +110,7 @@ const small = 'rounded-full bg-surface-2 px-3 py-1 text-sm hover:bg-line disable
 
 export default function Channels() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: CHANNELS_KEY, queryFn: () => adminApi.get<ChannelsData>('/api/admin/channels'), staleTime: 0 });
+  const q = useQuery({ queryKey: CHANNELS_KEY, queryFn: () => adminApi.get<ChannelsData>('/api/admin/channels'), staleTime: 0, refetchInterval: 30_000 });
   const [notice, setNotice] = useState<{ ok: boolean; lines: string[] } | null>(null);
   // One change at a time: each one is a request, and the list is read again after it.
   const act = useMutation({
@@ -135,6 +141,7 @@ export default function Channels() {
         </div>
       )}
 
+      <Alerts d={d} busy={busy} run={(fn, done) => run(() => fn().then(() => qc.invalidateQueries({ queryKey: ME_KEY })), done)} />
       <Folder d={d} busy={busy} run={run} />
       <AddChannel key={d.channels.length} d={d} busy={busy} run={run} />
       <ChannelList d={d} busy={busy} run={run} />
@@ -148,6 +155,38 @@ interface Part {
   d: ChannelsData;
   busy: boolean;
   run: (fn: () => Promise<unknown>, done?: string) => void;
+}
+
+/** "منذ 3 دقائق", for when a channel last moved. */
+export function ago(iso: string | null | undefined, now = Date.now()): string | null {
+  if (!iso) return null;
+  const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
+  if (m < 1) return 'منذ أقل من دقيقة';
+  if (m < 60) return `منذ ${m} دقيقة`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `منذ ${h} ساعة` : `منذ ${Math.round(h / 24)} يوم`;
+}
+
+/** The channels that stopped and were not seen yet: said once here, counted in the header until "seen". */
+function Alerts({ d, busy, run }: Part) {
+  const stopped = d.channels.filter((c) => c.alert);
+  if (!stopped.length) return null;
+  return (
+    <div role="alert" aria-label="قنوات توقفت" className="space-y-2 rounded-card bg-danger/10 p-4 text-sm">
+      <p className="font-bold text-danger">{stopped.length === 1 ? 'قناة توقفت' : `${stopped.length} قنوات توقفت`}</p>
+      <ul className="space-y-1">
+        {stopped.map((c) => (
+          <li key={c.id}>
+            {c.name}: {c.status === 'ok' ? 'توقفت ثم عادت تعمل' : c.status === 'missing' ? 'ملفها غير موجود في مجلد البث' : 'برنامج البث لا يكتب فيها'}
+            {c.status !== 'ok' && ago(c.lastChangeAt) ? ` (آخر حركة ${ago(c.lastChangeAt)})` : ''}
+          </li>
+        ))}
+      </ul>
+      <button type="button" className={button} disabled={busy} onClick={() => run(() => adminApi.post('/api/admin/channels/alerts/seen'))}>
+        تمّ الاطلاع
+      </button>
+    </div>
+  );
 }
 
 function Folder({ d, busy, run }: Part) {
@@ -265,7 +304,8 @@ function ChannelRow({ c, d, busy, run, first, last, move }: Part & { c: AdminCha
   const [type, setType] = useState(c.sourceType);
   const [source, setSource] = useState(c.source);
   const group = d.groups.find((g) => g.id === c.groupId)?.name ?? 'بلا مجموعة';
-  const st = STATUS[c.status];
+  // an outside address is not looked at by the server: said so, instead of "not checked yet" for ever
+  const st = c.sourceType === 'url' ? { label: 'رابط خارجي: لا يُفحص', tone: STATUS.unknown.tone } : STATUS[c.status];
 
   const save = (e: FormEvent) => {
     e.preventDefault();

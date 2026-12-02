@@ -26,6 +26,8 @@ import { LibraryScanner } from './admin/scan.js';
 import { RemuxManager, scheduleTranscodeCleaning } from './playback/remux.js';
 import { isIntIn, readSetting } from './settings/read.js';
 import { syncMaintenanceFiles } from './admin/maintenance.js';
+import { liveDirOf } from './live/channels.js';
+import { LiveHealth } from './live/health.js';
 
 export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
@@ -107,8 +109,12 @@ export async function main(): Promise<FastifyInstance> {
       { log: remuxLog },
     );
 
+    // T080: a look at every live channel's playlist once a minute; a stop opens an alert in /admin
+    const liveHealth = new LiveHealth({ db, liveDir: () => liveDirOf(db, config.paths.liveDirInitial), log: syncLog });
+
     app.addHook('onClose', async () => {
       scheduler.stop();
+      liveHealth.stop();
       stopCleaning();
       await remux.close(); // stops every route b session in Jellyfin
       db.close();
@@ -118,6 +124,7 @@ export async function main(): Promise<FastifyInstance> {
     await app.listen({ host: '127.0.0.1', port: config.port });
     log.info({ port: config.port }, `sa7-backend ${build} listening on 127.0.0.1:${config.port}`);
     scheduler.start();
+    liveHealth.start();
     return app;
   } catch (err) {
     if (app) await app.close().catch(() => undefined);

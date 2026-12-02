@@ -130,7 +130,7 @@ describe('adding a channel', () => {
   it('a local playlist: 201, last in the order, visible; the phone gets it at /live/<file> with its group', async () => {
     const r = await admin('POST', '/api/admin/channels', { name: '  beIN Sports 1 ', groupId: 1, sourceType: 'local', source: 'live1.m3u8' });
     expect(r.statusCode).toBe(201);
-    expect(r.json()).toEqual({ id: 1, name: 'beIN Sports 1', groupId: 1, logo: null, url: '/live/live1.m3u8', status: 'unknown', sourceType: 'local', source: 'live1.m3u8', visible: true, sortOrder: 1, checkedAt: null });
+    expect(r.json()).toEqual({ id: 1, name: 'beIN Sports 1', groupId: 1, logo: null, url: '/live/live1.m3u8', status: 'unknown', sourceType: 'local', source: 'live1.m3u8', visible: true, sortOrder: 1, checkedAt: null, lastChangeAt: null, alert: false });
     const second = await add({ name: 'الجزيرة', groupId: 2, sourceType: 'local', source: 'live2.m3u8' });
     expect(second.sortOrder).toBe(2);
     expect(await live()).toEqual({

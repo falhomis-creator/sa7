@@ -3,7 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { errorLines, freeFiles, moveId, type AdminChannel, type ChannelsData } from '../src/admin/Channels';
+import { ago, errorLines, freeFiles, moveId, type AdminChannel, type ChannelsData } from '../src/admin/Channels';
 import { routes } from '../src/app/router';
 import { ApiError } from '../src/lib/api';
 import { makeQueryClient } from '../src/lib/queryClient';
@@ -28,6 +28,9 @@ interface Call {
 }
 let calls: Call[];
 let data: ChannelsData;
+/** alerts.channelsDown of /api/admin/me, and how many times the header asked for it. */
+let down = 0;
+let meCalls = 0;
 /** The answer to the next change; by default a plain 200. */
 let next: (c: Call) => Response | null;
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
@@ -35,13 +38,15 @@ const refuse = (details: Record<string, string>, status = 422, code = 'VALIDATIO
 
 beforeEach(() => {
   calls = [];
+  down = 0;
+  meCalls = 0;
   data = structuredClone(DATA);
   next = () => null;
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit = {}) => {
       const method = init.method ?? 'GET';
-      if (url === '/api/admin/me') return json({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 0 } });
+      if (url === '/api/admin/me') return (meCalls++, json({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: down, pendingSections: 0 } }));
       if (method === 'GET' && url === '/api/admin/channels') return json(data);
       const c: Call = { method, url, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body, headers: init.headers as Record<string, string> };
       calls.push(c);
@@ -268,6 +273,79 @@ describe('import', () => {
     fireEvent.click(within(form).getByRole('button', { name: 'استيراد' }));
     expect(await screen.findByText('أُضيفت القنوات.')).toBeTruthy();
     expect((within(form).getByLabelText('قائمة القنوات') as HTMLTextAreaElement).value).toBe('');
+  });
+});
+
+describe('channels that stopped (T080)', () => {
+  beforeEach(() => {
+    down = 2;
+    data.channels = [
+      ch(1, 'beIN 1', 'live1.m3u8', { status: 'stalled', alert: true, lastChangeAt: new Date(Date.now() - 7 * 60_000).toISOString() }),
+      ch(2, 'beIN 2', 'live2.m3u8', { status: 'ok', alert: true }),
+      ch(3, 'الجزيرة', 'live3.m3u8', { status: 'missing', alert: true }),
+      ch(4, 'تعمل', 'live4.m3u8', { status: 'ok' }),
+    ];
+  });
+
+  it('the header counts them and leads to the channels page; the overview says it too', async () => {
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <RouterProvider router={createMemoryRouter(routes, { initialEntries: ['/admin'] })} />
+      </QueryClientProvider>,
+    );
+    const badge = await screen.findByRole('link', { name: 'قنوات توقفت: 2' });
+    expect(badge.getAttribute('href')).toBe('/admin/channels');
+    expect(screen.getByText(/2 قنوات مباشرة توقفت/)).toBeTruthy();
+  });
+
+  it('no badge when none stopped', async () => {
+    down = 0;
+    data.channels = [ch(4, 'تعمل', 'live4.m3u8', { status: 'ok' })];
+    await open();
+    expect(screen.queryByRole('link', { name: /قنوات توقفت/ })).toBeNull();
+    expect(screen.queryByRole('alert', { name: 'قنوات توقفت' })).toBeNull();
+  });
+
+  it('the page lists each with what happened: still stopped (since when), back again, file gone', async () => {
+    await open();
+    const box = screen.getByRole('alert', { name: 'قنوات توقفت' });
+    expect(within(box).getByText('3 قنوات توقفت')).toBeTruthy();
+    expect(within(box).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'beIN 1: برنامج البث لا يكتب فيها (آخر حركة منذ 7 دقيقة)',
+      'beIN 2: توقفت ثم عادت تعمل',
+      'الجزيرة: ملفها غير موجود في مجلد البث',
+    ]);
+  });
+
+  it('"تمّ الاطلاع" tells the server, and the header count is asked again', async () => {
+    await open();
+    const before = meCalls;
+    next = () => {
+      down = 0;
+      data.channels.forEach((c) => (c.alert = false));
+      return json(data);
+    };
+    fireEvent.click(within(screen.getByRole('alert', { name: 'قنوات توقفت' })).getByRole('button', { name: 'تمّ الاطلاع' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'POST', url: '/api/admin/channels/alerts/seen' });
+    await waitFor(() => expect(screen.queryByRole('alert', { name: 'قنوات توقفت' })).toBeNull());
+    await waitFor(() => expect(meCalls).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.queryByRole('link', { name: /قنوات توقفت/ })).toBeNull());
+    expect(within(row('beIN 1')).getByText('متوقفة')).toBeTruthy(); // still marked in its row
+  });
+
+  it('an outside address says it is not checked, whatever its state', async () => {
+    data.channels = [ch(5, 'خارجية', 'http://10.0.0.5/a.m3u8', { sourceType: 'url', url: 'http://10.0.0.5/a.m3u8', status: 'unknown' })];
+    await open();
+    expect(within(row('خارجية')).getByText('رابط خارجي: لا يُفحص')).toBeTruthy();
+    expect(within(row('خارجية')).queryByText('لم تُفحص بعد')).toBeNull();
+  });
+
+  it('ago', () => {
+    const now = Date.parse('2026-12-02T12:00:00Z');
+    const at = (min: number) => new Date(now - min * 60_000).toISOString();
+    expect([ago(at(0.2), now), ago(at(1), now), ago(at(59), now), ago(at(60), now), ago(at(47 * 60), now), ago(at(72 * 60), now)]).toEqual(['منذ أقل من دقيقة', 'منذ 1 دقيقة', 'منذ 59 دقيقة', 'منذ 1 ساعة', 'منذ 47 ساعة', 'منذ 3 يوم']);
+    expect(ago(null, now)).toBeNull();
   });
 });
 

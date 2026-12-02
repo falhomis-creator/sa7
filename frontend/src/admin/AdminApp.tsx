@@ -90,6 +90,7 @@ function Frame({ me }: { me: AdminMe }) {
     },
   });
   const pending = me.alerts.pendingSections;
+  const down = me.alerts.channelsDown;
 
   return (
     <div className="min-h-dvh">
@@ -101,6 +102,11 @@ function Frame({ me }: { me: AdminMe }) {
           {me.maintenance && (
             <Link to="/admin/protection" className="rounded-full bg-danger/15 px-3 py-1 text-sm text-danger">
               الصيانة مفعّلة
+            </Link>
+          )}
+          {down > 0 && (
+            <Link to="/admin/channels" className="rounded-full bg-danger/15 px-3 py-1 text-sm text-danger" aria-label={`قنوات توقفت: ${down}`}>
+              قنوات توقفت: {down}
             </Link>
           )}
           {pending > 0 && (
@@ -165,6 +171,14 @@ function Page({ title, children }: { title: string; children?: ReactNode }) {
 function Overview({ me }: { me: AdminMe }) {
   return (
     <Page title="لوحة الإدارة">
+      {me.alerts.channelsDown > 0 && (
+        <p role="alert" className="rounded-lg bg-danger/10 px-4 py-3 text-sm text-danger">
+          {me.alerts.channelsDown === 1 ? 'قناة مباشرة توقفت' : `${me.alerts.channelsDown} قنوات مباشرة توقفت`} ولم تطّلع عليها بعد.{' '}
+          <Link to="/admin/channels" className="underline underline-offset-4">
+            القنوات المباشرة
+          </Link>
+        </p>
+      )}
       {me.alerts.pendingSections > 0 && (
         <p role="status" className="rounded-lg bg-warn/10 px-4 py-3 text-sm text-warn">
           {me.alerts.pendingSections === 1 ? 'قسم جديد' : `${me.alerts.pendingSections} أقسام جديدة`} من Jellyfin بانتظار التفعيل.{' '}
