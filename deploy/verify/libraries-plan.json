@@ -1,5 +1,5 @@
 {
-  "about": "The owner's approved plan of Jellyfin libraries (portal sections), 2026-12-01: specs/001-sa7-portal/libraries-plan.md. Batch 1: done. Batch 2: the film libraries. Batch 3: three year folders of the Indian series, as a sample of how Jellyfin reads the episode file names (run with --stop-after=scan: not activated); the library gets its other folders later. The other series, audio and clip libraries come as later batches. Paths are relative to \\\\<host>\\ and resolved on the server (tatweel and extra spaces in folder names do not matter). Run by deploy/verify/jf-libraries.mjs, one batch at a time.",
+  "about": "The owner's approved plan of Jellyfin libraries (portal sections), 2026-12-01: specs/001-sa7-portal/libraries-plan.md. Batches 1 to 3: done (3 was a sample of the Indian series). Batches 4 to 9, written 2026-12-02 after the inventory of the NAS: the series libraries. A path is \"share/folder/folder\" (one folder), or {each, except}: every folder inside that folder except the named ones, so a year or category folder added on the NAS later shows up at the next dry run. In a series library every path is a folder whose own folders are the series. The Ramadan library is created in batch 5 with its first folders and gets the rest in batch 6: created in one go, its 40 or so long paths come close to the longest address Jellyfin accepts. Left out by the owner until he reorganises them: three long series directly under the Arabic series folder, and the two season folders of Wadi al-Dhiab. The audio and clip libraries come as later batches (their options first). Paths are relative to \\\\<host>\\ and resolved on the server (tatweel, hidden direction marks and extra spaces in folder names do not matter; hamza and other letters do). Run by deploy/verify/jf-libraries.mjs, one batch at a time.",
   "host": "192.168.50.233",
   "batches": {
     "1": [
@@ -19,6 +19,30 @@
     ],
     "3": [
       {"name": "المسلسلات الهندية", "type": "tvshows", "paths": ["sa7-04/مسلسلات/المسلسلات الهندية/2020", "sa7-04/مسلسلات/المسلسلات الهندية/2022", "sa7-04/مسلسلات/المسلسلات الهندية/2023"]}
+    ],
+    "4": [
+      {"name": "المسلسلات الهندية", "type": "tvshows", "paths": [{"each": "sa7-04/مسلسلات/المسلسلات الهندية"}]}
+    ],
+    "5": [
+      {"name": "المسلسلات العربية", "type": "tvshows", "paths": [{"each": "sa7-08/المسلسلات العربية", "except": ["الهيبة", "باب الحارة", "شباب البومب"]}]},
+      {"name": "مسلسلات رمضان", "type": "tvshows", "paths": ["sa7-08/مكتبة رمضان/2019", "sa7-08/مكتبة رمضان/2020", "sa7-08/مكتبة رمضان/2021", {"each": "sa7-08/مكتبة رمضان/2018/جميع البرامج الترفيهية الرمضانية"}, {"each": "sa7-08/مكتبة رمضان/2018/جميع المسلاسلات الرمضانية 2018"}, "sa7-08/مكتبة رمضان/2018/جميع البرامج الدينية الرمضانية"]}
+    ],
+    "6": [
+      {"name": "مسلسلات رمضان", "type": "tvshows", "paths": ["sa7-08/مكتبة رمضان/2019", "sa7-08/مكتبة رمضان/2020", "sa7-08/مكتبة رمضان/2021", {"each": "sa7-08/مكتبة رمضان/2018/جميع البرامج الترفيهية الرمضانية"}, {"each": "sa7-08/مكتبة رمضان/2018/جميع المسلاسلات الرمضانية 2018"}, "sa7-08/مكتبة رمضان/2018/جميع البرامج الدينية الرمضانية", {"each": "sa7-08/مكتبة رمضان/2022"}, {"each": "sa7-08/مكتبة رمضان/2023"}, {"each": "sa7-08/مكتبة رمضان/2024"}, {"each": "sa7-08/مكتبة رمضان/2025"}, {"each": "sa7-08/مكتبة رمضان/2026"}]},
+      {"name": "المسلسلات الأجنبية", "type": "tvshows", "paths": [{"each": "sa7-03/المسلسلات الاجنبية"}]}
+    ],
+    "7": [
+      {"name": "المسلسلات التركية المترجمة", "type": "tvshows", "paths": [{"each": "sa7-06/قسم التركي المترجم", "except": ["وادي الذئاب"]}]},
+      {"name": "المسلسلات التركية المدبلجة", "type": "tvshows", "paths": [{"each": "sa7-07/مسلسلات تركية مدبلجة"}]}
+    ],
+    "8": [
+      {"name": "مسلسلات الأنمي", "type": "tvshows", "paths": [{"each": "sa7-04/مسلسلات/مسلسلات الانمي", "except": ["2022", "2023", "2024", "2025", "2026"]}, {"each": "sa7-04/مسلسلات/مسلسلات الانمي/2022"}, {"each": "sa7-04/مسلسلات/مسلسلات الانمي/2023"}, {"each": "sa7-04/مسلسلات/مسلسلات الانمي/2024"}, {"each": "sa7-04/مسلسلات/مسلسلات الانمي/2025"}, {"each": "sa7-04/مسلسلات/مسلسلات الانمي/2026"}]},
+      {"name": "المسلسلات الآسيوية", "type": "tvshows", "paths": [{"each": "sa7-05/SA7/sa7/المسلسلات الاسيوية"}]}
+    ],
+    "9": [
+      {"name": "البرامج التلفزيونية", "type": "tvshows", "paths": [{"each": "sa7-05/SA7/sa7/البرأمج التلفزيونية"}, "sa7-05/SA7/قسم المواهب والمبدعين"]},
+      {"name": "يوتيوب", "type": "tvshows", "paths": ["sa7-05/SA7/sa7/Youtube"]},
+      {"name": "الدورات التعليمية", "type": "tvshows", "paths": ["sa7-05/SA7/قسم الدورات التعليمية", "sa7-05/SA7/قسم المكتبة التعلمية"]}
     ]
   }
 }
