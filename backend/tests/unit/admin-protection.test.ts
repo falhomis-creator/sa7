@@ -9,6 +9,12 @@ import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 import { AppError } from '../../src/lib/errors.js';
 import { DEFAULT_BLOCKED_AGENTS } from '../../src/stream/blocklist.js';
+import { renderNginx } from '../../src/nginx/render.js';
+import { nginxValues } from '../../src/nginx/values.js';
+import type { Runner } from '../../src/nginx/apply.js';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { saveSettings } from '../../src/settings/save.js';
 
 const NOW = 1_796_083_200;
@@ -65,7 +71,7 @@ describe('GET /api/admin/settings', () => {
       'maintenance.enabled': false, 'badges.new_days': 14, 'sync.nightly_at': '04:00',
     });
     expect(b.meta['stream.rate_max_kbps']).toEqual({ default: 2048, min: 256, max: 20480, unit: 'KB/s', reload: false, since: null });
-    expect(b.meta['stream.conn_per_client']).toMatchObject({ reload: true, since: 'T071' });
+    expect(b.meta['stream.conn_per_client']).toMatchObject({ reload: true, since: null });
     expect(b.meta['maintenance.enabled']).toMatchObject({ since: 'T072' });
   });
 
@@ -119,7 +125,7 @@ describe('PUT /api/admin/settings', () => {
       ['stream.blocked_agents', Array.from({ length: 201 }, (_, i) => `a${i}`)],
       ['stream.blocked_agents', ['ok', 'bad\nline']],
       ['sync.nightly_at', '25:00'],
-      ['stream.conn_per_client', 4], // T071
+      ['stream.conn_per_client', 4], // nginx is not managed by this test backend
       ['maintenance.enabled', true], // T072
       ['nope', 1],
       ['constructor', 1],
@@ -134,7 +140,8 @@ describe('PUT /api/admin/settings', () => {
     expect((await req('PUT', '/api/admin/settings', '{"changes":{"__proto__":{"x":1}}}')).statusCode).toBe(400);
     expect(stored()).toEqual({});
     expect(audit().map((a) => [a.key, a.result])).toEqual(bad.map(([k]) => [k, 'rejected']));
-    expect(audit().find((a) => a.key === 'stream.conn_per_client')?.message).toContain('T071');
+    expect(audit().find((a) => a.key === 'stream.conn_per_client')?.message).toContain('nginx is not managed');
+    expect(audit().find((a) => a.key === 'maintenance.enabled')?.message).toContain('T072');
   });
 
   it('one bad value refuses the whole save; the good keys are logged as not saved (m2)', async () => {
@@ -225,5 +232,47 @@ describe('settings/save.ts (what T071 wraps)', () => {
     expect(() => saveSettings({ db, adminUserId: null, extraCheck: (k) => (k === 'stream.burst_kb' ? 'no' : null), onApplied: (k) => applied.push(k) }, { 'stream.burst_kb': 8 })).toThrow(AppError);
     expect(audit()[0]).toMatchObject({ result: 'rejected', message: 'no' });
     expect(applied).toEqual([]); // the caches are dropped only after a save that happened
+  });
+});
+
+describe('T071: the route with the nginx settings manager', () => {
+  it('stream.conn_per_client: file written, nginx tested and reloaded, "applied"; nginx refusing: 422 NGINX_REJECTED, nothing saved', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'sa7-route-'));
+    try {
+      mkdirSync(path.join(root, 'nginx', 'conf'), { recursive: true });
+      mkdirSync(path.join(root, 'live'));
+      const env = { SA7_ROOT: root, SA7_LIVE_DIR: path.join(root, 'live'), JELLYFIN_PORTAL_TOKEN: 'f00d'.repeat(8), JELLYFIN_PORTAL_USER_ID: 'b'.repeat(32) } as NodeJS.ProcessEnv;
+      for (const [n, t] of renderNginx(nginxValues(env, null))) writeFileSync(path.join(root, 'nginx', 'conf', n), t);
+      const seen: string[][] = [];
+      let testStatus = 0;
+      const run = ((_e: string, args: string[]) => {
+        seen.push(args.slice(4));
+        return args.includes('-t') ? { status: testStatus, output: testStatus ? 'nginx: [emerg] refused' : 'test is successful' } : { status: 0, output: '' };
+      }) as Runner;
+      await app.close();
+      app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => NOW * 1000 }, nginx: { env, run, exe: 'nginx' } });
+      const login = await app.inject({ method: 'POST', url: '/api/admin/login', remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { username: 'fares', password: PW } });
+      cookie = String(login.headers['set-cookie']).split(';')[0] as string;
+
+      const r = await put({ 'stream.conn_per_client': 5 });
+      expect(r.statusCode).toBe(200);
+      expect(r.json()).toMatchObject({ applied: ['stream.conn_per_client'], reloaded: true, values: { 'stream.conn_per_client': 5 } });
+      expect(seen).toEqual([['-t'], ['-s', 'reload']]);
+      expect(readFileSync(path.join(root, 'nginx', 'conf', 'sa7-dynamic.conf'), 'utf8')).toMatch(/^limit_conn sa7_stream 5;$/m);
+
+      testStatus = 1;
+      const bad = await put({ 'stream.conn_per_client': 7 });
+      expect(bad.statusCode).toBe(422);
+      expect(bad.json().error).toMatchObject({ code: 'NGINX_REJECTED', details: { output: 'nginx: [emerg] refused', step: 'test' } });
+      expect(stored()['stream.conn_per_client']).toBe('5');
+      expect(readFileSync(path.join(root, 'nginx', 'conf', 'sa7-dynamic.conf'), 'utf8')).toMatch(/^limit_conn sa7_stream 5;$/m);
+      expect(audit().map((a) => a.result)).toEqual(['applied', 'rolled_back']);
+      // a backend-only key still never runs nginx
+      seen.length = 0;
+      expect((await put({ 'stream.burst_kb': 1024 })).json().reloaded).toBe(false);
+      expect(seen).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

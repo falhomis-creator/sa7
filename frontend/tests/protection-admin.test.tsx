@@ -13,8 +13,8 @@ const META = {
   'stream.rate_min_kbps': { default: 256, min: 64, max: 4096, unit: 'KB/s', reload: false, since: null },
   'stream.rate_max_kbps': { default: 2048, min: 256, max: 20480, unit: 'KB/s', reload: false, since: null },
   'stream.burst_kb': { default: 4096, min: 0, max: 65536, unit: 'KB', reload: false, since: null },
-  'stream.conn_per_client': { default: 3, min: 1, max: 10, unit: 'connections', reload: true, since: 'T071' },
-  'stream.remux_max_sessions': { default: 10, min: 0, max: 40, unit: 'sessions', reload: false, since: null },
+  'stream.conn_per_client': { default: 3, min: 1, max: 10, unit: 'connections', reload: true, since: null as string | null },
+  'stream.remux_max_sessions': { default: 10, min: 0, max: 40, unit: 'sessions', reload: false, since: null as string | null },
   'stream.blocked_agents': { default: AGENTS, min: 0, max: 200, unit: null, reload: false, since: null },
 };
 let values: Record<string, unknown>;
@@ -76,9 +76,24 @@ describe('the form', () => {
   });
 
   it('a key not in use yet is shown disabled with its task', async () => {
+    META['stream.remux_max_sessions'].since = 'T999';
+    try {
+      await open();
+      expect(field('جلسات التحويل الخفيف').disabled).toBe(true);
+      expect(screen.getByText('يُفعَّل مع T999.')).toBeTruthy();
+    } finally {
+      META['stream.remux_max_sessions'].since = null;
+    }
+  });
+
+  it('connections per subscriber (T071): editable, says that nginx reloads, and is sent like the others', async () => {
     await open();
-    expect(field('الاتصالات لكل مشترك').disabled).toBe(true);
-    expect(screen.getByText('يُفعَّل مع T071.')).toBeTruthy();
+    expect(field('الاتصالات لكل مشترك').disabled).toBe(false);
+    expect(screen.getByText('تغييره يعيد تحميل Nginx دون قطع المشاهدات.')).toBeTruthy();
+    fireEvent.change(field('الاتصالات لكل مشترك'), { target: { value: '4' } });
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ changes: { 'stream.conn_per_client': 4 } });
   });
 
   it('sends only what changed, then shows the saved values and the log', async () => {

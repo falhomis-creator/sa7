@@ -6,7 +6,6 @@
 //
 // `since`: a key whose effect does not exist yet is listed (so GET shows the whole table) but is
 // refused when saved, with the task that brings it. As each task lands it removes its keys there:
-//   T071  stream.conn_per_client, dl.conn_per_client, live.dir (nginx files, reload; live.dir must exist)
 //   T072  maintenance.*        T095/T096 community.*     T101 matches.enabled
 //   T105  trending.min_devices T107 suggest.min_rating T109 dl.rate_kbps, dl.allowed_exts
 
@@ -78,7 +77,7 @@ const exts: Check = (v) => {
   }
   return ok(out);
 };
-/** live.dir: the full path is checked again by the nginx manager (T071) and must exist (T079). */
+/** live.dir: nginx/manager.ts checks that nginx can take the path and that the folder exists. */
 const folder: Check = (v) => (typeof v === 'string' && v.trim() !== '' ? ok(v.trim()) : no('a folder on the server'));
 
 // ------------------------------------------------------------------ the registry
@@ -89,16 +88,16 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('stream.rate_min_kbps', 256, int(64, 4096), { min: 64, max: 4096, unit: 'KB/s' }),
   def('stream.rate_max_kbps', 2048, int(256, 20480), { min: 256, max: 20480, unit: 'KB/s' }),
   def('stream.burst_kb', 4096, int(0, 65536), { min: 0, max: 65536, unit: 'KB' }),
-  def('stream.conn_per_client', 3, int(1, 10), { min: 1, max: 10, unit: 'connections', reload: true, since: 'T071' }),
+  def('stream.conn_per_client', 3, int(1, 10), { min: 1, max: 10, unit: 'connections', reload: true }),
   def('stream.remux_max_sessions', 10, int(0, 40), { min: 0, max: 40, unit: 'sessions' }),
   def('stream.blocked_agents', [...DEFAULT_BLOCKED_AGENTS], agents, { min: 0, max: 200 }),
   def('dl.rate_kbps', 1024, int(64, 10240), { min: 64, max: 10240, unit: 'KB/s', since: 'T109' }),
-  def('dl.conn_per_client', 2, int(1, 6), { min: 1, max: 6, unit: 'connections', reload: true, since: 'T071' }),
+  def('dl.conn_per_client', 2, int(1, 6), { min: 1, max: 6, unit: 'connections', reload: true }),
   def('dl.allowed_exts', ['.exe', '.zip', '.rar', '.apk'], exts, { min: 0, max: 30, since: 'T109' }),
   def('maintenance.enabled', false, bool, { since: 'T072' }),
   def('maintenance.message', 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', text(1, 300), { min: 1, max: 300, since: 'T072' }),
   def('maintenance.live_exempt', true, bool, { since: 'T072' }),
-  def('live.dir', null, folder, { reload: true, since: 'T071' }),
+  def('live.dir', null, folder, { reload: true }),
   def('badges.new_days', 14, int(1, 90), { min: 1, max: 90, unit: 'days' }),
   def('suggest.min_rating', 7.0, num(0, 10), { min: 0, max: 10, since: 'T107' }),
   def('trending.min_devices', 3, int(1, 50), { min: 1, max: 50, unit: 'devices', since: 'T105' }),

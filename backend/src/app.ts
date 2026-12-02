@@ -16,6 +16,9 @@ import { PolicyCache, streamRoutes, type StreamDeps } from './stream/authorize.j
 import { adminAuthRoutes, type AdminDeps } from './admin/auth.js';
 import { adminSectionRoutes } from './admin/sections.js';
 import { adminProtectionRoutes } from './admin/protection.js';
+import { saveSettings as saveWithNginx, type SaveContext } from './nginx/manager.js';
+import { saveSettings as saveCore } from './settings/save.js';
+import { REGISTRY } from './settings/registry.js';
 
 export interface AppDeps {
   db: Db;
@@ -38,6 +41,11 @@ export interface AppDeps {
   apps?: VlcDeps;
   /** T067 on: test hooks for /api/admin (clock). */
   admin?: Omit<AdminDeps, 'db'>;
+  /**
+   * T071: what the nginx settings manager needs (.env for the nginx values; tests add a fake nginx).
+   * Without it a setting that needs nginx is refused (a backend started for tests of other routes).
+   */
+  nginx?: Pick<SaveContext, 'env' | 'exe' | 'run' | 'templatesDir'>;
 }
 
 /** Grants travel in /s/<grant>/ and /dl/<grant>/ paths: logs show only their start. */
@@ -112,7 +120,15 @@ export function buildApp(d: AppDeps): FastifyInstance {
   adminAuthRoutes(app, { ...d.admin, db: d.db });
   adminSectionRoutes(app, { ...d.admin, db: d.db });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
-  adminProtectionRoutes(app, { ...d.admin, db: d.db, onApplied: () => cache.invalidate() });
+  const nginx = d.nginx;
+  adminProtectionRoutes(app, {
+    ...d.admin,
+    db: d.db,
+    onApplied: () => cache.invalidate(),
+    save: nginx
+      ? (o, changes) => saveWithNginx({ ...nginx, db: o.db, adminUserId: o.adminUserId, ...(o.now ? { now: o.now } : {}), ...(o.onApplied ? { onApplied: o.onApplied } : {}) }, changes)
+      : (o, changes) => saveCore({ ...o, extraCheck: (k) => (REGISTRY.get(k)?.reload ? 'nginx is not managed by this backend' : null) }, changes),
+  });
   if (d.grantSecret) {
     const nasHost = d.nasHost ?? '192.168.50.233';
     streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy });

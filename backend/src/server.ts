@@ -55,6 +55,8 @@ export async function main(): Promise<FastifyInstance> {
       grantSecret: config.secrets.grantSecret,
       // the folder nginx serves at /apps/ (deploy/nginx/nginx.conf: {{ROOT}}/data/apps)
       apps: { dir: path.join(config.paths.root, 'data', 'apps') },
+      // T071: "Save" in /admin writes nginx\conf\ and reloads the Sa7Nginx service (same account)
+      nginx: { env: process.env },
       stream: { hls: remux },
       play: { remux },
       logger: {

@@ -15,9 +15,7 @@
 // a reload during a transfer does not cut it (FR-302, the US3 independent test), the new number
 // holds, and a configuration nginx refuses leaves the running one serving.
 //
-// Until T071 adds src/nginx/manager.ts this whole file is SKIPPED (shown as skipped, never as
-// passing), so main stays green for deploy.ps1. T071 replaces the guard below with a plain import;
-// the interface the tests use is written out here so that the import then type-checks against it.
+// T071 built src/nginx/manager.ts: the guard that skipped this file until then is gone.
 
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -26,7 +24,6 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
@@ -34,37 +31,10 @@ import { AppError } from '../../src/lib/errors.js';
 import { nginxArgs, type Runner } from '../../src/nginx/apply.js';
 import { renderNginx, TEMPLATES_DIR } from '../../src/nginx/render.js';
 import { nginxValues } from '../../src/nginx/values.js';
+import { saveSettings as save, type SaveContext, type SaveResult } from '../../src/nginx/manager.js';
 
-// ------------------------------------------------------------------ the interface T071 builds
-interface SaveContext {
-  db: Db;
-  /** .env values: SA7_ROOT (nginx dir = SA7_NGINX_DIR or <root>\nginx), Jellyfin, port... */
-  env: NodeJS.ProcessEnv;
-  /** Written to settings_audit.admin_user_id; null from a command-line tool. */
-  adminUserId: number | null;
-  /** deploy/nginx by default. */
-  templatesDir?: string;
-  /** nginx.exe in the nginx dir by default. */
-  exe?: string;
-  /** Runs "nginx -t" / "nginx -s reload" (apply.ts runProcess by default). */
-  run?: Runner;
-  /** After the commit only: the keys saved (PolicyCache.invalidate, maintenance files...). */
-  onApplied?: (keys: string[]) => void;
-}
-interface SaveResult {
-  /** The keys saved, in the order given. */
-  applied: string[];
-  /** true when the nginx files changed and nginx was reloaded. */
-  reloaded: boolean;
-  /** The nginx files that changed (none when only backend settings changed). */
-  nginxFiles: string[];
-}
+const saveSettings: SaveSettings = save;
 type SaveSettings = (ctx: SaveContext, changes: Record<string, unknown>) => SaveResult;
-
-const MANAGER_FILE = fileURLToPath(new URL('../../src/nginx/manager.ts', import.meta.url));
-const saveSettings: SaveSettings | null = existsSync(MANAGER_FILE)
-  ? ((await import(/* @vite-ignore */ MANAGER_FILE)) as { saveSettings: SaveSettings }).saveSettings
-  : null;
 
 // ------------------------------------------------------------------ helpers
 const TOKEN = 'f00d'.repeat(8);
@@ -129,8 +99,8 @@ function refusal(fn: () => unknown): AppError {
 }
 
 // ================================================================== part 1: a fake nginx
-describe.skipIf(!saveSettings)('saveSettings (nginx manager, T071) with a fake nginx', () => {
-  const save = saveSettings as SaveSettings;
+describe('saveSettings (nginx manager, T071) with a fake nginx', () => {
+  const save = saveSettings;
   let root: string;
   let db: Db;
   let env: NodeJS.ProcessEnv;
@@ -457,8 +427,8 @@ async function freePort(): Promise<number> {
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe.skipIf(!saveSettings || !NGINX)('saveSettings (nginx manager, T071) with a real nginx', () => {
-  const save = saveSettings as SaveSettings;
+describe.skipIf(!NGINX)('saveSettings (nginx manager, T071) with a real nginx', () => {
+  const save = saveSettings;
   let root: string;
   let port: number;
   let db: Db;
