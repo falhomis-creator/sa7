@@ -789,7 +789,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | الإعلانات | `/api/admin/announcements`، `/api/admin/announcements/order` | T094 | التفصيل والقرارات e1–e8 تحت الجدول. |
 | الطلبات | `GET /api/admin/requests?status=`، `PUT /api/admin/requests/{id}` (`status`، `linkedTitleId`، `adminNote`)، `POST /api/admin/requests/{id}/merge` (`{ "into": 12 }`) | T095 | `done` يتطلب `linkedTitleId`. التفصيل والقرارات v1–v9 تحت الجدول. |
 | البلاغات | `GET /api/admin/reports?status=open` (مجمّعة بالعمل)، `POST /api/admin/reports/resolve` (`{ "titleId" }`) | T096 | الإخفاء المؤقت عبر §6.6. التفصيل والقرارات b1–b9 تحت الجدول. |
-| المباريات | `/api/admin/matches` (يدوي)، `/api/admin/competitions`، `/api/admin/name-map`، `/api/admin/match-rules`، `POST /api/admin/matches/refresh` | T101 | |
+| المباريات | `/api/admin/matches` (يدوي)، `/api/admin/competitions`، `/api/admin/name-map`، `/api/admin/match-rules`، `POST /api/admin/matches/refresh` | T101 | التفصيل والقرارات z1–z9 تحت الجدول. |
 | المختارات | `/api/admin/picks`، `/api/admin/picks/order` | T106 | |
 | التنزيلات | `/api/admin/download-roots`، `PUT /api/admin/download-dirs/{id}` (`{ "hidden" }`)، `POST /api/admin/download-roots/{id}/index` | T109 | إضافة جذر أو حذفه تمر بخطوات §6.4 (توليد `sa7-dynamic-dl.conf` و`nginx -t`). |
 | الإحصاءات | `GET /api/admin/stats?range=today\|7d\|30d` ← `{ "watchingNow", "devices": {…}, "routes": {…}, "topIncompatible": [{ title, compat, views }], "connRejected": n }` | T113 | `connRejected` من سجل Nginx (رفض `429`). |
@@ -859,6 +859,30 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | e6 | الجوال يسأل كل 5 دقائق وعند العودة إلى البوابة. إن لم يجب السيرفر لا يظهر شريط ولا رسالة خطأ. |
 | e7 | حقل `announcements` في `/api/home` يبقى `[]`: الرئيسية محفوظة بـ ETag، والإعلانات من مسارها. |
 | e8 | الترحيل `003_community` ينشئ الجداول الأربعة للقصة 7 كما في `data-model.md`. أي تغيير لها بعد تطبيقه على السيرفر يكون في ترحيل جديد. |
+
+#### المباريات (T101، قرارات z1–z9 اعتمدها المالك 2026-12-03)
+
+`backend/src/matches/admin.ts` و`frontend/src/admin/Matches.tsx`. الأيام والأوقات بتوقيت اليمن، والأخطاء كلها معاً في `details`.
+
+- `GET /api/admin/matches?day=YYYY-MM-DD` (يوم اليمن، والافتراضي اليوم) ← `{ day, today, enabled, provider: { configured, competitions, lastOkAt, lastError, lastErrorAt, requestsToday }, matches: [{ id, provider, manual, competitionId, competition, competitionEnabled, home, away, homeAr | null, awayAr | null, kickoffAt, day, time, status, shownStatus, homeScore, awayScore, hidden, channelOverrideId, ruleChannelId, channelId, updatedAt }], channels: [{ id, name, visible }], competitions, missing: { team: [], competition: [] } }`.
+- `POST /api/admin/matches` `{ competitionId, home, away: 1–60, day, time, status?, homeScore?, awayScore?: 0–99 | null (معاً أو لا شيء), channelOverrideId?: null | 0 | قناة, hidden? }` ← `201`. `PUT /{id}`: اليدوية أي جزء، ومباراة المصدر `channelOverrideId` و`hidden` فقط (غيرهما «set by the source»). `DELETE /{id}` ← `204` لليدوية، و`409 CONFLICT` لمباراة المصدر.
+- `POST /api/admin/matches/refresh` ← `{ configured, result: { asked, ok, saved, removed, skipped, error } | null }`.
+- `GET /api/admin/competitions` ← `{ items: [{ id, provider, providerCode, name, nameAr | null, enabled, sortOrder }], available: [{ code, name, nameAr }] }`. `POST` `{ provider: "football-data", providerCode }` أو `{ provider: "manual", name: 1–100 }` ← `201`. `PUT /{id}` `{ enabled?, name? }`. `PUT /order` `{ ids }`. `DELETE /{id}` ← `204`.
+- `GET /api/admin/name-map` ← `{ items: [{ id, kind, source, nameAr }], missing }`. `POST` `{ kind: "team" | "competition", source, nameAr: 1–100 }` ← `201`. `PUT /{id}` `{ source?, nameAr? }`. `DELETE /{id}` ← `204`.
+- `GET /api/admin/match-rules` ← `{ items: [{ id, competitionId, channelId, priority, active }] }` (بالبطولة ثم الأعلى أولوية). `POST` `{ competitionId, channelId, priority?: −100…100, active? }` ← `201`. `PUT /{id}`. `DELETE /{id}` ← `204`.
+- إظهار الكارت: `PUT /api/admin/settings` بالمفتاح `matches.enabled` (§6.4).
+
+| # | القرار |
+|---|---|
+| z1 | زر «إظهار الكارت / إخفاء الكارت» أعلى صفحة المباريات، ويُحفظ إعداداً يُسجَّل في `settings_audit`. |
+| z2 | البطولات المتاحة للإضافة: الاثنتا عشرة المجانية في football-data.org. ما يُضاف منها يأتي باسمه العربي، إلا إن كان للقاموس اسم له فيبقى. |
+| z3 | مباراة المصدر تُغيَّر قناتها وتُخفى فقط ولا تُحذف (تعود مع الجلب التالي). المباراة اليدوية تُعدَّل كلها وتُحذف. |
+| z4 | المباراة اليدوية بتاريخ ووقت اليمن أياً كانت ساعة الحاسوب؛ وبعد منتصف الليل لليوم التالي. تعديل الوقت وحده يُبقي يوم اليمن. |
+| z5 | البطولة اليدوية تُسمّى بالعربية وتُعاد تسميتها. بطولة المصدر لا تُعاد تسميتها، واسمها العربي من القاموس. |
+| z6 | حذف بطولة يحذف مبارياتها وقواعد قنواتها، بتحذير قبل التأكيد. |
+| z7 | «أسماء بلا ترجمة»: أسماء الفرق والبطولات المحفوظة التي لا اسم عربي لها، بلا المكتوب بالعربية أصلاً. الاسم المكرر يُرفض ولو اختلفت الأحرف الكبيرة والصغيرة أو المسافات (t7)، ويجوز أن يتشارك فريق وبطولة الاسم نفسه. |
+| z8 | لا تتكرر القناة في قواعد البطولة الواحدة. القناة الجديدة تُضاف تحت ما سبقها في الأولوية، والأولوية من −100 إلى 100. القنوات المخفية تظهر في القوائم معلَّمة «(مخفية)» وتُتخطى في الكارت (t5). |
+| z9 | `deploy/verify/gate-matches.mjs` (T014) يقرأ فقط ويكتب تقريره في `logs\phase0\`، ولا يطبع المفتاح. يفشل إن كانت بطولة مفعّلة خارج الخطة (لأن الطلب كله يُرفض بسببها). `SA7_FOOTBALL_DATA_URL` لتجربته بعيداً عن السيرفر فقط. |
 
 #### القنوات (T079، قرارات n1–n7 اعتمدها المالك 2026-12-02)
 
