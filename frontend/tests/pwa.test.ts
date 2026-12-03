@@ -30,7 +30,7 @@ const meta = (name: string) => attr([...html.matchAll(/<meta [^>]*>/g)].map((m) 
 describe('the manifest', () => {
   it('names the portal, opens it full screen from its own address, right to left, in the page\'s colours', () => {
     expect(manifest).toMatchObject({
-      name: 'استراحة نت صح', short_name: 'استراحة نت صح', lang: 'ar', dir: 'rtl', start_url: '/', scope: '/', display: 'standalone',
+      name: 'استراحة نت صح', short_name: 'نت صح', lang: 'ar', dir: 'rtl', start_url: '/', scope: '/', display: 'standalone',
       background_color: '#0b0c10', theme_color: '#0b0c10',
     });
     expect(meta('theme-color')).toBe(manifest.theme_color);
@@ -60,7 +60,8 @@ describe('the Apple tags (the iPhone opens the portal full screen from its icon)
   it('full screen, its name under the icon, the status bar over the page (the top bar keeps room for it)', () => {
     expect(meta('apple-mobile-web-app-capable')).toBe('yes');
     expect(meta('mobile-web-app-capable')).toBe('yes');
-    expect(meta('apple-mobile-web-app-title')).toBe('استراحة نت صح');
+    // the name under the icon: short, so the phone does not cut it (decision i2)
+    expect(meta('apple-mobile-web-app-title')).toBe('نت صح');
     expect(meta('apple-mobile-web-app-status-bar-style')).toBe('black-translucent');
     expect(meta('viewport')).toContain('viewport-fit=cover');
     expect(readFileSync(path.join(ROOT, 'src/app/TopBar.tsx'), 'utf8')).toContain('pt-safe');
