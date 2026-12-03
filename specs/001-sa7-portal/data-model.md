@@ -69,7 +69,7 @@
 | `003_community.sql` | T094–T096 (US7) | `announcements`، `requests`، `request_votes`، `reports` |
 | `004_matches.sql` | T100 (US8) | `competitions`، `matches`، `name_map`، `match_rules`، `provider_state` |
 | `005_stats.sql` | T104 (US9) | `view_events`، `live_views`، `picks` |
-| `006_downloads.sql` | T109 (US10) | أعمدة `download` في `tabs` و`sections` و`title_overrides`، والجدول `episode_overrides` *(عُدّل 2026-12-03: كان جداول مركز التحميل)* |
+| `006_downloads.sql` | T109 (US10) | أعمدة `download` و`download_rate_mode` و`download_rate_value` في `tabs` و`sections` و`title_overrides`، والجدول `episode_overrides` *(عُدّل 2026-12-03: كان جداول مركز التحميل)* |
 
 `admin_users` و`admin_sessions` و`blocked_log` في الأساس رغم أن مهامها في US2 وUS3، لأن الإدارة والحماية من أولوية P1 وتُنشر قبل الانتقال للمنفذ 80.
 
@@ -135,7 +135,10 @@ CREATE TABLE settings (
 لا تُدرج فيها `okhttp` ولا `Dalvik` لأن مشغلات أندرويد الشرعية تستخدمها. القائمة ومطابقتها في `backend/src/stream/blocklist.ts` (T060): كل مدخل يُطابق جزءاً من User-Agent بأحرف صغيرة، والمكرر يُحذف، والطلب بلا User-Agent لا يُرفض بالقائمة. مراجعتها على ما يراه السيرفر فعلاً: `node deploy\verify\agents-review.mjs` (قراءة فقط: سجل Nginx و`blocked_log`، ومعه قائمة **مقترحة غير مفعّلة** يظهر ما كانت سترفضه)، وأي إضافة قرار المالك.
 
 **تعديل قادم مع T110 (قرار المالك 2026-12-03، القصة 10 بصيغتها الجديدة):** الجدول أعلاه يطابق الكود حرفياً (`settings-registry.test.ts`)، فيتغير معه في T110 لا قبله:
-- `dl.rate_kbps` يُستبدل بـ`dl.rate_mbps`: الحد الأقصى لسرعة التحميل **لكل مشترك** بالميجابايت/ث، الافتراضي `1`، والقيم `0` (بلا حد) أو 0.1–100 بخطوات 0.1. يسري فوراً من الخلفية (`X-Accel-Limit-Rate`) بلا إعادة تحميل.
+- `dl.rate_kbps` يُستبدل بثلاثة إعدادات هي **الإعداد العام** لسرعة التحميل (أعلى مستويات السياسة، § `006_downloads`)، وكلها تسري فوراً من الخلفية (`X-Accel-Limit-Rate`) بلا إعادة تحميل:
+  - `dl.rate_mode`: `fixed` (الافتراضي) أو `ratio`.
+  - `dl.rate_mbps`: السرعة الثابتة **لكل مشترك** بالميجابايت/ث، الافتراضي `1`، والقيم `0` (بلا حد) أو 0.1–100 بخطوات 0.1. وهي أيضاً ما يُرجع إليه حين لا تُعرف مدة الفيديو في وضع النسبة.
+  - `dl.rate_percent`: نسبة زمن التحميل من مدة الفيديو، الافتراضي `50`، والقيم 5–200.
 - `dl.conn_per_client` يبقى (1–6، يحتاج إعادة تحميل) ويصير افتراضيه `1`: تحميل واحد في الوقت نفسه لكل عنوان.
 - `dl.allowed_exts` يُحذف (كان لفهرسة مركز التحميل الملغى).
 
@@ -849,12 +852,39 @@ ALTER TABLE sections ADD COLUMN download TEXT NOT NULL DEFAULT 'inherit'
 ALTER TABLE title_overrides ADD COLUMN download TEXT NOT NULL DEFAULT 'inherit'
   CHECK (download IN ('inherit', 'on', 'off'));
 
--- حلقة بعينها: صف فقط حين تخالف مسلسلها (لا صف = تتبع المسلسل)
+-- حلقة بعينها: صف فقط حين تخالف مسلسلها في الإذن أو في السرعة (لا صف = تتبع المسلسل فيهما)
 CREATE TABLE episode_overrides (
-  episode_jf_id TEXT    PRIMARY KEY,
-  download      TEXT    NOT NULL CHECK (download IN ('on', 'off')),
-  updated_at    INTEGER NOT NULL DEFAULT (unixepoch())
+  episode_jf_id       TEXT    PRIMARY KEY,
+  download            TEXT    NOT NULL DEFAULT 'inherit' CHECK (download IN ('inherit', 'on', 'off')),
+  download_rate_mode  TEXT    NOT NULL DEFAULT 'inherit' CHECK (download_rate_mode IN ('inherit', 'fixed', 'ratio')),
+  download_rate_value REAL,
+  updated_at          INTEGER NOT NULL DEFAULT (unixepoch()),
+  CHECK (
+    (download_rate_mode = 'inherit' AND download_rate_value IS NULL) OR
+    (download_rate_mode = 'fixed' AND download_rate_value IS NOT NULL AND download_rate_value BETWEEN 0 AND 100) OR
+    (download_rate_mode = 'ratio' AND download_rate_value IS NOT NULL AND download_rate_value BETWEEN 5 AND 200)),
+  CHECK (download <> 'inherit' OR download_rate_mode <> 'inherit')
 ) STRICT, WITHOUT ROWID;
+
+-- سياسة سرعة التحميل على المستويات نفسها: يتبع الأعلى / سرعة ثابتة (ميجابايت/ث، 0 بلا حد) / نسبة من مدة الفيديو (%)
+ALTER TABLE tabs ADD COLUMN download_rate_mode TEXT NOT NULL DEFAULT 'inherit'
+  CHECK (download_rate_mode IN ('inherit', 'fixed', 'ratio'));
+ALTER TABLE tabs ADD COLUMN download_rate_value REAL CHECK (
+  (download_rate_mode = 'inherit' AND download_rate_value IS NULL) OR
+  (download_rate_mode = 'fixed' AND download_rate_value IS NOT NULL AND download_rate_value BETWEEN 0 AND 100) OR
+  (download_rate_mode = 'ratio' AND download_rate_value IS NOT NULL AND download_rate_value BETWEEN 5 AND 200));
+ALTER TABLE sections ADD COLUMN download_rate_mode TEXT NOT NULL DEFAULT 'inherit'
+  CHECK (download_rate_mode IN ('inherit', 'fixed', 'ratio'));
+ALTER TABLE sections ADD COLUMN download_rate_value REAL CHECK (
+  (download_rate_mode = 'inherit' AND download_rate_value IS NULL) OR
+  (download_rate_mode = 'fixed' AND download_rate_value IS NOT NULL AND download_rate_value BETWEEN 0 AND 100) OR
+  (download_rate_mode = 'ratio' AND download_rate_value IS NOT NULL AND download_rate_value BETWEEN 5 AND 200));
+ALTER TABLE title_overrides ADD COLUMN download_rate_mode TEXT NOT NULL DEFAULT 'inherit'
+  CHECK (download_rate_mode IN ('inherit', 'fixed', 'ratio'));
+ALTER TABLE title_overrides ADD COLUMN download_rate_value REAL CHECK (
+  (download_rate_mode = 'inherit' AND download_rate_value IS NULL) OR
+  (download_rate_mode = 'fixed' AND download_rate_value IS NOT NULL AND download_rate_value BETWEEN 0 AND 100) OR
+  (download_rate_mode = 'ratio' AND download_rate_value IS NOT NULL AND download_rate_value BETWEEN 5 AND 200));
 ```
 
 **هل يُحمَّل هذا الفيديو؟** أول قيمة غير «يتبع» من الأخص إلى الأعم (`backend/src/downloads/permission.ts`، T109):
@@ -881,9 +911,51 @@ CREATE TABLE episode_overrides (
 - `title_overrides` و`episode_overrides` مرتبطان بمعرّف Jellyfin نصاً (د5)، فيبقى الإعداد بعد إعادة الفهرسة. صف `title_overrides` يُحذف حين لا يبقى فيه تصحيح: لا شارة ولا إخفاء **ولا إعداد تحميل**.
 - كل تغيير في أي مستوى يغيّر بصمة الفهرس (ETag، العقد §1.4)، فيظهر الزر أو يختفي على الجوال خلال ثانيتين من الحفظ.
 - لا جدول للتحميلات نفسها ولا لفهرس ملفات: الملف المحمَّل هو ملف العمل في `media_files`، والرابط إذن موقّع من النوع `d` (العقد §4).
-- السرعة وعدد التحميلات المتزامنة إعدادان (`dl.rate_mbps` و`dl.conn_per_client`، انظر «سجل الإعدادات»)، لا أعمدة هنا: الحد واحد لكل المشتركين.
+- صف `episode_overrides` يُحذف حين تعود الحلقة تتبع مسلسلها في الإذن والسرعة معاً، وصف `title_overrides` يبقى ما دام فيه سياسة سرعة.
 
-**قرارات هذه الصيغة (بانتظار اعتماد المالك؛ تُراجع مرة أخرى عند بناء T109 وT110):**
+**بأي سرعة يُحمَّل؟** *(تفصيل المالك 2026-12-03)* سياسة السرعة تُختار على المستويات نفسها، وفوقها الإعداد العام، وكل مستوى أدنى «يتبع الأعلى» افتراضياً ويمكن تجاوزه بقيمة خاصة. أول سياسة غير «يتبع» من الأخص إلى الأعم (`backend/src/downloads/rate.ts`، T110):
+
+```text
+الحلقة (episode_overrides)
+  ← العمل (title_overrides)
+    ← القسم الفرعي (sections)
+      ← القسم الرئيسي (tabs)
+        ← الإعداد العام (dl.rate_mode مع dl.rate_mbps أو dl.rate_percent)
+```
+
+| السياسة | `download_rate_mode` | `download_rate_value` | المعنى |
+|---|---|---|---|
+| يتبع الأعلى | `inherit` | `NULL` | الافتراضي في التبويب والقسم والعمل والحلقة. غير متاح في الإعداد العام. |
+| سرعة ثابتة | `fixed` | ميجابايت/ث: `0` أو 0.1–100 | حد أقصى ثابت؛ `0` بلا حد. الافتراضي العام 1 ميجابايت/ث. |
+| نسبة من مدة الفيديو (ذكي) | `ratio` | نسبة مئوية: 5–200 | زمن التحميل = هذه النسبة من مدة الفيديو. أزرار سريعة في الإدارة: 100 و50 و30 و25 و20، مع أي نسبة أخرى في المدى. |
+
+الحساب عند كل طلب تحميل، من ملف الطلب نفسه (`media_files.size` و`media_files.duration_s`):
+
+```text
+ثابتة:  budget = القيمة × 1,048,576                                   ← بايت/ث؛ القيمة 0 = بلا حد
+نسبة:   budget = size ÷ (duration_s × (النسبة ÷ 100))                 ← بايت/ث
+        إن لم تُعرف المدة أو الحجم (NULL أو 0): budget = dl.rate_mbps × 1,048,576  (السرعة الثابتة العامة)
+للاتصال: rate = max(budget ÷ dl.conn_per_client، 102,400)             ← الحد الأدنى للأمان 100 كيلوبايت/ث
+        بلا حد: rate = 0 (لا قسمة ولا حد أدنى)
+X-Accel-Limit-Rate: rate
+```
+
+| مثال | السياسة | الحساب | السرعة | زمن التحميل |
+|---|---|---|---|---|
+| فيلم ساعتان، 1.5 جيجابايت | نسبة 50% | 1,610,612,736 ÷ (7200 × 0.5) | 447,392 بايت/ث ≈ 0.43 ميجابايت/ث | ساعة |
+| الفيلم نفسه | نسبة 25% | ÷ (7200 × 0.25) | ≈ 0.85 ميجابايت/ث | نصف ساعة |
+| حلقة 45 دقيقة، 300 ميجابايت | نسبة 100% | 314,572,800 ÷ 2700 | ≈ 114 كيلوبايت/ث | 45 دقيقة |
+| مقطع 4 دقائق، 20 ميجابايت | نسبة 200% | 20,971,520 ÷ (240 × 2) ≈ 43 كيلوبايت/ث | يُرفع إلى الحد الأدنى: 100 كيلوبايت/ث | نحو 3.5 دقيقة |
+| ملف صوتي بلا مدة مسجلة | نسبة 50% | لا مدة | السرعة الثابتة العامة (1 ميجابايت/ث افتراضياً) | — |
+| فيلم 4K ساعتان، 20 جيجابايت | نسبة 20% | 21,474,836,480 ÷ 1440 | ≈ 14.2 ميجابايت/ث | 24 دقيقة |
+
+- السياسة مستقلة عن الإذن: قسم التحميل فيه «مخفي» قد يحمل سياسة سرعة، وتسري على ما فُعِّل داخله منفرداً.
+- السرعة تُحسب عند كل طلب على `/dl/` لا عند إصدار الرابط، فتغيير السياسة في أي مستوى يسري من الطلب التالي (ومنه الاستكمال) بلا إعادة تحميل Nginx. والاتصال المفتوح يكمل بسرعته.
+- تغيير سياسة السرعة لا يغيّر بصمة الفهرس: لا شيء منها يصل إلى المشترك.
+- عدد التحميلات المتزامنة (`dl.conn_per_client`) إعداد عام واحد لا يدخل التسلسل، ويبقى كما في ش3.
+- لا شيء من هذا يدخل حساب سرعة المشاهدة (`stream.*`، العقد §5.4) ولا البث المباشر.
+
+**قرارات هذه الصيغة (ش1–ش6 اعتمدها المالك 2026-12-03، وش7–ش9 تفصيله للسرعة في اليوم نفسه، وش10 بانتظار اعتماده):**
 
 | | القرار |
 |---|---|
@@ -893,6 +965,10 @@ CREATE TABLE episode_overrides (
 | ش4 | يُحمَّل الملف الأصلي كما هو على الـ NAS (بصيغته: `mkv` أو `avi` أو `rmvb`…) باسم العمل. الملف الذي لا مسار له على الـ NAS لا زر له. |
 | ش5 | الإيقاف يسري فوراً: الرابط الصادر قبله يُرفض في طلبه التالي (ومنه الاستكمال)، والاتصال المفتوح لحظة الإيقاف يكمل حتى ينقطع. الرد على فيديو غير مفعّل `404` كأي فيديو غير موجود، فلا يكشف شيئاً. |
 | ش6 | الزر لكل ما يُشغَّل (فيلم، حلقة، مقطع، ملف صوتي)، لأن القرار بيد المدير لكل قسم؛ فيمكن تفعيله للأقسام الصوتية وحدها مثلاً. |
+| ش7 | سياسة السرعة هرمية بمستويات الإذن نفسها وفوقها الإعداد العام: الإعداد العام ← القسم الرئيسي ← القسم الفرعي ← الفيديو (العمل، أو الحلقة عند الاستثناء). كل مستوى أدنى «يتبع الأعلى» افتراضياً، ويُتجاوز في أي مستوى بقيمة خاصة. |
+| ش8 | خيارات كل مستوى: «يتبع الأعلى» (في التبويب والقسم والعمل والحلقة)، أو «سرعة ثابتة» بالميجابايت/ث (الافتراضي العام 1، و`0` بلا حد)، أو «نسبة من مدة الفيديو» بأزرار 100% و50% و30% و25% و20% وأي نسبة من 5% إلى 200%. |
+| ش9 | المعادلة: السرعة (بايت/ث) = حجم الملف ÷ (مدة الفيديو بالثواني × النسبة ÷ 100). حد أدنى للأمان 100 كيلوبايت/ث حتى لا يقطع متصفح الجوال الاتصال. والرجوع إلى السرعة الثابتة العامة إن لم تتوفر المدة. السرعة تُمرَّر إلى Nginx مع كل طلب تحميل في `X-Accel-Limit-Rate`، مع بقاء تقييد الاتصالات المتزامنة (ش3)، دون أثر على المشاهدة أو البث المباشر. |
+| ش10 | تفاصيل أضافها المعماري على ش7–ش9: (أ) «السرعة الثابتة الافتراضية» التي يُرجع إليها هي `dl.rate_mbps` العامة، وتبقى محفوظة حتى لو كان الوضع العام «نسبة». (ب) الحجم والمدة من ملف الطلب نفسه، فلكل نسخة من العمل سرعتها. (ج) القسمة على عدد الاتصالات (ش3) تسري على الوضعين، والحد الأدنى يُطبَّق آخراً على سرعة الاتصال الواحد؛ فمع أكثر من اتصال مسموح وحدٍّ منخفض جداً قد يتجاوز المجموع الحد بقليل. (د) لا سقف أعلى لوضع النسبة: ملف كبير بنسبة صغيرة يأخذ سرعة عالية (المثال الأخير في الجدول). **سؤال يُعرض مع T110:** هل يُضاف سقف أعلى اختياري لوضع النسبة. (هـ) مدة رابط التحميل (العقد §4) تُحسب من السرعة المحسوبة لحظة إصداره. |
 
 ---
 
@@ -1090,7 +1166,7 @@ CREATE TABLE episode_overrides (
 | الإعلان | `announcements` |
 | الطلب | `requests`، `request_votes` |
 | البلاغ | `reports` |
-| إذن التحميل | `tabs.download`، `sections.download`، `title_overrides.download`، `episode_overrides` (من `006_downloads`) |
+| إذن التحميل وسياسة سرعته | `download` و`download_rate_mode` و`download_rate_value` في `tabs` و`sections` و`title_overrides` و`episode_overrides` (من `006_downloads`)، والإعداد العام `dl.rate_*` |
 | إعدادات الحماية | `settings`، `settings_audit` |
 | بيانات الجهاز | `localStorage` (أعلاه) |
 | (إضافي) المزامنة والإدارة والمحظورون | `sync_runs`، `admin_users`، `admin_sessions`، `blocked_log` |
