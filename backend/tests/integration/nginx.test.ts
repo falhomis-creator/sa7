@@ -83,11 +83,13 @@ describe.skipIf(!NGINX)('nginx.conf with a real nginx', () => {
   beforeAll(async () => {
     root = mkdtempSync(path.join(tmpdir(), 'sa7-nginx-'));
     video = randomBytes(2 * MB);
-    for (const d of ['frontend/dist/assets', 'frontend/dist/fonts', 'data/apps', 'data/logos', `nas/share-1/${ARABIC_DIR}`, 'live', 'cache/img', 'nginx/conf', 'nginx/logs', 'nginx/temp'])
+    for (const d of ['frontend/dist/assets', 'frontend/dist/fonts', 'frontend/dist/icons', 'data/apps', 'data/logos', `nas/share-1/${ARABIC_DIR}`, 'live', 'cache/img', 'nginx/conf', 'nginx/logs', 'nginx/temp'])
       mkdirSync(path.join(root, d), { recursive: true });
     writeFileSync(path.join(root, 'frontend/dist/index.html'), '<!doctype html><title>sa7</title>');
     writeFileSync(path.join(root, 'frontend/dist/maintenance.html'), '<p>built-in maintenance</p>');
     writeFileSync(path.join(root, 'frontend/dist/assets/app-1234.js'), 'console.log(1)');
+    writeFileSync(path.join(root, 'frontend/dist/manifest.webmanifest'), '{"name":"x"}');
+    writeFileSync(path.join(root, 'frontend/dist/icons/apple-touch-icon.png'), 'PNG');
     writeFileSync(path.join(root, 'frontend/dist/.env'), 'SECRET=1');
     writeFileSync(path.join(root, 'data/apps/vlc.apk'), 'apk');
     writeFileSync(path.join(root, `nas/share-1/${ARABIC_DIR}/${ARABIC_FILE}`), video);
@@ -293,6 +295,21 @@ describe.skipIf(!NGINX)('nginx.conf with a real nginx', () => {
     expect(seg.headers['content-type']).toBe('video/mp2t');
     expect(seg.headers['cache-control']).toBe('public, max-age=60');
     for (const bad of ['/live/live1.mp4', '/live/a%2Flive1.m3u8', '/live/a.b.m3u8', '/live/']) expect((await get(port, bad)).status, bad).toBe(404);
+  });
+
+  it('T091: the manifest with its own type, the icons kept a week; both also during maintenance', async () => {
+    const m = await get(port, '/manifest.webmanifest');
+    expect([m.status, m.headers['content-type'], m.headers['cache-control']]).toEqual([200, 'application/manifest+json', 'no-cache']);
+    const i = await get(port, '/icons/apple-touch-icon.png');
+    expect([i.status, i.headers['content-type'], i.headers['cache-control']]).toEqual([200, 'image/png', 'max-age=604800']);
+    expect((await get(port, '/icons/none.png')).status).toBe(404);
+    flag('maintenance.flag', true);
+    try {
+      expect((await get(port, '/manifest.webmanifest')).status).toBe(200);
+      expect((await get(port, '/icons/apple-touch-icon.png')).status).toBe(200);
+    } finally {
+      flag('maintenance.flag', false);
+    }
   });
 
   it('maintenance: the site shows the page, admin and the API stay, live follows its own flag', async () => {
