@@ -220,7 +220,7 @@
 
 ```json
 {
-  "announcements": [ /* Announcement — من US7؛ [] قبلها */ ],
+  "announcements": [ /* يبقى [] دائماً: الإعلانات من §3.12 `GET /api/announcements` (قرار e7، T094) */ ],
   "matches": null,
   "trending": null,
   "suggestEnabled": false,
@@ -739,7 +739,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | القنوات | `/api/admin/channels`، `/api/admin/channels/order`، `/api/admin/channels/import` (`{ "lines": "اسم,live3.m3u8,رياضة\n…" }`)، `POST /api/admin/channels/{id}/logo` (صورة PNG/JPEG/WebP ≤ 512KB) | T079 | `source` المحلي يُرفض إن لم يوجد ملفه في `live.dir`. |
 | مجموعات القنوات | `/api/admin/channel-groups` | T079 | |
 | مجلد البث | ضمن `PUT /api/admin/settings` بالمفتاح `live.dir` | T079 | يُرفض إن لم يكن المجلد موجوداً. |
-| الإعلانات | `/api/admin/announcements` | T094 | |
+| الإعلانات | `/api/admin/announcements`، `/api/admin/announcements/order` | T094 | التفصيل والقرارات e1–e8 تحت الجدول. |
 | الطلبات | `GET /api/admin/requests?status=`، `PUT /api/admin/requests/{id}` (`status`، `linkedTitleId`، `adminNote`)، `POST /api/admin/requests/{id}/merge` (`{ "into": 12 }`) | T095 | `done` يتطلب `linkedTitleId`. |
 | البلاغات | `GET /api/admin/reports?status=open` (مجمّعة بالعمل)، `POST /api/admin/reports/resolve` (`{ "titleId" }`) | T096 | الإخفاء المؤقت عبر §6.6. |
 | المباريات | `/api/admin/matches` (يدوي)، `/api/admin/competitions`، `/api/admin/name-map`، `/api/admin/match-rules`، `POST /api/admin/matches/refresh` | T101 | |
@@ -747,6 +747,23 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | التنزيلات | `/api/admin/download-roots`، `PUT /api/admin/download-dirs/{id}` (`{ "hidden" }`)، `POST /api/admin/download-roots/{id}/index` | T109 | إضافة جذر أو حذفه تمر بخطوات §6.4 (توليد `sa7-dynamic-dl.conf` و`nginx -t`). |
 | الإحصاءات | `GET /api/admin/stats?range=today\|7d\|30d` ← `{ "watchingNow", "devices": {…}, "routes": {…}, "topIncompatible": [{ title, compat, views }], "connRejected": n }` | T113 | `connRejected` من سجل Nginx (رفض `429`). |
 | التصنيفات | `GET /api/admin/genres`، `PUT /api/admin/genres/{id}` (`label`، `suggest`) | T107 | |
+
+#### الإعلانات (T094، قرارات e1–e8 اعتمدها المالك 2026-12-03)
+
+- `GET /api/announcements` (للمشترك): الإعلانات الظاهرة الآن (`active = 1`، `starts_at ≤ الآن`، و`ends_at` فارغ أو بعد الآن) بترتيب المدير، والحقول كما في جدول §3.12. `version` هو `updated_at`.
+- `GET /api/admin/announcements` ← `{ "items": [{ id, kind, text, link, startsAt, endsAt, active, sortOrder, state: "live" | "scheduled" | "ended" | "off", updatedAt }] }`، والأوقات ثوانٍ منذ 1970.
+- `POST` `{ kind, text: 1–300 بعد طيّ المسافات, link?: null | "/…" | "http(s)://…", startsAt?, endsAt?: null | بعد البداية, active? }` ← `201`. `PUT /{id}` أي جزء منها. `DELETE /{id}` ← `204`. `PUT /order` `{ "ids" }` كل إعلان مرة واحدة، والرد القائمة كاملة. الأخطاء كلها معاً في `details`.
+
+| # | القرار |
+|---|---|
+| e1 | يظهر على الجوال أول 3 إعلانات ظاهرة بترتيب المدير فقط، وصفحة الإدارة تنبّه إن كان الظاهر أكثر. |
+| e2 | الإعلان الذي أغلقه المشترك يعود فقط إذا تغيّر نوعه أو نصه أو رابطه (يُرفع `updated_at` حينها فقط، ولو مرتين في الثانية نفسها). الترتيب والإيقاف وتغيير المواعيد لا تعيده. الجوال يحفظ آخر 50 إغلاقاً (`sa7.device` ← `dismissed`). |
+| e3 | الإعلان الجديد أول القائمة. بلا بداية يظهر فوراً بساعة السيرفر، وبلا نهاية يبقى حتى يُوقف. صفحة الإدارة تكتب الأوقات وتقرؤها بوقت الحاسوب الذي تُفتح عليه (السيرفر، وقت اليمن). |
+| e4 | الرابط صفحة من البوابة تبدأ بـ `/` (لا `//`) فتُفتح في مكانها، أو `http(s)` بعنوان خادم فيُفتح في تبويب جديد (`noopener noreferrer`). غير ذلك يُرفض. |
+| e5 | الشريط أعلى كل صفحة للمشترك، وفي صفحتي المشغّل (`/watch/…` و`/live/<id>`) لا يظهر إلا إعلان الصيانة. |
+| e6 | الجوال يسأل كل 5 دقائق وعند العودة إلى البوابة. إن لم يجب السيرفر لا يظهر شريط ولا رسالة خطأ. |
+| e7 | حقل `announcements` في `/api/home` يبقى `[]`: الرئيسية محفوظة بـ ETag، والإعلانات من مسارها. |
+| e8 | الترحيل `003_community` ينشئ الجداول الأربعة للقصة 7 كما في `data-model.md`. أي تغيير لها بعد تطبيقه على السيرفر يكون في ترحيل جديد. |
 
 #### القنوات (T079، قرارات n1–n7 اعتمدها المالك 2026-12-02)
 

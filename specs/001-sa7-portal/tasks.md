@@ -242,7 +242,7 @@ description: "قائمة مهام تنفيذ بوابة «استراحة نت ص
 
 **Independent Test**: نشر إعلان ورؤيته، وإرسال طلب وبلاغ من جوال وظهورهما في `/admin` خلال ثوانٍ.
 
-- [ ] T094 [US7] [كود] الإعلانات: `backend/src/community/announcements.ts`، `frontend/src/admin/Announcements.tsx`، وشريط `frontend/src/components/AnnouncementBar.tsx` (FR-1301، FR-1302).
+- [x] T094 [US7] [كود] الإعلانات: `backend/src/community/announcements.ts`، `frontend/src/admin/Announcements.tsx`، وشريط `frontend/src/components/AnnouncementBar.tsx` (FR-1301، FR-1302). *(اكتمل 2026-12-03، `db30754`: الترحيل `003_community` بالجداول الأربعة، المسار العام ومسارات الإدارة، صفحة «الإعلانات»، والشريط أعلى كل صفحة. القرارات e1–e8 في العقد §6.7. لم يُجرَّب على السيرفر ولا على جوال)*
 - [ ] T095 [US7] [كود] الطلبات: `backend/src/community/requests.ts` (دمج المتشابه، حد يومي)، نموذج `frontend/src/pages/Request.tsx` ببحث فوري وحالة طلباتي، و`frontend/src/admin/Requests.tsx` (FR-1101 إلى FR-1104).
 - [ ] T096 [US7] [كود] البلاغات: `backend/src/community/reports.ts`، زر ولوحة خيارات `frontend/src/components/ReportSheet.tsx` مع الإرفاق التلقائي، و`frontend/src/admin/Reports.tsx` بالتجميع وزر الإخفاء المؤقت (FR-1201 إلى FR-1203). *(قرار المالك 2026-12-02 مع T069: يُبنى هنا أيضاً تصحيح عمل بعينه من العقد §6.6، `GET/PUT/DELETE /api/admin/titles/{id}/override`: شارة اللغة والإخفاء)*
 - [ ] T097 [P] [US7] [كود] عدادات التنبيه في رأس لوحة الإدارة (بلاغات، طلبات، قنوات متوقفة) `frontend/src/admin/Alerts.tsx`.
