@@ -868,10 +868,36 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | الطلبات | `GET /api/admin/requests?status=`، `PUT /api/admin/requests/{id}` (`status`، `linkedTitleId`، `adminNote`)، `POST /api/admin/requests/{id}/merge` (`{ "into": 12 }`) | T095 | `done` يتطلب `linkedTitleId`. التفصيل والقرارات v1–v9 تحت الجدول. |
 | البلاغات | `GET /api/admin/reports?status=open` (مجمّعة بالعمل)، `POST /api/admin/reports/resolve` (`{ "titleId" }`) | T096 | الإخفاء المؤقت عبر §6.6. التفصيل والقرارات b1–b9 تحت الجدول. |
 | المباريات | `/api/admin/matches` (يدوي)، `/api/admin/competitions`، `/api/admin/name-map`، `/api/admin/match-rules`، `POST /api/admin/matches/refresh` | T101 | التفصيل والقرارات z1–z9 تحت الجدول. |
-| المختارات | `/api/admin/picks`، `/api/admin/picks/order` | T106 | |
+| المختارات | `/api/admin/picks`، `/api/admin/picks/order` | T106 | التفصيل تحت الجدول. |
 | التحميل | لا مسارات خاصة: المستويات الثلاثة في §6.2 و§6.6، والسرعة في §6.4 | T109، T110 | *(القصة 10 بصيغتها الجديدة، قرار المالك 2026-12-03؛ تُبنى في T109–T111)* أُلغيت `/api/admin/download-roots` و`download-dirs` وفهرستها مع مركز التحميل. |
 | الإحصاءات | `GET /api/admin/stats?range=today\|7d\|30d` ← `{ "watchingNow", "devices": {…}, "routes": {…}, "topIncompatible": [{ title, compat, views }], "connRejected": n }` | T113 | `connRejected` من سجل Nginx (رفض `429`). |
 | التصنيفات | `GET /api/admin/genres`، `PUT /api/admin/genres/{id}` (`label`، `suggest`) | T107 | |
+
+#### المختارات (T106، FR-902؛ بانتظار اعتماد المالك)
+
+قائمة «مختارات الإدارة»: أعمال يرشحها المالك بنفسه، ليدخل منها «اقترح لي سهرة» (T107) ما لا تقييم له، كالأعمال المحلية واليمنية. `backend/src/stats/picks.ts` و`frontend/src/admin/Picks.tsx`، والجدول `picks` من `005_stats`. لا مسار للمشترك هنا: الاقتراح يقرأ القائمة في T107.
+
+| المسار | الطلب | الرد |
+|---|---|---|
+| `GET /api/admin/picks` | — | `{ "items": [AdminPick] }` بترتيب المالك |
+| `POST /api/admin/picks` | `{ "titleId": "<معرّف العمل>", "note": … \| null }` | `201 AdminPick`، ويوضع أول القائمة. `404 NOT_FOUND` إن لم يكن العمل في الفهرس، و`409 CONFLICT` إن كان في المختارات، و`422 VALIDATION` للملاحظة الطويلة أو لقائمة بلغت 300 عمل. |
+| `PUT /api/admin/picks/order` | `{ "ids": [3, 1, 2] }` (كل المختارات، كلٌّ مرة) | `{ "items": [AdminPick] }` |
+| `PUT /api/admin/picks/{id}` | أي جزء من `{ "note", "active" }` | `AdminPick` |
+| `DELETE /api/admin/picks/{id}` | — | `204` |
+
+```jsonc
+// AdminPick
+{
+  "id": 3, "titleId": "…32 hex…", "note": "كوميديا يمنية خفيفة للعائلة", "active": true,
+  "title": { "name": "…", "kind": "series", "year": 2021, "rating": null, "section": "المسلسلات اليمنية", "visible": true }
+}
+```
+
+- `title` يصير `null` حين يخرج العمل من الفهرس (المختارات مربوطة بمعرّف Jellyfin نصاً، د5): الصف يبقى للمالك ليحذفه أو ينتظر عودة العمل، ولا يدخل الاقتراح. و`visible: false` لعمل مخفي أو قسمه غير نشط: يبقى في القائمة ولا يُقترح ما دام كذلك.
+- `note` سطر قصير اختياري (120 حرفاً على الأكثر، تُضغط مسافاته، والفارغ `null`) عن سبب الترشيح، يظهر للمشترك مع الاقتراح في T107.
+- `active: false` يوقف عملاً عن الدخول في الاقتراح دون حذفه من القائمة.
+- العمل يُختار في الصفحة بالبحث نفسه في §6.6 (`GET /api/admin/titles?q=`)، وأي نوع يصلح (فيلم، مسلسل، مقطع، ملف صوتي).
+- الحماية كبقية مسارات الإدارة (§6.1)، وكل تغيير يُكتب في سجل الخلفية باسم المدير.
 
 #### التنبيهات في رأس اللوحة (T097، قرارات a1–a5 اعتمدها المالك 2026-12-03)
 

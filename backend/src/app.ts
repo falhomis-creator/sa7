@@ -28,6 +28,7 @@ import { reportRoutes } from './community/reports.js';
 import { requestRoutes } from './community/requests.js';
 import { adminTitleRoutes } from './admin/titles.js';
 import { clientHasher } from './lib/clientHash.js';
+import { pickRoutes } from './stats/picks.js';
 import { trendingRoutes } from './stats/trending.js';
 import { viewEventRoutes } from './stats/views.js';
 import { liveDirOf, liveRoutes } from './live/channels.js';
@@ -149,6 +150,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   requestRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
   reportRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
   adminTitleRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
+  pickRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
   matchRoutes(app, { db: d.db, policy, providers: d.matches?.providers ?? [], now: d.admin?.now ?? d.stream?.now });
   viewEventRoutes(app, { db: d.db, policy, hash, now: d.admin?.now ?? d.stream?.now });
   trendingRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
