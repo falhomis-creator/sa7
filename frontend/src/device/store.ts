@@ -358,3 +358,47 @@ export function setMatchesCollapsed(collapsed: boolean): void {
   if (matchesCollapsed() === collapsed) return;
   updateDevice((d) => ({ ...d, prefs: { ...(isRecord(d.prefs) ? d.prefs : {}), matchesCollapsed: collapsed } }));
 }
+
+// ---------------------------------------------------------------- my reports and the notices (T120)
+export const MY_REPORTS_MAX = 50;
+/** Notices remembered as seen, per kind; the oldest forgotten past this (their requests are long gone). */
+export const NOTICED_MAX = 100;
+export type NoticeKind = 'requests' | 'reports';
+
+/** The numbers of the reports sent from this phone, the newest first (like myRequests, decision v4). */
+export function myReports(): number[] {
+  const r = readDevice().reports;
+  if (!Array.isArray(r)) return [];
+  const ok = r.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && x > 0 && x < 1e9);
+  return [...new Set(ok)].reverse();
+}
+
+/** Kept once, the oldest forgotten past MY_REPORTS_MAX. 0 (over the daily limit, nothing written) is not kept. */
+export function addMyReport(id: number): void {
+  if (!Number.isInteger(id) || id <= 0) return;
+  updateDevice((d) => {
+    const list = myReports().reverse().filter((x) => x !== id);
+    list.push(id);
+    return { ...d, reports: list.slice(-MY_REPORTS_MAX) };
+  });
+}
+
+function noticedList(d: DeviceData, kind: NoticeKind): number[] {
+  const n = isRecord(d.noticed) ? d.noticed[kind] : null;
+  return Array.isArray(n) ? n.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && x > 0) : [];
+}
+
+/** This phone was told already that this request is provided (or this report resolved). */
+export function isNoticed(kind: NoticeKind, id: number): boolean {
+  return noticedList(readDevice(), kind).includes(id);
+}
+
+/** Told: not again on a later visit. */
+export function markNoticed(kind: NoticeKind, ids: number[]): void {
+  const fresh = ids.filter((id) => Number.isInteger(id) && id > 0 && !isNoticed(kind, id));
+  if (!fresh.length) return;
+  updateDevice((d) => {
+    const noticed = isRecord(d.noticed) ? d.noticed : {};
+    return { ...d, noticed: { ...noticed, [kind]: [...noticedList(d, kind), ...fresh].slice(-NOTICED_MAX) } };
+  });
+}

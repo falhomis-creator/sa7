@@ -8,6 +8,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertIcon } from '../app/icons';
+import { addMyReport } from '../device/store';
 import { api, ApiError } from '../lib/api';
 
 export type ReportKind = 'no_audio' | 'subtitles' | 'not_playing' | 'stutter' | 'wrong_file' | 'other';
@@ -61,6 +62,8 @@ export function ReportSheet({ target, onClose }: { target: ReportTarget; onClose
         sourceId: target.sourceId ?? null,
         positionS: at !== null && Number.isFinite(at) && at >= 0 ? Math.floor(at) : null,
       }),
+    // T120: kept on this phone, so it can be told when the owner resolves it (0: over the daily limit)
+    onSuccess: (r) => addMyReport((r as { id?: number } | null)?.id ?? 0),
   });
   const needsNote = kind === 'other' && note.trim() === '';
   const ready = kind !== null && !needsNote && note.length <= NOTE_MAX && !send.isPending;

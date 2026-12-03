@@ -1,5 +1,6 @@
 import { cleanup, configure } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
+import type * as AnnouncementModule from '../src/components/AnnouncementBar';
 
 afterEach(() => cleanup());
 
@@ -13,8 +14,13 @@ window.scrollTo = () => undefined;
 // T094: the announcements bar asks /api/announcements on every page of the portal. The tests of
 // those pages count and answer their own requests; the bar is tested on its own
 // (announcements.test.tsx, which takes the real one back with vi.unmock).
-vi.mock('../src/components/AnnouncementBar', () => ({ AnnouncementBar: () => null, ANNOUNCEMENTS_KEY: ['announcements'], ANNOUNCEMENTS_EVERY_MS: 300_000, KIND_WORD: {} }));
+// The module's other exports stay real (T120's notices use onPlayer).
+vi.mock('../src/components/AnnouncementBar', async (real) => ({ ...(await real<typeof AnnouncementModule>()), AnnouncementBar: () => null }));
 
 // T102: the same for the matches card on the home page (/api/matches/today); it is tested on its
 // own (matches-card.test.tsx, with vi.unmock).
 vi.mock('../src/components/MatchesCard', () => ({ MatchesCard: () => null, MATCHES_KEY: ['matches', 'today'] }));
+
+// T120: the notices ask the state of the phone's requests and reports on every page; tested on
+// their own (notices.test.tsx, with vi.unmock).
+vi.mock('../src/components/ResolvedNotices', () => ({ ResolvedNotices: () => null }));

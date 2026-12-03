@@ -261,3 +261,50 @@ it.each([
   [IPHONE, 'ios'], [ANDROID, 'android'], ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120', 'desktop'], ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605', 'desktop'],
   ['VLC/3.0.20 LibVLC/3.0.20', 'other'], [undefined, 'other'],
 ])('device of %s', (ua, device) => expect(deviceOf(ua)).toBe(device));
+
+describe('the state of a phone\'s reports (T120, GET /api/reports/status)', () => {
+  const states = async (ids: string, ip = '10.9.1.3') => app.inject({ method: 'GET', url: `/api/reports/status?ids=${ids}`, remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip } });
+  const items = async (ids: string) => ((await states(ids)).json() as { items: { id: number; status: string; title: { id: string; name: string } | null }[] }).items;
+
+  it('open, then resolved with the title\'s card (the title, not the episode); nothing about who sent it', async () => {
+    const film = await sent({ itemId: FILM });
+    const ep = await sent({ itemId: EP, kind: 'stutter' }, '10.9.1.4', ANDROID);
+    expect(await items(`${film},${ep}`)).toEqual([{ id: film, status: 'open', title: null }, { id: ep, status: 'open', title: null }]);
+    await admin('POST', '/api/admin/reports/resolve', { titleId: SERIES });
+    const after = await items(`${film},${ep}`);
+    expect(after[0]).toEqual({ id: film, status: 'open', title: null });
+    expect(after[1]).toMatchObject({ id: ep, status: 'resolved', title: { id: SERIES, name: 'باب الحارة' } });
+    expect(Object.keys(after[1] as object).sort()).toEqual(['id', 'status', 'title']);
+  });
+
+  it('a resolved report on a title hidden from subscribers: no card until it shows again', async () => {
+    const id = await sent({ itemId: FILM });
+    await admin('POST', '/api/admin/reports/resolve', { titleId: FILM });
+    await admin('PUT', `/api/admin/titles/${FILM}/override`, { hidden: true });
+    expect(await items(String(id))).toEqual([{ id, status: 'resolved', title: null }]);
+    await admin('PUT', `/api/admin/titles/${FILM}/override`, { hidden: false });
+    expect((await items(String(id)))[0]?.title).toMatchObject({ id: FILM, name: 'الرسالة' });
+  });
+
+  it('a new report after "resolved" is a new number: the old one stays resolved', async () => {
+    const first = await sent({ itemId: FILM });
+    await admin('POST', '/api/admin/reports/resolve', { titleId: FILM });
+    const again = await sent({ itemId: FILM, kind: 'no_audio' });
+    expect((await items(`${first},${again}`)).map((x) => [x.id, x.status])).toEqual([[first, 'resolved'], [again, 'open']]);
+  });
+
+  it('numbers that do not exist are left out, the same one once; none: an empty list', async () => {
+    const id = await sent({ itemId: FILM });
+    expect((await items(`999,${id},${id}`)).map((x) => x.id)).toEqual([id]);
+    expect(await items('')).toEqual([]);
+  });
+
+  it('more than 50, or not numbers: 400; in maintenance: 503', async () => {
+    expect((await states(Array.from({ length: 51 }, (_, i) => i + 1).join(','))).statusCode).toBe(400);
+    expect((await states('1,abc')).statusCode).toBe(400);
+    expect((await states('1,-2')).statusCode).toBe(400);
+    policy = { ...policy, maintenance: true };
+    const r = await states('1');
+    expect([r.statusCode, code(r)]).toEqual([503, 'MAINTENANCE']);
+  });
+});

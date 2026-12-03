@@ -965,6 +965,8 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
   "prefs":     { "player": "auto | vlc", "subLang": "ara", "matchesCollapsed": false },
   "live":      { "lastChannelId": 2 },
   "requests":  [12, 57],
+  "reports":   [41],
+  "noticed":   { "requests": [12], "reports": [41] },
   "dismissed": { "<id الإعلان>": 1764567000 },
   "a2hsUntil": 1765000000,
   "visits":    3,
@@ -972,7 +974,7 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 }
 ```
 
-حدود: 200 عنصر في `progress` (يُحذف الأقدم)، و500 في `favorites`، و50 في `suggested`. ما يقل عن دقيقتين من البداية أو يتجاوز 95% من المدة لا يُحفظ في «أكمل المشاهدة».
+حدود: 200 عنصر في `progress` (يُحذف الأقدم)، و500 في `favorites`، و50 في `suggested`، و50 في `requests` و`reports`، و100 لكل نوع في `noticed` (T120: ما أُخبر به الجوال من طلب توفّر أو بلاغ حُل). ما يقل عن دقيقتين من البداية أو يتجاوز 95% من المدة لا يُحفظ في «أكمل المشاهدة».
 
 *(T084، قرارات u1–u5 اعتمدها المالك 2026-12-03)* ما تفعله `frontend/src/device/store.ts` بهذه الحقول، ولا شيء منها يُرسل إلى السيرفر (FR-503):
 

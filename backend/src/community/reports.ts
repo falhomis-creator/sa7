@@ -9,6 +9,7 @@
 // reports; hiding a title for a while is the override of contract 6.6 (admin/titles.ts).
 //
 //   POST /api/reports                     { itemId, kind, note?, route?, sourceId?, positionS? } -> 201 { id }
+//   GET  /api/reports/status?ids=1,2      { items: [{ id, status, title }] } (T120: the phone's notice)
 //   GET  /api/admin/reports?status=open   { items: [ReportGroup], counts: { open, resolved } }
 //   POST /api/admin/reports/resolve       { titleId } -> { resolved }
 
@@ -22,7 +23,10 @@ import { AppError } from '../lib/errors.js';
 import { RateLimiter } from '../lib/rateLimit.js';
 import { isIntIn, readSetting } from '../settings/read.js';
 import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
-import { startOfYemenDay } from './requests.js';
+import { CARD_COLUMNS, card, type CardRow, type TitleCard } from '../catalog/routes.js';
+import { readNewDays } from '../catalog/badges.js';
+import { VISIBLE_JOINS, VISIBLE_SQL } from '../catalog/visibility.js';
+import { STATUS_IDS_MAX, startOfYemenDay } from './requests.js';
 
 export const KINDS = ['no_audio', 'subtitles', 'not_playing', 'stutter', 'wrong_file', 'other'] as const;
 export type ReportKind = (typeof KINDS)[number];
@@ -240,6 +244,29 @@ export function resolveTitle(db: Db, raw: unknown, nowS: number): { resolved: nu
   return { resolved: Number(n) };
 }
 
+export interface ReportState {
+  id: number;
+  status: 'open' | 'resolved';
+  /** The title (not the episode) once resolved, if the subscriber may see it (as decision v5). */
+  title: TitleCard | null;
+}
+
+/** T120: the state of the reports a phone sent (it keeps their numbers). Nothing about who sent
+ *  them; a number that does not exist is left out. */
+export function reportStates(db: Db, ids: number[], nowS: number): ReportState[] {
+  const newDays = readNewDays(db);
+  const get = db.prepare('SELECT id, title_jf_id, status FROM reports WHERE id = ?');
+  const cardOf = db.prepare(`SELECT ${CARD_COLUMNS} FROM titles t ${VISIBLE_JOINS} WHERE t.jf_id = ? AND ${VISIBLE_SQL}`);
+  const out: ReportState[] = [];
+  for (const id of ids) {
+    const r = get.get(id) as { id: number; title_jf_id: string; status: 'open' | 'resolved' } | undefined;
+    if (!r) continue;
+    const row = r.status === 'resolved' ? (cardOf.get(r.title_jf_id, nowS) as CardRow | undefined) : undefined;
+    out.push({ id: r.id, status: r.status, title: row ? card(row, nowS, newDays) : null });
+  }
+  return out;
+}
+
 /** For the header of /admin: titles with open reports (T097 shows it). */
 export const openReportTitles = (db: Db): number => (db.prepare("SELECT COUNT(DISTINCT title_jf_id) AS n FROM reports WHERE status = 'open'").get() as { n: number }).n;
 
@@ -267,6 +294,18 @@ export function reportRoutes(app: FastifyInstance, d: ReportDeps): void {
     const r = report(d.db, req.body, { client: hash(clientKey(req)), ua: req.headers['user-agent'], nowS: nowS() });
     if (r.id) req.log.info({ report: r.id }, 'report received');
     return reply.code(201).send(r);
+  });
+
+  app.get<{ Querystring: { ids?: string } }>('/api/reports/status', async (req, reply) => {
+    const lim = limiter.hit(clientKey(req));
+    if (!lim.ok) {
+      void reply.header('Retry-After', String(lim.retryAfterS));
+      throw new AppError('RATE_LIMITED');
+    }
+    if (d.policy().maintenance) throw maintenanceError(d.policy());
+    const raw = (req.query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (raw.length > STATUS_IDS_MAX || raw.some((s) => !/^\d{1,9}$/.test(s))) throw new AppError('BAD_REQUEST');
+    return { items: reportStates(d.db, [...new Set(raw.map(Number))], nowS()) };
   });
 
   app.get<{ Querystring: { status?: string } }>('/api/admin/reports', async (req) => {
