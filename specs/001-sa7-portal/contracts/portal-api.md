@@ -467,6 +467,7 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 | `POST /api/requests` | T095 · FR-1101، FR-1102 | `{ "title": 1–120 حرفاً, "kind": "movie" \| "series" \| "other", "note": ≤300 \| null }` | `201 { "id", "merged": bool, "status" }` (`status` حالة الطلب الذي انضم إليه؛ `id = 0` لما تجاوز الحد اليومي ولم يجد طلباً مفتوحاً، قرار v3). المطابقات الموجودة تعرضها الواجهة قبل الإرسال من `/api/search`. |
 | `GET /api/requests/status?ids=1,2` | T095 · FR-1104 | حتى 50 رقماً | `{ "items": [{ "id", "status", "text", "kind", "title": TitleCard \| null }] }` (قرار v4) |
 | `POST /api/reports` | T096 · FR-1201، FR-1202 | `{ "itemId", "kind": "no_audio" \| "subtitles" \| "not_playing" \| "stutter" \| "wrong_file" \| "other", "note": ≤500 \| null, "route": "a" \| "b" \| "c" \| null, "sourceId": … \| null, "positionS": … \| null }` | `201 { "id" }`. الخلفية ترفق الحاوية والترميزات ونوع الجهاز بنفسها. |
+| `GET /api/reports/status?ids=1,2` | T120 · FR-1203 | حتى 50 رقماً | `{ "items": [{ "id", "status": "open" \| "resolved", "title": TitleCard \| null }] }`. لإشعار المشترك بحل بلاغه: الجوال يحفظ أرقام بلاغاته كما يحفظ أرقام طلباته (v4). `title` بطاقة العمل (لا الحلقة) يُعاد فقط حين `resolved` والعمل ظاهر للمشترك (كقرار v5). رقم غير موجود يُترك. الرد بلا شيء عن صاحب البلاغ، و`503` في الصيانة، و300 في الدقيقة للعنوان. |
 | `GET /api/matches/today` | T100 · FR-401، FR-402 | — | `{ "hidden": bool, "updatedAt", "stale": bool, "matches": [{ "id", "competition", "home", "away", "kickoff": "…Z", "kickoffLocal": "21:45", "status": "scheduled" \| "live" \| "finished" \| "postponed" \| "cancelled", "score": { "home", "away" } \| null, "channelId" \| null }] }` |
 | `GET /api/trending` | T105 · FR-801، FR-802 | — | `{ "items": [TitleCard + "devices": n] }`؛ `[]` تحت الحد الأدنى |
 | `GET /api/suggest/options` | T107 · FR-901 | — | `{ "genres": [{ "id", "label", "count" }], "sections": [{ "id", "name", "count" }] }` |
@@ -979,6 +980,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `/api/announcements` | T094 | FR-1301، FR-1302 |
 | `/api/requests*` | T095 | FR-1101…1104 |
 | `/api/reports` | T096 | FR-1201…1203 |
+| `/api/reports/status`، و`/api/requests/status` للإشعار | T120 | FR-1104، FR-1203 |
 | `/api/matches/today` | T100، T102 | FR-401…406 |
 | `/api/trending` | T105 | FR-801، FR-802 |
 | `/api/suggest*` | T107 | FR-901، FR-902 |
