@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../src/app/router';
 import { makeQueryClient } from '../src/lib/queryClient';
 import type { Caps, PlayRequest, PlayResponse } from '../src/lib/types';
-import { DEVICE_KEY, playerPref } from '../src/device/store';
+import { clearDevice, continueWatching, DEVICE_KEY, lastEpisode, playerPref, progressOf, saveProgress } from '../src/device/store';
+import { SAVE_EVERY_MS, STUCK_LOOK_MS, STUCK_RENEW_MS } from '../src/player/Player';
 import { NO_APP_MS, nav } from '../src/player/external';
 
 // ---- What the browser can play: set per test ----
@@ -116,6 +117,7 @@ let beacons: { url: string; body: string }[];
 let playSpy: ReturnType<typeof vi.fn>;
 let opened: string[];
 beforeEach(() => {
+  clearDevice();
   localStorage.clear();
   opened = [];
   vi.spyOn(nav, 'go').mockImplementation((u: string) => void opened.push(u));
@@ -780,3 +782,216 @@ describe('high bitrate (FR-108)', () => {
     expect(screen.queryByRole('note')).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------- T085
+const TITLE = 'b'.repeat(32);
+/** The video says how long it is and whether it is paused (jsdom's own never plays). */
+function shape(o: { duration?: number; paused?: boolean }) {
+  const v = video();
+  if (o.duration !== undefined) Object.defineProperty(v, 'duration', { configurable: true, value: o.duration });
+  if (o.paused !== undefined) Object.defineProperty(v, 'paused', { configurable: true, value: o.paused });
+}
+
+describe('T085: the place is kept on the phone, and the film goes on from it (FR-501, FR-505)', () => {
+  it('without a moment in the address the film is asked from where this phone left it; the address wins', async () => {
+    saveProgress(ID, ID, 1380, 6120);
+    const first = serve(response({ item: { ...response().item, startS: 1380 } }));
+    const a = open();
+    await waitFor(() => expect(first.bodies).toHaveLength(1));
+    expect(first.bodies[0]).toMatchObject({ startS: 1380 });
+    a.unmount();
+    const second = serve(response());
+    open(`/watch/${ID}?t=95`);
+    await waitFor(() => expect(second.bodies).toHaveLength(1));
+    expect(second.bodies[0]).toMatchObject({ startS: 95 });
+    // the moment came from the address, not from the kept place: nothing to go back from
+    await waitFor(() => expect(video()).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'من البداية' })).toBeNull();
+  });
+
+  it('nothing kept: from the start, and no note', async () => {
+    const { bodies } = serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    expect(bodies[0]).toMatchObject({ startS: 0 });
+    expect(screen.queryByRole('button', { name: 'من البداية' })).toBeNull();
+  });
+
+  it('the place is written while the picture moves: at once, then every ten seconds, and on pause', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: 1_764_000_000_000 });
+    serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    shape({ duration: 6120.4 });
+    media('timeupdate', 300); // not playing yet (the browser reports a position while it loads)
+    expect(progressOf(ID)).toBeNull();
+    media('playing', 300);
+    media('timeupdate', 300);
+    expect(progressOf(ID)).toEqual({ t: TITLE, pos: 300, dur: 6120, at: 1_764_000_000 });
+    media('timeupdate', 305);
+    expect(progressOf(ID)?.pos).toBe(300);
+    vi.setSystemTime(Date.now() + SAVE_EVERY_MS);
+    media('timeupdate', 310);
+    expect(progressOf(ID)?.pos).toBe(310);
+    media('pause', 312);
+    expect(progressOf(ID)?.pos).toBe(312);
+  });
+
+  it('the length comes from the answer when the video does not know it (a list still loading)', async () => {
+    serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    media('playing', 400);
+    media('timeupdate', 400);
+    expect(progressOf(ID)).toMatchObject({ pos: 400, dur: 6120 });
+  });
+
+  it('a film watched to its end leaves "continue watching"', async () => {
+    serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    shape({ duration: 6120 });
+    media('playing', 3000);
+    media('timeupdate', 3000);
+    expect(continueWatching()).toHaveLength(1);
+    media('ended', 6120);
+    expect(continueWatching()).toEqual([]);
+  });
+
+  it('an episode is the last of its series; watched to its end, the one after it is the one to go on with', async () => {
+    const NEXT = 'c'.repeat(32);
+    serve(response({ item: { ...response().item, id: ID, titleId: TITLE }, next: { id: NEXT, name: 'الحلقة 8' } }));
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    shape({ duration: 2400 });
+    media('playing', 600);
+    media('timeupdate', 600);
+    expect(lastEpisode(TITLE)).toBe(ID);
+    media('ended', 2400);
+    expect(lastEpisode(TITLE)).toBe(NEXT);
+    expect(progressOf(ID)).toBeNull();
+  });
+
+  it('leaving the player, or the browser putting the page away, writes the last moment', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve(response());
+    const { unmount } = open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    media('playing', 500);
+    media('timeupdate', 500);
+    media('timeupdate', 507); // inside the ten seconds: not written yet
+    expect(progressOf(ID)?.pos).toBe(500);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(progressOf(ID)?.pos).toBe(507);
+    media('timeupdate', 509);
+    unmount();
+    expect(progressOf(ID)?.pos).toBe(509);
+  });
+
+  it('a film that goes on from a kept place says so, and "من البداية" forgets the place and goes back', async () => {
+    saveProgress(ID, ID, 1380, 6120);
+    serve(response({ item: { ...response().item, startS: 1380 } }));
+    open();
+    const back = await screen.findByRole('button', { name: 'من البداية' });
+    expect(screen.getByRole('status').textContent).toContain('تُكمل من حيث توقفت، بعد 23 دقيقة');
+    media('loadedmetadata', 0);
+    expect(video().currentTime).toBe(1380);
+    fireEvent.click(back);
+    expect(video().currentTime).toBe(0);
+    expect(progressOf(ID)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'من البداية' })).toBeNull();
+  });
+});
+
+describe('a film left for hours, and a picture that stands still without an error', () => {
+  it('the permission is asked again a minute before it ends, when the film plays on', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { bodies } = serve(response({ n: 1, expiresInS: 3 * 3600 }), response({ n: 2, expiresInS: 3 * 3600 }));
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    media('playing', 0);
+    media('timeupdate', 900);
+    media('pause', 900);
+    vi.setSystemTime(Date.now() + (3 * 3600 - 61) * 1000);
+    media('play', 900);
+    expect(bodies).toHaveLength(1); // not yet
+    vi.setSystemTime(Date.now() + 2000);
+    media('play', 900);
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ startS: 900 });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('a backend that does not say how long the permission lasts: nothing is asked again by the clock', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { bodies } = serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    media('playing', 0);
+    vi.setSystemTime(Date.now() + 24 * 3600 * 1000);
+    media('play', 900);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(bodies).toHaveLength(1);
+  });
+
+  it('standing still while it should play: the page looks at the stream, and a permission that is gone is renewed at once', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { bodies } = serve(response({ n: 1 }), response({ n: 2 }));
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    shape({ paused: false });
+    media('playing', 1800);
+    media('timeupdate', 1800);
+    probeStatus = 410;
+    await act(() => vi.advanceTimersByTimeAsync(STUCK_LOOK_MS - 100));
+    expect(probes).toEqual([]);
+    await act(() => vi.advanceTimersByTimeAsync(5200));
+    expect(probes).toEqual(['/s/G1/عائلة-زيزي.mp4']);
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ startS: 1800 });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('a stream that answers: slow Wi-Fi is left alone for a minute, then the film is started again from that second', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { bodies } = serve(response({ n: 1 }), response({ n: 2 }));
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    shape({ paused: false });
+    media('playing', 1800);
+    media('timeupdate', 1800);
+    await act(() => vi.advanceTimersByTimeAsync(STUCK_RENEW_MS - STUCK_LOOK_MS + 5000));
+    expect(probes.length).toBeGreaterThanOrEqual(3);
+    expect(bodies).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(STUCK_LOOK_MS));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ startS: 1800 });
+  });
+
+  it('paused, moving, not started yet, or off the network: nothing is looked at or asked again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { bodies } = serve(response());
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    // not started yet
+    shape({ paused: false });
+    await act(() => vi.advanceTimersByTimeAsync(STUCK_RENEW_MS + 20_000));
+    // paused
+    media('playing', 100);
+    shape({ paused: true });
+    await act(() => vi.advanceTimersByTimeAsync(STUCK_RENEW_MS + 20_000));
+    // moving
+    shape({ paused: false });
+    for (let i = 1; i <= 16; i++) {
+      media('timeupdate', 100 + i * 5);
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+    }
+    expect(probes).toEqual([]);
+    // standing still with the network gone: looked at, never asked again
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('offline'))));
+    await act(() => vi.advanceTimersByTimeAsync(STUCK_RENEW_MS * 2));
+    expect(bodies).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+

@@ -4,7 +4,7 @@
 //   series            its seasons, then the episodes of the chosen one, each with its own play
 // "Play" opens /watch/{id}: the player (T053) lives there, so this page does not change with it.
 // The chosen season and version are kept in the address, so the back button returns to them.
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { BackIcon, PlayIcon } from '../app/icons';
@@ -12,6 +12,8 @@ import { EmptyState, ErrorState, Skeleton } from '../app/states';
 import { HIGH_BITRATE, HighBitrateMark, HighBitrateNote } from '../components/HighBitrate';
 import { badgeText, VlcCone } from '../components/BadgeChips';
 import { imageUrl, Poster } from '../components/Poster';
+import { lastEpisode, progressOf } from '../device/store';
+import { useDevice } from '../device/useDevice';
 import { ApiError, api } from '../lib/api';
 import { counted, duration, EPISODES, num, rating, SEASONS } from '../lib/format';
 import type { EpisodeInfo, FileInfo, SeasonEpisodes, SeasonInfo, TitleDetail } from '../lib/types';
@@ -159,6 +161,7 @@ function TitleView({ t }: { t: TitleDetail }) {
 
       {t.overview && <Overview text={t.overview} />}
 
+      {t.kind === 'series' && <ContinueEpisode t={t} />}
       {t.kind === 'series' && <Seasons t={t} chosen={params.get('season')} onChoose={(s) => setParams({ season: s }, { replace: true })} />}
 
       <p className="text-sm text-faint">
@@ -306,6 +309,35 @@ function Overview({ text }: { text: string }) {
         </button>
       )}
     </section>
+  );
+}
+
+/** More seasons than this are not looked through for the episode to continue: the list below is the way. */
+export const CONTINUE_SEASONS_MAX = 30;
+
+/**
+ * T085, FR-505: "تابع الحلقة كذا". The phone keeps the episode to go on with (device/store.ts),
+ * not its season, so the seasons' lists are looked through; they are the same cached lists the
+ * page shows. Nothing kept, or an episode that is no longer there: no button.
+ */
+function ContinueEpisode({ t }: { t: TitleDetail }) {
+  const last = useDevice(() => lastEpisode(t.id));
+  const look = last !== null && t.seasons.length <= CONTINUE_SEASONS_MAX;
+  const lists = useQueries({ queries: look ? t.seasons.map((s) => seasonQuery(s.id)) : [] });
+  const episode = look ? lists.flatMap((l) => l.data?.items ?? []).find((e) => e.id === last) : undefined;
+  if (!episode) return null;
+  const season = t.seasons.find((s) => s.id === episode.seasonId);
+  const place = progressOf(episode.id);
+  const number = episodeTitle(episode).number;
+  const what = [number ? `الحلقة ${number}` : episode.name, t.seasons.length > 1 && season ? season.name : ''].filter(Boolean).join(' · ');
+  return (
+    <Link to={watchPath(episode.id)} className="flex items-center gap-3 rounded-card bg-accent px-5 py-3 font-bold text-accent-ink" aria-label={`تابع ${what}`}>
+      <PlayIcon className="size-5 shrink-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">تابع {what}</span>
+        {place && <span className="block text-sm font-normal opacity-80">من حيث توقفت، بعد {duration(place.pos)}</span>}
+      </span>
+    </Link>
   );
 }
 

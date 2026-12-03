@@ -136,6 +136,8 @@ export interface PlayResponse {
   next: { id: string; name: string } | null;
   warnings: 'high_bitrate'[];
   expiresAt: string;
+  /** Seconds the stream's permission lasts from the answer (absent from a backend older than T085). */
+  expiresInS?: number;
 }
 
 /** GET /api/vlc (T055): the VLC files for Android on the server, the one to offer first in the top-level fields. */

@@ -2,7 +2,8 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearDevice, saveProgress, setLastEpisode } from '../src/device/store';
 import { routes } from '../src/app/router';
 import { duration } from '../src/lib/format';
 import { makeQueryClient } from '../src/lib/queryClient';
@@ -274,3 +275,63 @@ describe('high bitrate (FR-108): said before playing', () => {
     }
   });
 });
+
+describe('T085: "تابع الحلقة كذا" (FR-505)', () => {
+  // an earlier test leaves another list in season 1: this group sets its own and puts the old one back
+  let before: SeasonEpisodes | undefined;
+  beforeEach(() => {
+    clearDevice();
+    localStorage.clear();
+    before = EPISODES[S1];
+    EPISODES[S1] = { ...(before as SeasonEpisodes), items: [ep(1, S1, { name: 'البداية' }), ep(2, S1)] };
+  });
+  afterEach(() => {
+    EPISODES[S1] = before as SeasonEpisodes;
+  });
+
+  it('nothing kept on this phone: no button', async () => {
+    serve({ [SERIES]: SERIES_DETAIL });
+    open(`/title/${SERIES}`);
+    await screen.findByRole('heading', { name: 'باب الحارة' });
+    await screen.findByText('البداية');
+    expect(screen.queryByRole('link', { name: /^تابع/ })).toBeNull();
+  });
+
+  it('the episode last played, with its season and the place it was left at; it opens the player', async () => {
+    const e2 = EPISODES[S1]?.items[1] as EpisodeInfo;
+    saveProgress(e2.id, SERIES, 1380, 2580);
+    serve({ [SERIES]: SERIES_DETAIL });
+    open(`/title/${SERIES}`);
+    const link = await screen.findByRole('link', { name: 'تابع الحلقة 2 · الموسم 1' });
+    expect(link.getAttribute('href')).toBe(`/watch/${e2.id}`);
+    expect(link.textContent).toContain('من حيث توقفت، بعد 23 دقيقة');
+  });
+
+  it('an episode of another season than the one shown is found; without a kept place only its name is said', async () => {
+    const e3 = EPISODES[S2]?.items[0] as EpisodeInfo;
+    setLastEpisode(SERIES, e3.id);
+    serve({ [SERIES]: SERIES_DETAIL });
+    open(`/title/${SERIES}`);
+    const link = await screen.findByRole('link', { name: 'تابع الحلقة 1-2 · الموسم 2' });
+    expect(link.getAttribute('href')).toBe(`/watch/${e3.id}`);
+    expect(link.textContent).not.toContain('من حيث توقفت');
+  });
+
+  it('an episode that is no longer in the series: no button, the page as usual', async () => {
+    setLastEpisode(SERIES, 'd'.repeat(32));
+    serve({ [SERIES]: SERIES_DETAIL });
+    open(`/title/${SERIES}`);
+    await screen.findByText('البداية');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole('link', { name: /^تابع/ })).toBeNull();
+  });
+
+  it('a film has no such button', async () => {
+    saveProgress(MOVIE, MOVIE, 1380, 6120);
+    serve({ [MOVIE]: detail() });
+    open(`/title/${MOVIE}`);
+    await screen.findByRole('heading', { name: 'عائلة زيزي' });
+    expect(screen.queryByRole('link', { name: /^تابع/ })).toBeNull();
+  });
+});
+

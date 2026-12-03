@@ -162,6 +162,7 @@ describe('route a: the full answer (contract 3.9)', () => {
     expect(b.next).toBeNull();
     expect(b.warnings).toEqual([]);
     expect(b.expiresAt).toBe(new Date((NOW_S + grantTtl(6120)) * 1000).toISOString());
+    expect(b.expiresInS).toBe(grantTtl(6120));
   });
 
   it('gives VLC complete links to the same file, with the host the phone used', async () => {

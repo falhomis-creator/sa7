@@ -24,7 +24,8 @@
 //     computer's VLC link in route c is the one exception, decided with T054).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { playerPref, setPlayerPref } from '../device/store';
+import { duration } from '../lib/format';
+import { clearProgress, playerPref, progressOf, saveProgress, setLastEpisode, setPlayerPref } from '../device/store';
 import { BackIcon, PlayIcon } from '../app/icons';
 import { ErrorState, Skeleton, Spinner } from '../app/states';
 import { HighBitrateNote } from '../components/HighBitrate';
@@ -39,6 +40,16 @@ import { externalReason, srclang, startPlay, stopPlay, streamStatus } from './pl
 export const MAX_RENEWALS = 2;
 /** Playing this long after a renewal counts as working again. */
 const RENEWAL_RESET_S = 30;
+/** T085: the place is written to the phone this often while the picture moves. */
+export const SAVE_EVERY_MS = 10_000;
+/** How often the page looks whether the picture still moves. */
+export const WATCH_MS = 5000;
+/** Not moving this long while it should play: the page looks at the stream to learn why. */
+export const STUCK_LOOK_MS = 15_000;
+/** Not moving this long with a stream that answers: it is started again from the same second. */
+export const STUCK_RENEW_MS = 60_000;
+/** The permission is renewed this long before it ends. */
+const RENEW_EARLY_S = 60;
 
 const ID = /^[0-9a-f]{32}$/;
 const startFrom = (t: string | null): number => {
@@ -88,7 +99,9 @@ export default function Watch() {
 function Player({ id, sourceId, startS }: { id: string; sourceId: string | null; startS: number }) {
   const caps = browserCaps();
   const [pref, setPref] = useState(playerPref);
-  const [ask, setAsk] = useState<Ask>(() => ({ audioIndex: null, subtitleIndex: null, prefer: pref === 'vlc' ? 'external' : 'auto', startS, n: 0 }));
+  // T085, FR-501: without a moment in the address, the film goes on from where this phone left it
+  const [resumedAt] = useState(() => (startS > 0 ? 0 : (progressOf(id)?.pos ?? 0)));
+  const [ask, setAsk] = useState<Ask>(() => ({ audioIndex: null, subtitleIndex: null, prefer: pref === 'vlc' ? 'external' : 'auto', startS: startS || resumedAt, n: 0 }));
   const [answer, setAnswer] = useState<Answer | null>(null);
   const current = useRef<PlayResponse | null>(null);
   // Kept across answers: each renewal brings a new answer, and the count must survive it.
@@ -170,7 +183,7 @@ function Player({ id, sourceId, startS }: { id: string; sourceId: string | null;
   // T057, FR-109: a song (a shared /watch link) belongs in the audio bar, which goes on with the screen off
   if (answer.play.route !== 'c' && answer.play.stream.mime.startsWith('audio/')) return <ToAudioBar titleId={answer.play.item.titleId} />;
   if (answer.play.route === 'c') return <External key={answer.play.playId} play={answer.play} {...shared} />;
-  return <Watching play={answer.play} recovery={recovery} {...shared} />;
+  return <Watching play={answer.play} recovery={recovery} {...shared} resumedAt={resumedAt} />;
 }
 
 /** Hands a song to its title page, which starts it in the audio bar (Title.tsx, ListenButton). */
@@ -318,7 +331,7 @@ function Heading({ play }: { play: PlayResponse }) {
   );
 }
 
-function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Shared & { play: PlayResponse; recovery: Recovery }) {
+function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resumedAt }: Shared & { play: PlayResponse; recovery: Recovery; resumedAt: number }) {
   const video = useRef<HTMLVideoElement>(null);
   const started = useRef(false);
   // a video starts: the audio playlist waits (T057)
@@ -373,6 +386,91 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Sh
       if (shownUrl.current === url) broken(status);
     });
   }, [play.stream.url, broken]);
+
+  // ---- T085: the place is kept on this phone while the film plays (FR-501), never on the server
+  const lastSaved = useRef(0);
+  const nextId = play.next?.id ?? null;
+  const keepPlace = useCallback(
+    (t: number) => {
+      const v = video.current;
+      const length = v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (play.item.durationS ?? 0);
+      lastSaved.current = Date.now();
+      const kept = saveProgress(play.item.id, play.item.titleId, t, length);
+      // an episode watched to its end: the one after it is the one to go on with (FR-505)
+      if (kept === 'finished' && nextId && play.item.id !== play.item.titleId) setLastEpisode(play.item.titleId, nextId);
+    },
+    [play.item.id, play.item.titleId, play.item.durationS, nextId],
+  );
+  // leaving the player, or the browser putting the page away: the last moment is written
+  useEffect(() => {
+    const leave = () => {
+      if (started.current) keepPlace(lastTime.current);
+    };
+    window.addEventListener('pagehide', leave);
+    return () => {
+      window.removeEventListener('pagehide', leave);
+      leave();
+    };
+  }, [keepPlace]);
+  /** "أكملت من الدقيقة كذا": shown for half a minute, with the way back to the beginning. */
+  const [resumeNote, setResumeNote] = useState(resumedAt > 0);
+  useEffect(() => {
+    if (!resumeNote) return undefined;
+    const t = setTimeout(() => setResumeNote(false), 30_000);
+    return () => clearTimeout(t);
+  }, [resumeNote]);
+  const fromTheBeginning = () => {
+    clearProgress(play.item.id);
+    lastTime.current = 0;
+    if (video.current) video.current.currentTime = 0;
+    setResumeNote(false);
+  };
+
+  // ---- The permission of the stream ends after some hours (contract 4.2). A film left paused
+  // longer than that is asked for again before the browser meets the refusal: Safari was seen
+  // asking an expired address again and again without telling the page (2026-12-02).
+  const renewBy = useRef(0);
+  useLayoutEffect(() => {
+    renewBy.current = play.expiresInS && play.expiresInS > RENEW_EARLY_S ? Date.now() + (play.expiresInS - RENEW_EARLY_S) * 1000 : 0;
+  }, [play.playId, play.expiresInS]);
+  const renewIfDue = useCallback(() => {
+    if (!renewBy.current || Date.now() < renewBy.current) return;
+    renewBy.current = 0;
+    broken(410);
+  }, [broken]);
+
+  // ---- A picture that stands still while it should play, and no error from the browser: the
+  // page looks at the stream itself. A permission or session that is gone is renewed at once; a
+  // stream that answers and still does not move for a minute is started again from that second.
+  useEffect(() => {
+    if (trouble || waiting) return undefined;
+    let stuckMs = 0;
+    let lastT = -1;
+    let looking = false;
+    const url = play.stream.url;
+    const timer = setInterval(() => {
+      const v = video.current;
+      if (!v) return;
+      if (!v.paused && !v.ended) renewIfDue();
+      if (!started.current || v.paused || v.ended || v.currentTime !== lastT) {
+        lastT = v.currentTime;
+        stuckMs = 0;
+        return;
+      }
+      stuckMs += WATCH_MS;
+      if (looking || stuckMs % STUCK_LOOK_MS !== 0) return;
+      looking = true;
+      const stuckFor = stuckMs;
+      void streamStatus(url).then((status) => {
+        looking = false;
+        if (shownUrl.current !== url || stuckMs < stuckFor) return; // another stream by now, or it moved again
+        if (status === 403 || status === 404 || status === 410 || status === 429 || status === 503) broken(status);
+        else if (status !== null && stuckFor >= STUCK_RENEW_MS) broken(null);
+        // no answer at all: the phone is off the network; nothing to renew until it is back
+      });
+    }, WATCH_MS);
+    return () => clearInterval(timer);
+  }, [play.stream.url, trouble, waiting, broken, renewIfDue]);
 
   const start = useCallback(() => {
     const v = video.current;
@@ -485,6 +583,15 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Sh
             const t = video.current?.currentTime ?? 0;
             lastTime.current = t;
             recovery.progress(t);
+            if (started.current && Date.now() - lastSaved.current >= SAVE_EVERY_MS) keepPlace(t);
+          }}
+          onPlay={renewIfDue}
+          onPause={() => {
+            if (started.current) keepPlace(video.current?.currentTime ?? lastTime.current);
+          }}
+          onEnded={() => {
+            const v = video.current;
+            if (v) keepPlace(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : v.currentTime);
           }}
           onError={mediaFailed}
         >
@@ -506,6 +613,14 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref }: Sh
       </div>
 
       <Heading play={play} />
+      {resumeNote && (
+        <p role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
+          <span>تُكمل من حيث توقفت، بعد {duration(resumedAt)} من أوله.</span>
+          <button type="button" onClick={fromTheBeginning} className="font-medium text-accent hover:underline">
+            من البداية
+          </button>
+        </p>
+      )}
       {play.warnings.includes('high_bitrate') && <HighBitrateNote />}
 
       {play.audio.length > 1 && (

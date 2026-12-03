@@ -298,6 +298,8 @@ export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
       next: nextEpisode(d.db, p),
       warnings: isHighBitrate(file.bitrate, policy.rate) ? ['high_bitrate'] : [],
       expiresAt: new Date(expires * 1000).toISOString(),
+      // the same, counted from now: a phone's clock may be hours off, its count of seconds is not
+      expiresInS: expires - nowS,
     });
   });
 
