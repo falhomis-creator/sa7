@@ -18,6 +18,12 @@ location ~ ^/live/(?<sa7_live>[A-Za-z0-9_-]+)\.ts$ {
     include sa7-headers.conf;
     add_header Cache-Control "public, max-age=60" always;
 }
+# The page of one channel (/live/<number>) is the front end's own address, not a file of the live
+# folder: opened by its link or refreshed, it gets the portal's page like any other page
+# ("location /" in nginx.conf: maintenance, headers, no-cache). Decision l1.
+location ~ ^/live/[0-9]+/?$ {
+    rewrite ^ /index.html last;
+}
 location /live/ {
     return 404;
 }

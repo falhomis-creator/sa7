@@ -297,6 +297,32 @@ describe.skipIf(!NGINX)('nginx.conf with a real nginx', () => {
     for (const bad of ['/live/live1.mp4', '/live/a%2Flive1.m3u8', '/live/a.b.m3u8', '/live/']) expect((await get(port, bad)).status, bad).toBe(404);
   });
 
+  it('l1: the page of one channel (/live/<number>) opened by its link or refreshed is the portal\'s page, not a 404', async () => {
+    const home = await get(port, '/');
+    for (const page of ['/live', '/live/1', '/live/27', '/live/3/', '/live/1?from=home']) {
+      const r = await get(port, page);
+      expect(r.status, page).toBe(200);
+      expect(r.body.toString(), page).toBe(home.body.toString());
+      expect(r.headers['content-type'], page).toBe(home.headers['content-type']);
+      expect(r.headers['content-type'], page).toContain('text/html');
+      expect(r.headers['cache-control'], page).toBe('no-cache');
+      expect(r.headers['x-content-type-options'], page).toBe(home.headers['x-content-type-options']);
+    }
+    // only a number is a page: anything else under /live/ is still a file of the live folder or nothing
+    for (const bad of ['/live/abc', '/live/1a', '/live/1/x', '/live/-1', '/live/1.html']) expect((await get(port, bad)).status, bad).toBe(404);
+    expect((await get(port, '/live/live1.m3u8')).headers['content-type']).toBe('application/vnd.apple.mpegurl');
+    // in maintenance it is a page like the others, whatever the channels' own flag says
+    flag('maintenance.flag', true);
+    try {
+      const r = await get(port, '/live/1');
+      expect(r.status).toBe(503);
+      expect(r.body.toString()).toContain('built-in maintenance');
+      expect((await get(port, '/live/live1.m3u8')).status).toBe(200);
+    } finally {
+      flag('maintenance.flag', false);
+    }
+  });
+
   it('T091: the manifest with its own type, the icons kept a week; both also during maintenance', async () => {
     const m = await get(port, '/manifest.webmanifest');
     expect([m.status, m.headers['content-type'], m.headers['cache-control']]).toEqual([200, 'application/manifest+json', 'no-cache']);
