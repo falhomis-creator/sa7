@@ -9,6 +9,7 @@ import type { Caps, PlayRequest, PlayResponse } from '../src/lib/types';
 import { clearDevice, continueWatching, DEVICE_KEY, lastEpisode, playerPref, progressOf, saveProgress } from '../src/device/store';
 import { SAVE_EVERY_MS, STUCK_LOOK_MS, STUCK_RENEW_MS } from '../src/player/Player';
 import { NO_APP_MS, nav } from '../src/player/external';
+import { COUNTDOWN_S, forgetUnattended } from '../src/player/NextEpisode';
 
 // ---- What the browser can play: set per test ----
 let caps: Caps;
@@ -992,6 +993,65 @@ describe('a film left for hours, and a picture that stands still without an erro
     await act(() => vi.advanceTimersByTimeAsync(STUCK_RENEW_MS * 2));
     expect(bodies).toHaveLength(1);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('T087: the next episode from inside the player (FR-601)', () => {
+  const NEXT = 'c'.repeat(32);
+  const episode = (n: number, more: Partial<PlayResponse> = {}) => response({ n, item: { ...response().item, durationS: 2400 }, next: { id: NEXT, name: 'الحلقة 8' }, ...more });
+  beforeEach(() => forgetUnattended());
+
+  it('nothing before the last 30 seconds; then the button, and it opens the next episode in place of this one', async () => {
+    serve(episode(1), episode(2, { next: null }));
+    const { router } = open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    shape({ duration: 2400 });
+    media('playing', 100);
+    media('timeupdate', 2369);
+    expect(screen.queryByRole('button', { name: 'الحلقة التالية' })).toBeNull();
+    media('timeupdate', 2370);
+    fireEvent.click(screen.getByRole('button', { name: 'الحلقة التالية' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/watch/${NEXT}`));
+    await router.navigate(-1);
+    expect(router.state.location.pathname).toBe(`/title/${TITLE}`);
+  });
+
+  it('going back before the end takes the button away', async () => {
+    serve(episode(1));
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    shape({ duration: 2400 });
+    media('playing', 100);
+    media('timeupdate', 2390);
+    expect(screen.getByRole('button', { name: 'الحلقة التالية' })).toBeTruthy();
+    media('timeupdate', 600);
+    expect(screen.queryByRole('button', { name: 'الحلقة التالية' })).toBeNull();
+  });
+
+  it('the episode ends: ten seconds, then the next one by itself', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve(episode(1), episode(2, { next: null }));
+    const { router } = open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    shape({ duration: 2400 });
+    media('playing', 100);
+    media('ended', 2400);
+    expect(screen.getByText(`تبدأ الحلقة التالية خلال ${COUNTDOWN_S} ث`)).toBeTruthy();
+    for (let i = 0; i < COUNTDOWN_S - 1; i++) await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(router.state.location.pathname).toBe(`/watch/${ID}`);
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/watch/${NEXT}`));
+  });
+
+  it('a film, or the last episode: nothing is offered', async () => {
+    serve(response({ item: { ...response().item, durationS: 2400 } }));
+    open();
+    await waitFor(() => expect(video()).toBeTruthy());
+    shape({ duration: 2400 });
+    media('playing', 100);
+    media('timeupdate', 2395);
+    media('ended', 2400);
+    expect(screen.queryByText(/الحلقة التالية/)).toBeNull();
   });
 });
 

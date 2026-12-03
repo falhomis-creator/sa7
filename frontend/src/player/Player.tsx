@@ -34,6 +34,7 @@ import { useAudio } from './AudioPlayer';
 import { browserCaps } from './capabilities';
 import { copyText, openExternal } from './external';
 import { NO_TOUCH_MENU, hardenedMediaProps, noMenu, refusePictureInPicture } from './harden';
+import { NEXT_EPISODE_S, NextEpisode } from './NextEpisode';
 import { externalReason, srclang, startPlay, stopPlay, streamStatus } from './play';
 
 /** Silent renewals in a row before the page gives up and says so. */
@@ -345,10 +346,19 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resu
 
   // A new answer in the same element: it has not started yet, and nothing is wrong with it so far.
   const [shownPlay, setShownPlay] = useState(play.playId);
+  /** T087: where the episode stands toward its end, for "الحلقة التالية". */
+  const [ending, setEnding] = useState<'no' | 'near' | 'ended'>('no');
+  const navigate = useNavigate();
+  const nextEpisodeId = play.next?.id ?? null;
+  const goNext = useCallback(() => {
+    // the episode replaces this one in the history: "back" leads to the series, not through its episodes
+    if (nextEpisodeId) void navigate(`/watch/${nextEpisodeId}`, { replace: true });
+  }, [navigate, nextEpisodeId]);
   if (shownPlay !== play.playId) {
     setShownPlay(play.playId);
     setTrouble(null);
     setNeedsTap(false);
+    setEnding('no');
   }
   // Layout effects, not passive ones: they run inside the commit that puts the new stream in the
   // <video>, so no media event of the new stream can arrive before them. As passive effects they
@@ -584,6 +594,11 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resu
             lastTime.current = t;
             recovery.progress(t);
             if (started.current && Date.now() - lastSaved.current >= SAVE_EVERY_MS) keepPlace(t);
+            if (nextEpisodeId) {
+              const v = video.current;
+              const length = v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (play.item.durationS ?? 0);
+              setEnding(length > 0 && length - t <= NEXT_EPISODE_S ? (v?.ended ? 'ended' : 'near') : 'no');
+            }
           }}
           onPlay={renewIfDue}
           onPause={() => {
@@ -592,6 +607,7 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resu
           onEnded={() => {
             const v = video.current;
             if (v) keepPlace(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : v.currentTime);
+            if (nextEpisodeId) setEnding('ended');
           }}
           onError={mediaFailed}
         >
@@ -612,6 +628,7 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resu
         )}
       </div>
 
+      {play.next && ending !== 'no' && <NextEpisode key={`${play.next.id}/${ending}`} next={play.next} state={ending} onGo={goNext} />}
       <Heading play={play} />
       {resumeNote && (
         <p role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
