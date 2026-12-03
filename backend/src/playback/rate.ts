@@ -58,11 +58,6 @@ export function isHighBitrate(bitrate: number | null, s: RateSettings): boolean 
   return knownBitrate(bitrate) && (bitrate / 8) * s.factor > s.maxKbps * 1024;
 }
 
-/** Downloads (contract 5.4): dl.rate_kbps × 1024, and never a burst. */
-export function downloadRate(kbps: number): number {
-  return Math.floor(kbps * 1024);
-}
-
 // ---- The first burst ----
 
 const FORGET_MS = 10 * 60_000;

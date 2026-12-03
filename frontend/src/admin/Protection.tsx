@@ -5,6 +5,9 @@
 // every value (registry) and refuses the whole save if one is wrong, with the reason per field.
 // A key that is not in use yet (meta.since) shows disabled with the task that brings it.
 // Below: the change log (settings_audit), newest first.
+// T110: the general download speed policy (FR-1504), the top of the chain the tabs, sections and
+// titles follow: a fixed speed per subscriber or a share of the video's length, the ceiling of that
+// share, and the downloads at a time per subscriber; with a worked example that follows the fields.
 // T072: maintenance at the top, its own form and button (FR-304): on/off, the message subscribers
 // read (1-300 characters, line breaks kept), and whether the live channels stay open. No nginx reload.
 
@@ -13,6 +16,8 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
+import { duration } from '../lib/format';
+import { downloadRate, policyText, QUICK_PERCENTS, speedText, type RateMode } from './DownloadRate';
 
 type Value = number | boolean | string | string[] | null;
 interface Meta {
@@ -52,16 +57,27 @@ export const FIELDS: { key: string; label: string; hint: string; step?: number }
   { key: 'trending.min_devices', label: 'أقل عدد أجهزة للعمل', hint: 'العمل يدخل صف «الأكثر مشاهدة» إذا شاهده هذا العدد من الأجهزة المختلفة خلال 24 ساعة. والصف يظهر حين تتأهل 3 أعمال.' },
   // T107: "اقترح لي سهرة"
   { key: 'suggest.min_rating', label: 'أقل تقييم للاقتراح', hint: 'يُقترح العمل المقيَّم بهذا التقييم أو أعلى (من 10). الأعمال بلا تقييم تدخل من «المختارات» و«الأكثر مشاهدة».', step: 0.1 },
+  // T110: the general download speed (the mode itself is DL_MODE below)
+  { key: 'dl.rate_mbps', label: 'السرعة الثابتة لكل مشترك', hint: '0 = بلا حد. وهي أيضاً ما يُرجع إليه في وضع النسبة حين لا تُعرف مدة الفيديو.', step: 0.1 },
+  { key: 'dl.rate_percent', label: 'النسبة من مدة الفيديو', hint: 'زمن التحميل = هذه النسبة من مدة الفيديو، مهما كان حجمه. 50 تعني: فيلم ساعتين يُحمَّل في ساعة.' },
+  { key: 'dl.ratio_max_mbps', label: 'أقصى سرعة لوضع النسبة', hint: 'سقف لكل مشترك، حتى لا يأخذ ملف كبير بنسبة صغيرة سرعة عالية. 0 = بلا سقف.', step: 0.1 },
+  { key: 'dl.conn_per_client', label: 'التحميلات في الوقت نفسه لكل مشترك', hint: 'السرعة لكل مشترك، وتُقسم على هذا العدد: كل تحميل يأخذ نصيبه منها.' },
 ];
+export const DL_MODE = 'dl.rate_mode';
+const DL_KEYS = ['dl.rate_mbps', 'dl.rate_percent', 'dl.ratio_max_mbps', 'dl.conn_per_client'] as const;
+const byKey = (key: string) => FIELDS.find((f) => f.key === key) as (typeof FIELDS)[number];
+/** The film of the worked example: two hours, 1.5 GB (the first example of data-model.md). */
+export const EXAMPLE_FILM = { size: 1.5 * 1024 * 1_048_576, durationS: 7200 };
 export const AGENTS = 'stream.blocked_agents';
 const LABELS: Record<string, string> = Object.fromEntries([
   ...FIELDS.map((f) => [f.key, f.label]),
   [AGENTS, 'البرامج المحظورة'],
+  [DL_MODE, 'سياسة سرعة التحميل'],
   ['maintenance.enabled', 'وضع الصيانة'],
   ['maintenance.message', 'رسالة الصيانة'],
   ['maintenance.live_exempt', 'البث المباشر أثناء الصيانة'],
 ]);
-const UNIT: Record<string, string> = { 'KB/s': 'كيلوبايت/ث', KB: 'كيلوبايت', x: 'ضعف', sessions: 'جلسة', connections: 'اتصال', devices: 'أجهزة' };
+const UNIT: Record<string, string> = { 'KB/s': 'كيلوبايت/ث', 'MB/s': 'ميجابايت/ث', KB: 'كيلوبايت', x: 'ضعف', sessions: 'جلسة', connections: 'اتصال', devices: 'أجهزة' };
 const RESULT: Record<AuditItem['result'], string> = { applied: 'طُبّق', rejected: 'رُفض', rolled_back: 'رُفض من Nginx وأُعيد السابق' };
 
 /** "2048 كيلوبايت/ث ≈ 16 ميجابت/ث", so the owner can compare with the line speed. */
@@ -69,36 +85,62 @@ export function mbps(kbps: number): string {
   const m = (kbps * 8) / 1024;
   return `≈ ${m >= 10 ? Math.round(m) : Math.round(m * 10) / 10} ميجابت/ث`;
 }
+const MODE_LABEL: Record<RateMode, string> = { fixed: 'سرعة ثابتة', ratio: 'نسبة من مدة الفيديو' };
 const show = (v: unknown): string =>
-  Array.isArray(v) ? `${v.length} برنامجاً` : v === null || v === undefined ? 'الافتراضي' : v === true ? 'نعم' : v === false ? 'لا' : String(v);
+  Array.isArray(v) ? `${v.length} برنامجاً` : v === null || v === undefined ? 'الافتراضي' : v === true ? 'نعم' : v === false ? 'لا' : v === 'fixed' || v === 'ratio' ? MODE_LABEL[v] : String(v);
+
+/** The worked example under the download fields, by the values in them (the first example of data-model.md). */
+export function exampleText(mode: RateMode, v: { mbps: number; percent: number; ratioMaxMbps: number; conn: number }): string {
+  const policy = mode === 'ratio' ? { mode, value: v.percent } : { mode, value: v.mbps };
+  const rate = downloadRate(policy, EXAMPLE_FILM, v);
+  const result = rate > 0 ? `بسرعة ${speedText(rate)} ويكتمل في ${duration(Math.ceil(EXAMPLE_FILM.size / rate))}` : 'بلا حد للسرعة';
+  return `${policyText(policy)}: فيلم ساعتان بحجم 1.5 جيجابايت يُحمَّل ${result}${v.conn > 1 ? ` (لكل تحميل من ${v.conn} في الوقت نفسه)` : ''}.`;
+}
+
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+interface Notice {
+  ok: boolean;
+  text: string;
+  output?: string;
+}
 
 export default function Protection() {
   const q = useQuery({ queryKey: KEY, queryFn: () => adminApi.get<Settings>('/api/admin/settings'), staleTime: 0 });
+  // kept here, above the form: the form starts again after a save, and "saved" must outlive that
+  // (found with T110: inside the form the notice was gone as soon as it showed)
+  const [notice, setNotice] = useState<Notice | null>(null);
   if (q.isPending) return <Spinner />;
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
   // a fresh form after each save: the key makes React start the form again from the saved values
-  return <Form key={JSON.stringify(q.data.values)} data={q.data} />;
+  return <Form key={JSON.stringify(q.data.values)} data={q.data} notice={notice} setNotice={setNotice} />;
 }
 
-function Form({ data }: { data: Settings }) {
+function Form({ data, notice, setNotice }: { data: Settings; notice: Notice | null; setNotice: (n: Notice | null) => void }) {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<Record<string, string>>(() => Object.fromEntries(FIELDS.map((f) => [f.key, String(data.values[f.key] ?? '')])));
   const [agents, setAgents] = useState(() => ((data.values[AGENTS] as string[] | null) ?? []).join('\n'));
+  const [mode, setMode] = useState<RateMode>(() => (data.values[DL_MODE] === 'ratio' ? 'ratio' : 'fixed'));
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [notice, setNotice] = useState<{ ok: boolean; text: string; output?: string } | null>(null);
 
   const agentList = agents.split('\n').map((a) => a.trim()).filter(Boolean);
   const changes: Record<string, unknown> = {};
   const local: Record<string, string> = {};
   for (const f of FIELDS) {
-    if (data.meta[f.key]?.since) continue;
+    // not in use yet, or a server that does not know this key
+    if (data.meta[f.key]?.since || data.values[f.key] === undefined) continue;
     const raw = (draft[f.key] ?? '').trim();
     const n = Number(raw);
     if (raw === '' || !Number.isFinite(n)) local[f.key] = 'اكتب رقماً.';
     else if (n !== data.values[f.key]) changes[f.key] = n;
   }
   if (!sameList(agentList, (data.values[AGENTS] as string[] | null) ?? [])) changes[AGENTS] = agentList;
+  if (DL_MODE in data.values && mode !== data.values[DL_MODE]) changes[DL_MODE] = mode;
+  // the worked example follows the fields as they are typed; a field that is not a number yet keeps its saved value
+  const typed = (key: string): number => {
+    const n = Number((draft[key] ?? '').trim() === '' ? NaN : draft[key]);
+    return Number.isFinite(n) ? n : Number(data.values[key] ?? 0);
+  };
   const dirty = Object.keys(changes).length > 0;
 
   const save = useMutation({
@@ -160,10 +202,50 @@ function Form({ data }: { data: Settings }) {
           ))}
         </Group>
         <Group title="اقترح لي سهرة">
-          {FIELDS.slice(7).map((f) => (
+          {FIELDS.slice(7, 8).map((f) => (
             <NumberField key={f.key} f={f} meta={data.meta[f.key]} value={draft[f.key] ?? ''} error={errors[f.key] ?? local[f.key]} onChange={(v) => setDraft({ ...draft, [f.key]: v })} />
           ))}
         </Group>
+        {DL_MODE in data.values && (
+          <Group title="تحميل الفيديوهات">
+            <div className="space-y-1.5 sm:col-span-2">
+              <label className="block space-y-1.5">
+                <span className="font-medium">سياسة السرعة العامة</span>
+                <select aria-label="سياسة سرعة التحميل" value={mode} onChange={(e) => setMode(e.target.value as RateMode)} aria-invalid={Boolean(errors[DL_MODE])} className="w-full rounded-lg border border-line bg-bg px-3 py-2 sm:w-72">
+                  <option value="fixed">{MODE_LABEL.fixed}</option>
+                  <option value="ratio">{MODE_LABEL.ratio}</option>
+                </select>
+              </label>
+              <span className="block text-xs text-muted">
+                تسري على كل ما لم يُضبط له شيء في «الأقسام» أو في العمل نفسه. التحميل موقوف حتى تفعّله هناك، وهذه السرعة لا تمس سرعة المشاهدة ولا البث المباشر.
+              </span>
+              {errors[DL_MODE] && <span className="block text-sm text-danger">{errors[DL_MODE]}</span>}
+            </div>
+            {DL_KEYS.map((key) => (
+              <div key={key} className="space-y-1.5">
+                <NumberField f={byKey(key)} meta={data.meta[key]} value={draft[key] ?? ''} error={errors[key] ?? local[key]} onChange={(v) => setDraft({ ...draft, [key]: v })} />
+                {key === 'dl.rate_percent' && (
+                  <span className="flex flex-wrap gap-1.5" role="group" aria-label="نسب سريعة">
+                    {QUICK_PERCENTS.map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        aria-pressed={draft[key] === String(p)}
+                        onClick={() => setDraft({ ...draft, [key]: String(p) })}
+                        className={`rounded-full px-3 py-1 text-sm ${draft[key] === String(p) ? 'bg-accent font-medium text-accent-ink' : 'bg-surface-2 hover:bg-line'}`}
+                      >
+                        {p}%
+                      </button>
+                    ))}
+                  </span>
+                )}
+              </div>
+            ))}
+            <p className="rounded-lg bg-surface-2 px-3 py-2 text-sm sm:col-span-2" data-testid="dl-example">
+              مثال بما في الحقول الآن: {exampleText(mode, { mbps: typed('dl.rate_mbps'), percent: typed('dl.rate_percent'), ratioMaxMbps: typed('dl.ratio_max_mbps'), conn: Math.max(1, Math.round(typed('dl.conn_per_client'))) })}
+            </p>
+          </Group>
+        )}
         <Group title="البرامج المحظورة">
           <label className="block space-y-1.5 sm:col-span-2">
             <span className="text-sm text-muted">

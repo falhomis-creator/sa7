@@ -181,14 +181,25 @@ describe('saveSettings (nginx manager, T071) with a fake nginx', () => {
       expect(audit(db).map((a) => a.result)).toEqual(['applied', 'applied', 'applied']);
     });
 
-    it('a value that leaves the files as they are (same number; dl.conn without download folders) needs no nginx', () => {
+    it('a value that leaves the files as they are (the same number saved again) needs no nginx', () => {
       const run = fakeNginx(confDir);
       expect(save(ctx(run), { 'stream.conn_per_client': 3 })).toEqual({ applied: ['stream.conn_per_client'], reloaded: false, nginxFiles: [] });
-      // dl.conn_per_client is only written inside a download-folder block; there are none before T109
-      expect(save(ctx(run), { 'dl.conn_per_client': 4 })).toEqual({ applied: ['dl.conn_per_client'], reloaded: false, nginxFiles: [] });
+      expect(save(ctx(run), { 'dl.conn_per_client': 1 })).toEqual({ applied: ['dl.conn_per_client'], reloaded: false, nginxFiles: [] });
       expect(run.calls).toEqual([]);
       expect(readConf(confDir)).toEqual(installed);
-      expect(stored(db)).toEqual({ 'dl.conn_per_client': '4', 'stream.conn_per_client': '3' });
+      expect(stored(db)).toEqual({ 'dl.conn_per_client': '1', 'stream.conn_per_client': '3' });
+    });
+
+    it('T110: dl.conn_per_client regenerates sa7-dynamic-dl.conf only, tested and reloaded like its kind (m5)', () => {
+      const run = fakeNginx(confDir);
+      expect(save(ctx(run), { 'dl.conn_per_client': 4 })).toEqual({ applied: ['dl.conn_per_client'], reloaded: true, nginxFiles: ['sa7-dynamic-dl.conf'] });
+      expect(readFileSync(path.join(confDir, 'sa7-dynamic-dl.conf'), 'utf8')).toMatch(/^\s+limit_conn sa7_dl 4;$/m);
+      expect(readFileSync(path.join(confDir, 'sa7-dynamic.conf'), 'utf8')).toBe(installed.get('sa7-dynamic.conf'));
+      expect(run.calls.length).toBeGreaterThan(0);
+      // the general speed policy never touches nginx: it travels with each request
+      const quiet = fakeNginx(confDir);
+      expect(save(ctx(quiet), { 'dl.rate_mode': 'ratio', 'dl.rate_percent': 25, 'dl.rate_mbps': 2.5, 'dl.ratio_max_mbps': 0 })).toMatchObject({ reloaded: false, nginxFiles: [] });
+      expect(quiet.calls).toEqual([]);
     });
 
     it('live.dir: an existing folder regenerates sa7-dynamic-live.conf only', () => {

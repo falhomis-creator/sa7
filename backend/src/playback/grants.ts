@@ -10,7 +10,7 @@
 //   1      kind: "f" file, "h" route-b HLS session, "d" download
 //   2-5    the subscriber's IPv4 address
 //   6-9    expiry, seconds UTC
-//   10-13  id: media_files.id (f, h) or download_files.id (d)
+//   10-13  id: media_files.id (f, h, d)
 //   14-15  extra: f 0 = as it is, 1 = converted to MP3; h the route-b session number; d 0
 // Written as <payload base64url>.<first 16 bytes of HMAC-SHA256 base64url> = 22 + 1 + 22 = 45 characters.
 
@@ -38,8 +38,6 @@ export type GrantCheck =
 export const GRANT_LENGTH = 45;
 
 const HOUR = 3600;
-/** contract 4.2 */
-export const DOWNLOAD_TTL_S = 6 * HOUR;
 
 const VERSION = 1;
 const PAYLOAD_BYTES = 16;

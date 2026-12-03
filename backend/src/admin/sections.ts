@@ -20,11 +20,17 @@
 // or is "on" or "off" by itself. What a title or an episode adds is in admin/titles.ts, and the rule
 // that reads them all in downloads/permission.ts. Both fields are part of the catalogue's version,
 // so a button appears or goes on the phones within two seconds of a save.
+//
+// T110 (FR-1504): the download speed policy of the same two levels, "downloadRate": follow the
+// level above ("inherit"), a fixed speed in MB/s (0 = no cap), or a percentage of the video's
+// length. Every tab and section answers with what applies to it now and from which level it
+// comes ("downloadRateEffective"), so the owner sees what "inherit" means before he changes it.
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import { DOWNLOAD_CHOICES, type DownloadChoice } from '../downloads/permission.js';
+import { choiceOf, generalPolicy, parseRateChoice, readDownloadSettings, resolveRate, type EffectiveRate, type RateChoice, type RatePolicy } from '../downloads/rate.js';
 import { AppError } from '../lib/errors.js';
 
 /** Icon names the front end can draw (frontend/src/lib/sectionIcons.tsx has the same list). */
@@ -44,6 +50,9 @@ export interface AdminTab {
   sortOrder: number;
   /** T109: downloads on or off for every section of the tab that follows it. */
   download: boolean;
+  /** T110: the tab's own speed policy, and what applies now (its own, else the general setting). */
+  downloadRate: RateChoice;
+  downloadRateEffective: EffectiveRate;
 }
 export interface AdminSection {
   id: number;
@@ -62,11 +71,15 @@ export interface AdminSection {
   lastSyncedAt: string | null;
   /** T109: inherit = as its tab says (no tab: off). */
   download: DownloadChoice;
+  /** T110: the section's own speed policy, and what applies now (its own, else its tab's, else the general setting). */
+  downloadRate: RateChoice;
+  downloadRateEffective: EffectiveRate;
 }
 
 // ------------------------------------------------------------------ reading
 const SECTION_COLUMNS = `s.id, s.jf_name, s.display_name, s.icon, s.kind, s.tab_id, s.sort_order, s.status, s.lang_badge,
-  s.home_row, s.trending_excluded, s.jf_collection_type, s.last_synced_at, s.download, (SELECT count(*) FROM titles t WHERE t.section_id = s.id) AS titles`;
+  s.home_row, s.trending_excluded, s.jf_collection_type, s.last_synced_at, s.download, s.download_rate_mode, s.download_rate_value,
+  (SELECT tb.download_rate_mode FROM tabs tb WHERE tb.id = s.tab_id) AS tab_rate_mode, (SELECT tb.download_rate_value FROM tabs tb WHERE tb.id = s.tab_id) AS tab_rate_value, (SELECT count(*) FROM titles t WHERE t.section_id = s.id) AS titles`;
 
 interface SectionRow {
   id: number;
@@ -83,10 +96,15 @@ interface SectionRow {
   jf_collection_type: string | null;
   last_synced_at: number | null;
   download: DownloadChoice;
+  download_rate_mode: string;
+  download_rate_value: number | null;
+  tab_rate_mode: string | null;
+  tab_rate_value: number | null;
   titles: number;
 }
 
-function section(r: SectionRow): AdminSection {
+function section(r: SectionRow, general: RatePolicy): AdminSection {
+  const own = choiceOf(r.download_rate_mode, r.download_rate_value);
   return {
     id: Number(r.id),
     jfName: r.jf_name,
@@ -103,22 +121,43 @@ function section(r: SectionRow): AdminSection {
     collectionType: r.jf_collection_type,
     lastSyncedAt: r.last_synced_at === null ? null : new Date(Number(r.last_synced_at) * 1000).toISOString(),
     download: r.download,
+    downloadRate: own,
+    downloadRateEffective: resolveRate([['section', own], ['tab', choiceOf(r.tab_rate_mode, r.tab_rate_value)]], general),
   };
 }
 
-function tab(r: { id: number; name: string; icon: string | null; visible: number; sort_order: number; download: number }): AdminTab {
-  return { id: Number(r.id), name: r.name, icon: r.icon, visible: r.visible === 1, sortOrder: Number(r.sort_order), download: r.download === 1 };
+interface TabRow {
+  id: number;
+  name: string;
+  icon: string | null;
+  visible: number;
+  sort_order: number;
+  download: number;
+  download_rate_mode: string;
+  download_rate_value: number | null;
+}
+function tab(r: TabRow, general: RatePolicy): AdminTab {
+  const own = choiceOf(r.download_rate_mode, r.download_rate_value);
+  return {
+    id: Number(r.id), name: r.name, icon: r.icon, visible: r.visible === 1, sortOrder: Number(r.sort_order), download: r.download === 1,
+    downloadRate: own,
+    downloadRateEffective: resolveRate([['tab', own]], general),
+  };
 }
 
+const general = (db: Db): RatePolicy => generalPolicy(readDownloadSettings(db));
+
 export function listTabs(db: Db): AdminTab[] {
-  return (db.prepare('SELECT id, name, icon, visible, sort_order, download FROM tabs ORDER BY sort_order, id').all() as never[]).map(tab);
+  const g = general(db);
+  return (db.prepare('SELECT id, name, icon, visible, sort_order, download, download_rate_mode, download_rate_value FROM tabs ORDER BY sort_order, id').all() as unknown as TabRow[]).map((r) => tab(r, g));
 }
 export function listAdminSections(db: Db): AdminSection[] {
-  return (db.prepare(`SELECT ${SECTION_COLUMNS} FROM sections s ORDER BY s.sort_order, s.id`).all() as unknown as SectionRow[]).map(section);
+  const g = general(db);
+  return (db.prepare(`SELECT ${SECTION_COLUMNS} FROM sections s ORDER BY s.sort_order, s.id`).all() as unknown as SectionRow[]).map((r) => section(r, g));
 }
 function oneSection(db: Db, id: number): AdminSection | null {
   const r = db.prepare(`SELECT ${SECTION_COLUMNS} FROM sections s WHERE s.id = ?`).get(id) as SectionRow | undefined;
-  return r ? section(r) : null;
+  return r ? section(r, general(db)) : null;
 }
 
 /**
@@ -142,6 +181,13 @@ const nul = <T extends z.ZodType>(t: T) => t.nullable();
 // eslint-disable-next-line no-control-regex
 const plainText = (max: number) => z.string().transform((s) => s.normalize('NFC').trim()).pipe(z.string().max(max).regex(/^[^\x00-\x1f\x7f]*$/, 'no control characters'));
 const icon = z.enum(SECTION_ICONS);
+/** { mode, value } of contract 6.2, checked by downloads/rate.ts (the one place that knows the ranges). */
+const rateChoice = z.unknown().transform((v, ctx): RateChoice => {
+  const r = parseRateChoice(v);
+  if (r.ok) return r.choice;
+  ctx.addIssue({ code: 'custom', message: r.why });
+  return z.NEVER;
+});
 
 const sectionPatch = z
   .object({
@@ -154,6 +200,7 @@ const sectionPatch = z
     homeRow: z.boolean(),
     trendingExcluded: z.boolean(),
     download: z.enum(DOWNLOAD_CHOICES),
+    downloadRate: rateChoice,
   })
   .partial()
   .strict()
@@ -161,7 +208,7 @@ const sectionPatch = z
 
 const tabBody = z.object({ name: plainText(TAB_NAME_MAX).pipe(z.string().min(1)), icon: nul(icon).optional(), visible: z.boolean().optional() }).strict();
 // a new tab starts with downloads off (ش2): the switch is on the tab once it exists
-const tabPatch = tabBody.extend({ download: z.boolean() }).partial().strict().refine((o) => Object.keys(o).length > 0, 'nothing to change');
+const tabPatch = tabBody.extend({ download: z.boolean(), downloadRate: rateChoice }).partial().strict().refine((o) => Object.keys(o).length > 0, 'nothing to change');
 const sectionOrder = z.object({ tabs: z.array(z.object({ id: nul(z.number().int().positive()), sectionIds: z.array(z.number().int().positive()).max(1000) }).strict()).max(200) }).strict();
 const tabOrder = z.object({ ids: z.array(z.number().int().positive()).max(200) }).strict();
 
@@ -201,6 +248,7 @@ export function updateSection(db: Db, id: number, patch: SectionPatch, now: numb
     if (patch.homeRow !== undefined) cols.push(['home_row', patch.homeRow ? 1 : 0]);
     if (patch.trendingExcluded !== undefined) cols.push(['trending_excluded', patch.trendingExcluded ? 1 : 0]);
     if (patch.download) cols.push(['download', patch.download]);
+    if (patch.downloadRate) cols.push(['download_rate_mode', patch.downloadRate.mode], ['download_rate_value', patch.downloadRate.value]);
     db.prepare(`UPDATE sections SET ${cols.map(([c]) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(cols.map(([, v]) => v) as never[]), now, id);
     // A section moved to another tab goes to the end of that tab.
     if ('tabId' in patch && (patch.tabId ?? null) !== cur.tabId) {
@@ -247,7 +295,11 @@ export function createTab(db: Db, body: { name: string; icon?: string | null | u
   });
 }
 
-export function updateTab(db: Db, id: number, patch: { name?: string | undefined; icon?: string | null | undefined; visible?: boolean | undefined; download?: boolean | undefined }): AdminTab {
+export function updateTab(
+  db: Db,
+  id: number,
+  patch: { name?: string | undefined; icon?: string | null | undefined; visible?: boolean | undefined; download?: boolean | undefined; downloadRate?: RateChoice | undefined },
+): AdminTab {
   return db.tx(() => {
     if (!tabExists(db, id)) throw new AppError('NOT_FOUND', { message: 'لا يوجد تبويب بهذا الرقم.' });
     if (patch.name !== undefined && db.prepare('SELECT 1 FROM tabs WHERE name = ? AND id <> ?').get(patch.name, id))
@@ -256,6 +308,7 @@ export function updateTab(db: Db, id: number, patch: { name?: string | undefined
     if (patch.icon !== undefined) db.prepare('UPDATE tabs SET icon = ? WHERE id = ?').run(patch.icon, id);
     if (patch.visible !== undefined) db.prepare('UPDATE tabs SET visible = ? WHERE id = ?').run(patch.visible ? 1 : 0, id);
     if (patch.download !== undefined) db.prepare('UPDATE tabs SET download = ? WHERE id = ?').run(patch.download ? 1 : 0, id);
+    if (patch.downloadRate) db.prepare('UPDATE tabs SET download_rate_mode = ?, download_rate_value = ? WHERE id = ?').run(patch.downloadRate.mode, patch.downloadRate.value, id);
     return listTabs(db).find((t) => t.id === id) as AdminTab;
   });
 }
@@ -302,7 +355,7 @@ export function adminSectionRoutes(app: FastifyInstance, d: SectionsDeps): void 
     const id = idParam(req.params.id);
     const patch = parse(sectionPatch, req.body);
     const s = updateSection(d.db, id, patch, nowS());
-    req.log.info({ admin: req.admin?.username, section: id, fields: Object.keys(patch), ...(patch.download ? { download: patch.download } : {}) }, 'section changed');
+    req.log.info({ admin: req.admin?.username, section: id, fields: Object.keys(patch), ...(patch.download ? { download: patch.download } : {}), ...(patch.downloadRate ? { downloadRate: patch.downloadRate } : {}) }, 'section changed');
     return s;
   });
 
@@ -321,7 +374,7 @@ export function adminSectionRoutes(app: FastifyInstance, d: SectionsDeps): void 
     const id = idParam(req.params.id);
     const patch = parse(tabPatch, req.body);
     const t = updateTab(d.db, id, patch);
-    req.log.info({ admin: req.admin?.username, tab: id, fields: Object.keys(patch), ...(patch.download !== undefined ? { download: patch.download } : {}) }, 'tab changed');
+    req.log.info({ admin: req.admin?.username, tab: id, fields: Object.keys(patch), ...(patch.download !== undefined ? { download: patch.download } : {}), ...(patch.downloadRate ? { downloadRate: patch.downloadRate } : {}) }, 'tab changed');
     return t;
   });
 

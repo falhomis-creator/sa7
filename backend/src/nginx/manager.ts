@@ -5,7 +5,7 @@
 // inside that transaction, for the keys nginx reads (registry "reload": stream.conn_per_client,
 // dl.conn_per_client, live.dir):
 //   1. render every file from deploy/nginx/ with the values now in the transaction
-//   2. no file changed (same number, dl.conn without download folders) -> nginx is not run at all
+//   2. no file changed (the same number saved again) -> nginx is not run at all
 //   3. apply.ts: copy the files about to change to conf.prev\, write them, "nginx -t"
 //      failed  -> apply.ts puts them back; NGINX_REJECTED, the save undone, "rolled_back"
 //   4. "nginx -s reload": running requests finish on the old workers (FR-302)

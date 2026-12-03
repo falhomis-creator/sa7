@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorLines, techLine, type AdminTitle, type ReportGroup } from '../src/admin/Reports';
-import { downloadResult, episodeLabel, type TitleDownloadState } from '../src/admin/TitleDownload';
+import { downloadResult, episodeLabel, TitleDownload, type AdminRate, type TitleDownloadState } from '../src/admin/TitleDownload';
 import { routes } from '../src/app/router';
 import { ReportSheet, type ReportTarget } from '../src/components/ReportSheet';
 import { ApiError } from '../src/lib/api';
@@ -12,6 +12,8 @@ import { makeQueryClient } from '../src/lib/queryClient';
 import type { TitleDetail } from '../src/lib/types';
 
 const FILM = 'a'.repeat(32);
+/** T110: no policy of its own: the general 1 MB/s; 1.5 GB in 26 minutes. */
+const RATE: AdminRate = { own: { mode: 'inherit', value: null }, effective: { mode: 'fixed', value: 1, from: 'global' }, bytesPerSecond: 1_048_576, seconds: 1536 };
 const EP = 'e'.repeat(32);
 vi.mock('../src/player/capabilities', () => ({ browserCaps: () => ({ containers: ['mp4'], video: ['h264'], audio: ['aac'], hls: 'mse', device: 'android' }) }));
 let play: unknown;
@@ -33,7 +35,7 @@ beforeEach(() => {
   HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve()) as unknown as HTMLMediaElement['play'];
   HTMLMediaElement.prototype.pause = vi.fn();
   HTMLMediaElement.prototype.load = vi.fn();
-  title = { id: FILM, name: 'الرسالة', kind: 'movie', year: 1976, section: { id: 3, name: 'أفلام', status: 'active', langBadge: null }, badges: { lang: 'subbed' }, visible: true, override: null, derived: { lang: 'subbed', langSource: 'tracks', compat: 'web' }, files: [{ sourceId: 's', fileName: 'Risala.mkv', container: 'mkv' }], openReports: 2, download: { own: 'inherit', inherited: false, effective: false, blocked: null }, episodes: [] };
+  title = { id: FILM, name: 'الرسالة', kind: 'movie', year: 1976, section: { id: 3, name: 'أفلام', status: 'active', langBadge: null }, badges: { lang: 'subbed' }, visible: true, override: null, derived: { lang: 'subbed', langSource: 'tracks', compat: 'web' }, files: [{ sourceId: 's', fileName: 'Risala.mkv', container: 'mkv' }], openReports: 2, download: { own: 'inherit', inherited: false, effective: false, blocked: null }, downloadRate: RATE, episodes: [] };
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -271,7 +273,7 @@ describe('the owner\'s page', () => {
   });
 
   it('T109: a series: its setting for all its episodes, and one episode against it', async () => {
-    const ep = (n: number, own: 'inherit' | 'on' | 'off', effective: boolean, blocked: 'no_file' | null = null) => ({ id: `${n}`.repeat(32), seasonNumber: 1, number: n, name: `الحلقة ${n}`, download: { own, effective, blocked } });
+    const ep = (n: number, own: 'inherit' | 'on' | 'off', effective: boolean, blocked: 'no_file' | null = null) => ({ id: `${n}`.repeat(32), seasonNumber: 1, number: n, name: `الحلقة ${n}`, download: { own, effective, blocked }, downloadRate: { ...RATE, bytesPerSecond: 1_048_576, seconds: 300 } });
     title = { ...title, name: 'باب الحارة', kind: 'series', files: [], download: { own: 'inherit', inherited: true, effective: true, blocked: null }, episodes: [ep(1, 'inherit', true), ep(2, 'off', false), ep(3, 'inherit', false, 'no_file')] };
     const box = await openFix();
     expect((within(box).getByRole('combobox', { name: 'التحميل' }) as HTMLSelectElement).options[0]?.textContent).toBe('يتبع القسم (مفعّل)');
@@ -312,6 +314,91 @@ describe('the owner\'s page', () => {
     expect(episodeLabel({ seasonNumber: null, number: 3, name: 'الوداع' })).toBe('ح3 · الوداع');
     expect(episodeLabel({ seasonNumber: 1, number: null, name: 'حلقة خاصة' })).toBe('م1 · حلقة خاصة');
     expect(episodeLabel({ seasonNumber: null, number: null, name: 'حلقة خاصة' })).toBe('حلقة خاصة');
+  });
+
+  // ---- T110: the download speed of one title and of an episode (FR-1504, contract 6.6) ----
+  it('T110: a film: what applies, where it comes from and the real numbers; a policy of its own is sent with its button', async () => {
+    const box = await openFix();
+    const form = within(box).getByRole('form', { name: 'سرعة تحميل «الرسالة»' });
+    const select = within(form).getByRole('combobox', { name: 'سرعة تحميل «الرسالة»' }) as HTMLSelectElement;
+    const save = () => within(form).getByRole('button', { name: 'حفظ السرعة' }) as HTMLButtonElement;
+    expect(select.value).toBe('inherit');
+    expect([...select.options].map((o) => o.textContent)).toEqual(['يتبع القسم', 'سرعة ثابتة', 'نسبة من مدة الفيديو']);
+    expect(within(form).getByTestId('rate-now').textContent).toBe('يسري الآن: سرعة ثابتة 1 ميجابايت/ث (من الإعداد العام) · 1 ميجابايت/ث · يكتمل في 26 دقيقة');
+    expect(save().disabled).toBe(true);
+    fireEvent.submit(form); // Enter in a field that was not changed: nothing to send
+    await new Promise((r) => setTimeout(r, 50));
+    expect(posts()).toEqual([]);
+    fireEvent.change(select, { target: { value: 'ratio' } });
+    fireEvent.click(within(form).getByRole('button', { name: '25%' }));
+    expect(within(form).getByTestId('rate-now').textContent).toContain('لم يُحفظ التغيير بعد');
+    expect(posts()).toEqual([]); // typing sends nothing
+    title = { ...title, downloadRate: { own: { mode: 'ratio', value: 25 }, effective: { mode: 'ratio', value: 25, from: 'title' }, bytesPerSecond: 894_784, seconds: 1801 } };
+    fireEvent.click(save());
+    await waitFor(() => expect(posts().at(-1)).toEqual({ method: 'PUT', url: `/api/admin/titles/${FILM}/override`, body: { downloadRate: { mode: 'ratio', value: 25 } } }));
+    expect((await screen.findByRole('status')).textContent).toContain('حُفظت سرعة التحميل لـ«الرسالة».');
+    // the answer of the server: its own policy now, with the new numbers, and nothing left unsaved
+    await waitFor(() => expect(screen.getByTestId('rate-now').textContent).toBe('يسري الآن: 25% من مدة الفيديو (إعداده الخاص) · 874 كيلوبايت/ث · يكتمل في 30 دقيقة'));
+    const again = screen.getByRole('form', { name: 'سرعة تحميل «الرسالة»' });
+    expect((within(again).getByRole('combobox', { name: 'سرعة تحميل «الرسالة»' }) as HTMLSelectElement).value).toBe('ratio');
+    expect(within(again).getByRole('button', { name: '25%' }).getAttribute('aria-pressed')).toBe('true');
+    // a value that cannot be sent: said, and the button stays off
+    fireEvent.change(within(again).getByRole('spinbutton', { name: 'سرعة تحميل «الرسالة»: النسبة' }), { target: { value: '500' } });
+    expect(within(again).getByRole('alert').textContent).toContain('من 5 إلى 200');
+    expect((within(again).getByRole('button', { name: 'حفظ السرعة' }) as HTMLButtonElement).disabled).toBe(true);
+    // back to following its section
+    fireEvent.change(within(again).getByRole('combobox', { name: 'سرعة تحميل «الرسالة»' }), { target: { value: 'inherit' } });
+    fireEvent.click(within(again).getByRole('button', { name: 'حفظ السرعة' }));
+    await waitFor(() => expect(posts().at(-1)?.body).toEqual({ downloadRate: { mode: 'inherit', value: null } }));
+  });
+
+  it('T110: a series has no numbers of its own; one episode at a time opens its speed, and is sent to the episode', async () => {
+    const ep = (n: number, rate: Partial<AdminRate> = {}) => ({ id: `${n}`.repeat(32), seasonNumber: 1, number: n, name: `الحلقة ${n}`, download: { own: 'inherit' as const, effective: true, blocked: null }, downloadRate: { ...RATE, bytesPerSecond: 1_048_576, seconds: 300, ...rate } });
+    title = {
+      ...title, name: 'باب الحارة', kind: 'series', files: [],
+      download: { own: 'on', inherited: false, effective: true, blocked: null },
+      downloadRate: { own: { mode: 'ratio', value: 100 }, effective: { mode: 'ratio', value: 100, from: 'title' }, bytesPerSecond: null, seconds: null },
+      episodes: [ep(1, { effective: { mode: 'ratio', value: 100, from: 'title' }, bytesPerSecond: 116_508, seconds: 2701 }), ep(2, { own: { mode: 'fixed', value: 0 }, effective: { mode: 'fixed', value: 0, from: 'episode' }, bytesPerSecond: null, seconds: null })],
+    };
+    const box = await openFix();
+    expect(within(within(box).getByRole('form', { name: 'سرعة تحميل «باب الحارة»' })).getByTestId('rate-now').textContent).toBe('يسري الآن: 100% من مدة الفيديو (إعداده الخاص)');
+    expect(within(box).getByText(/حلقة بعينها تخالف المسلسل \(حلقتان، منها 1 بإعداد خاص\)/)).toBeTruthy(); // the second differs in its speed
+    const rows = within(within(box).getByRole('list', { name: 'حلقات «باب الحارة»' })).getAllByRole('listitem');
+    const first = within(rows[0] as HTMLElement).getByRole('button', { name: 'سرعة م1 ح1 · الحلقة 1' });
+    expect([first.textContent, within(rows[1] as HTMLElement).getByRole('button', { name: 'سرعة م1 ح2 · الحلقة 2' }).textContent]).toEqual(['السرعة', 'سرعة خاصة']);
+    expect(within(box).queryByRole('form', { name: /سرعة تحميل م1/ })).toBeNull();
+    fireEvent.click(first);
+    const form = within(rows[0] as HTMLElement).getByRole('form', { name: 'سرعة تحميل م1 ح1 · الحلقة 1' });
+    expect((within(form).getByRole('combobox') as HTMLSelectElement).options[0]?.textContent).toBe('تتبع المسلسل');
+    expect(within(form).getByTestId('rate-now').textContent).toBe('يسري الآن: 100% من مدة الفيديو (من العمل) · 114 كيلوبايت/ث · يكتمل في 45 دقيقة');
+    fireEvent.change(within(form).getByRole('combobox'), { target: { value: 'fixed' } });
+    fireEvent.change(within(form).getByRole('spinbutton'), { target: { value: '2' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ السرعة' }));
+    await waitFor(() => expect(posts().at(-1)).toEqual({ method: 'PUT', url: `/api/admin/episodes/${'1'.repeat(32)}/download`, body: { downloadRate: { mode: 'fixed', value: 2 } } }));
+    expect((await screen.findByRole('status')).textContent).toContain('حُفظت سرعة التحميل لـ«م1 ح1 · الحلقة 1».');
+    // the other episode: no cap, nothing to measure; opening it closes the first
+    fireEvent.click(screen.getByRole('button', { name: 'سرعة م1 ح2 · الحلقة 2' }));
+    expect(screen.queryByRole('form', { name: 'سرعة تحميل م1 ح1 · الحلقة 1' })).toBeNull();
+    expect(within(screen.getByRole('form', { name: 'سرعة تحميل م1 ح2 · الحلقة 2' })).getByTestId('rate-now').textContent).toBe('يسري الآن: بلا حد (إعداده الخاص)');
+    fireEvent.click(screen.getByRole('button', { name: 'سرعة م1 ح2 · الحلقة 2' }));
+    expect(screen.queryByRole('form', { name: /سرعة تحميل م1/ })).toBeNull();
+  });
+
+  it('T110: what was typed and not saved does not follow the owner to another title, nor survive a save from elsewhere', () => {
+    const dl: TitleDownloadState = { own: 'inherit', inherited: false, effective: false, blocked: null };
+    const panel = (id: string, name: string, rate: AdminRate) => <TitleDownload id={id} name={name} series={false} download={dl} downloadRate={rate} episodes={[]} busy={false} run={() => {}} />;
+    const { rerender } = render(panel(FILM, 'الرسالة', RATE));
+    fireEvent.change(screen.getByRole('combobox', { name: 'سرعة تحميل «الرسالة»' }), { target: { value: 'fixed' } });
+    expect(screen.getByTestId('rate-now').textContent).toContain('لم يُحفظ التغيير بعد');
+    // another title, with the same saved policy: its own form, nothing typed in it
+    rerender(panel(EP, 'عمر المختار', RATE));
+    expect((screen.getByRole('combobox', { name: 'سرعة تحميل «عمر المختار»' }) as HTMLSelectElement).value).toBe('inherit');
+    expect(screen.getByTestId('rate-now').textContent).not.toContain('لم يُحفظ');
+    // the same title after its policy changed on the server: the form starts from the new one
+    fireEvent.change(screen.getByRole('combobox', { name: 'سرعة تحميل «عمر المختار»' }), { target: { value: 'fixed' } });
+    rerender(panel(EP, 'عمر المختار', { ...RATE, own: { mode: 'ratio', value: 30 }, effective: { mode: 'ratio', value: 30, from: 'title' } }));
+    expect((screen.getByRole('combobox', { name: 'سرعة تحميل «عمر المختار»' }) as HTMLSelectElement).value).toBe('ratio');
+    expect((screen.getByRole('spinbutton', { name: 'سرعة تحميل «عمر المختار»: النسبة' }) as HTMLInputElement).value).toBe('30');
   });
 
   it('none: said so; helpers', async () => {

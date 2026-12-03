@@ -140,7 +140,7 @@ describe('the form', () => {
     expect(screen.getByText(/تغييرات لم تُحفظ: سقف سرعة المشاهدة$/)).toBeTruthy();
     fireEvent.change(agentsBox(), { target: { value: 'wget\n  idm/ \n\nFDM/' } });
     fireEvent.click(saveBtn());
-    expect((await within(form()).findByRole('status')).textContent).toContain('حُفظ');
+    await waitFor(() => expect(within(form()).getByRole('status').textContent).toContain('حُفظ')); // in the form as it is now: it starts again after a save
     expect(puts()).toEqual([{ url: '/api/admin/settings', method: 'PUT', body: { changes: { 'stream.rate_max_kbps': 3072, 'stream.blocked_agents': ['wget', 'idm/', 'FDM/'] } } }]);
     const log = await screen.findByRole('table');
     expect(within(log).getByText('سقف سرعة المشاهدة')).toBeTruthy();
@@ -150,6 +150,9 @@ describe('the form', () => {
     expect((agentsBox() as HTMLTextAreaElement).value).toBe('wget\nidm/\nfdm/');
     expect(screen.queryByText(/تغييرات لم تُحفظ/)).toBeNull();
     expect(saveBtn().disabled).toBe(true);
+    // "saved" outlives the form starting again (it used to be gone as soon as it showed)
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(form()).getByRole('status').textContent).toContain('حُفظ');
   });
 
   it('a field the server refuses: the reason under that field, nothing saved, the values as typed', async () => {
@@ -262,3 +265,95 @@ describe('maintenance (T072)', () => {
     expect((await within(box()).findByRole('alert')).textContent).toContain('line breaks are fine');
   });
 });
+
+describe('T110: the general download speed (FR-1504, contract 6.4)', () => {
+  const DL_META = {
+    'dl.rate_mode': { default: 'fixed', min: null, max: null, unit: null, reload: false, since: null },
+    'dl.rate_mbps': { default: 1, min: 0, max: 100, unit: 'MB/s', reload: false, since: null },
+    'dl.rate_percent': { default: 50, min: 5, max: 200, unit: '%', reload: false, since: null },
+    'dl.ratio_max_mbps': { default: 4, min: 0, max: 100, unit: 'MB/s', reload: false, since: null },
+    'dl.conn_per_client': { default: 1, min: 1, max: 6, unit: 'connections', reload: true, since: null },
+  };
+  beforeEach(() => {
+    Object.assign(META, DL_META);
+    values = { ...values, 'dl.rate_mode': 'fixed', 'dl.rate_mbps': 1, 'dl.rate_percent': 50, 'dl.ratio_max_mbps': 4, 'dl.conn_per_client': 1 };
+  });
+  afterEach(() => {
+    for (const k of Object.keys(DL_META)) delete (META as Record<string, unknown>)[k];
+  });
+  const group = () => screen.getByRole('group', { name: 'تحميل الفيديوهات' });
+  const dl = (label: RegExp) => within(group()).getByLabelText(label) as HTMLInputElement;
+  const mode = () => within(group()).getByRole('combobox', { name: 'سياسة سرعة التحميل' }) as HTMLSelectElement;
+  const example = () => within(group()).getByTestId('dl-example').textContent;
+
+  it('its own group: the mode, the fixed speed, the percentage with its quick choices, the ceiling, the downloads at a time, and a worked example', async () => {
+    await open();
+    expect(mode().value).toBe('fixed');
+    expect([...mode().options].map((o) => [o.value, o.textContent])).toEqual([['fixed', 'سرعة ثابتة'], ['ratio', 'نسبة من مدة الفيديو']]);
+    expect(dl(/السرعة الثابتة لكل مشترك/).value).toBe('1');
+    expect(dl(/النسبة من مدة الفيديو/).value).toBe('50');
+    expect(dl(/أقصى سرعة لوضع النسبة/).value).toBe('4');
+    expect(dl(/التحميلات في الوقت نفسه لكل مشترك/).value).toBe('1');
+    expect(within(group()).getAllByText('0–100 ميجابايت/ث')).toHaveLength(2);
+    expect(within(group()).getByText('5–200 %')).toBeTruthy();
+    expect(within(group()).getByText('تغييره يعيد تحميل Nginx دون قطع المشاهدات.')).toBeTruthy();
+    const quick = within(within(group()).getByRole('group', { name: 'نسب سريعة' })).getAllByRole('button');
+    expect(quick.map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([['100%', 'false'], ['50%', 'true'], ['30%', 'false'], ['25%', 'false'], ['20%', 'false']]);
+    expect(example()).toBe('مثال بما في الحقول الآن: سرعة ثابتة 1 ميجابايت/ث: فيلم ساعتان بحجم 1.5 جيجابايت يُحمَّل بسرعة 1 ميجابايت/ث ويكتمل في 26 دقيقة.');
+    expect(saveBtn().disabled).toBe(true);
+  });
+
+  it('the example follows the fields as they are typed; one save sends only what changed, the mode included', async () => {
+    await open();
+    fireEvent.change(mode(), { target: { value: 'ratio' } });
+    expect(example()).toContain('50% من مدة الفيديو: فيلم ساعتان بحجم 1.5 جيجابايت يُحمَّل بسرعة 437 كيلوبايت/ث ويكتمل في ساعة.');
+    fireEvent.click(within(group()).getByRole('button', { name: '25%' }));
+    expect(dl(/النسبة من مدة الفيديو/).value).toBe('25');
+    expect(example()).toContain('25% من مدة الفيديو');
+    expect(example()).toContain('ويكتمل في 30 دقيقة');
+    fireEvent.change(dl(/النسبة من مدة الفيديو/), { target: { value: '5' } });
+    expect(example()).toContain('بسرعة 4 ميجابايت/ث'); // the ceiling
+    fireEvent.change(dl(/أقصى سرعة لوضع النسبة/), { target: { value: '0' } });
+    expect(example()).toContain('بسرعة 4.27 ميجابايت/ث');
+    fireEvent.change(dl(/التحميلات في الوقت نفسه لكل مشترك/), { target: { value: '2' } });
+    expect(example()).toContain('(لكل تحميل من 2 في الوقت نفسه)');
+    // a field emptied while typing: the example keeps the saved value, and nothing can be sent
+    fireEvent.change(dl(/أقصى سرعة لوضع النسبة/), { target: { value: '' } });
+    expect(example()).toContain('بسرعة 2 ميجابايت/ث'); // the saved ceiling of 4, shared by 2
+    fireEvent.change(dl(/أقصى سرعة لوضع النسبة/), { target: { value: '0' } });
+    expect(screen.getByText(/تغييرات لم تُحفظ: .*سياسة سرعة التحميل/)).toBeTruthy();
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ changes: { 'dl.rate_percent': 5, 'dl.ratio_max_mbps': 0, 'dl.conn_per_client': 2, 'dl.rate_mode': 'ratio' } });
+    // the form starts again from what was saved, and still says that it was saved
+    await waitFor(() => expect(saveBtn().disabled).toBe(true));
+    expect(mode().value).toBe('ratio');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(form()).getByRole('status').textContent).toContain('حُفظ. يسري على الطلبات الجديدة فوراً');
+    const log = await screen.findByRole('table');
+    expect(within(log).getByText('سياسة سرعة التحميل')).toBeTruthy();
+    expect(within(log).getByText(/→ نسبة من مدة الفيديو$/)).toBeTruthy(); // the mode by its name, not "ratio"
+  });
+
+  it('the fixed speed alone, by tenths; 0 means no cap', async () => {
+    await open();
+    fireEvent.change(dl(/السرعة الثابتة لكل مشترك/), { target: { value: '2.5' } });
+    expect(example()).toContain('سرعة ثابتة 2.5 ميجابايت/ث');
+    fireEvent.change(dl(/السرعة الثابتة لكل مشترك/), { target: { value: '0' } });
+    expect(example()).toContain('يُحمَّل بلا حد للسرعة.');
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ changes: { 'dl.rate_mbps': 0 } });
+  });
+
+  it('a server that does not know these keys yet: no group, and the rest of the page saves as before', async () => {
+    for (const k of Object.keys(DL_META)) delete values[k];
+    await open();
+    expect(screen.queryByRole('group', { name: 'تحميل الفيديوهات' })).toBeNull();
+    fireEvent.change(field('سقف سرعة المشاهدة'), { target: { value: '3072' } });
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ changes: { 'stream.rate_max_kbps': 3072 } });
+  });
+});
+

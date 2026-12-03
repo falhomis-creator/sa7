@@ -128,7 +128,7 @@ interface FileRow {
 const MP3_BITRATE = 192_000;
 const SUB_FILE = /^(\d{1,4})\.(vtt|srt)$/;
 
-const REFUSAL: Record<BlockedReason, { status: number; text: string }> = {
+export const REFUSAL: Record<BlockedReason, { status: number; text: string }> = {
   bad_grant: { status: 403, text: 'forbidden' },
   expired: { status: 410, text: 'expired' },
   ip_mismatch: { status: 403, text: 'forbidden' },

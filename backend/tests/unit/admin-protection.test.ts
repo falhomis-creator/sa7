@@ -76,7 +76,13 @@ describe('GET /api/admin/settings', () => {
     expect(b.meta['matches.enabled']).toMatchObject({ since: null }); // T101
     expect(b.meta['trending.min_devices']).toMatchObject({ since: null }); // T105
     expect(b.meta['suggest.min_rating']).toMatchObject({ since: null }); // T107
-    expect(b.meta['dl.rate_kbps']).toMatchObject({ since: 'T109' });
+    // T110: the general download speed; no key waits for a task any more
+    expect(b.values).toMatchObject({ 'dl.rate_mode': 'fixed', 'dl.rate_mbps': 1, 'dl.rate_percent': 50, 'dl.ratio_max_mbps': 4, 'dl.conn_per_client': 1 });
+    expect(b.meta['dl.rate_mbps']).toEqual({ default: 1, min: 0, max: 100, unit: 'MB/s', reload: false, since: null });
+    expect(b.meta['dl.conn_per_client']).toMatchObject({ default: 1, reload: true });
+    expect(Object.keys(b.values)).not.toContain('dl.rate_kbps');
+    expect(Object.keys(b.values)).not.toContain('dl.allowed_exts');
+    expect(Object.values(b.meta as Record<string, { since: string | null }>).every((m) => m.since === null)).toBe(true);
   });
 
   it('a stored value that is no longer valid shows (and runs) the default', async () => {
@@ -133,7 +139,19 @@ describe('PUT /api/admin/settings', () => {
       ['maintenance.enabled', true], // the maintenance files are not managed by this test backend
       ['trending.min_devices', 0],
       ['suggest.min_rating', 10.5],
-      ['dl.rate_kbps', 512], // not in use before story 10
+      ['dl.rate_kbps', 512], // gone with T110
+      ['dl.allowed_exts', ['.apk']],
+      ['dl.rate_mode', 'smart'],
+      ['dl.rate_mode', 1],
+      ['dl.rate_mbps', -0.1],
+      ['dl.rate_mbps', 100.1],
+      ['dl.rate_mbps', 0.05],
+      ['dl.rate_mbps', '1'],
+      ['dl.rate_percent', 4],
+      ['dl.rate_percent', 201],
+      ['dl.rate_percent', 33.5],
+      ['dl.ratio_max_mbps', 101],
+      ['dl.ratio_max_mbps', -1],
       ['nope', 1],
       ['constructor', 1],
     ];
@@ -149,7 +167,6 @@ describe('PUT /api/admin/settings', () => {
     expect(audit().map((a) => [a.key, a.result])).toEqual(bad.map(([k]) => [k, 'rejected']));
     expect(audit().find((a) => a.key === 'stream.conn_per_client')?.message).toContain('nginx is not managed');
     expect(audit().find((a) => a.key === 'maintenance.enabled')?.message).toContain('maintenance files are not managed');
-    expect(audit().find((a) => a.key === 'dl.rate_kbps')?.message).toContain('T109');
   });
 
   it('one bad value refuses the whole save; the good keys are logged as not saved (m2)', async () => {

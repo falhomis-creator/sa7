@@ -114,7 +114,7 @@ export interface Playable {
   /** The episode's season, for the season list in VLC (T088). */
   seasonJf: string | null;
 }
-interface FileRow extends MediaFileColumns {
+export interface FileRow extends MediaFileColumns {
   id: number;
   jf_source_id: string;
   jf_item_id: string;
@@ -124,7 +124,7 @@ interface FileRow extends MediaFileColumns {
   duration_s: number | null;
 }
 
-function findPlayable(db: Db, id: string, nowS: number): Playable | null {
+export function findPlayable(db: Db, id: string, nowS: number): Playable | null {
   const title = db
     .prepare(`SELECT t.id, t.jf_id, t.name, t.kind, t.runtime_s FROM titles t ${VISIBLE_JOINS} WHERE t.jf_id = ? AND ${VISIBLE_SQL}`)
     .get(id, nowS) as { id: number; jf_id: string; name: string; kind: TitleKind; runtime_s: number | null } | undefined;
@@ -154,7 +154,7 @@ function findPlayable(db: Db, id: string, nowS: number): Playable | null {
 const FILE_COLUMNS =
   'id, jf_source_id, jf_item_id, file_name, nas_path, bitrate, duration_s, container, video_codec, bit_depth, streams_known, audio_tracks, subtitle_tracks';
 
-function filesOf(db: Db, p: Playable): FileRow[] {
+export function filesOf(db: Db, p: Playable): FileRow[] {
   return (
     p.episodeId === null
       ? db.prepare(`SELECT ${FILE_COLUMNS} FROM media_files WHERE title_id = ? AND episode_id IS NULL ORDER BY version_index`).all(p.titleId)
@@ -171,7 +171,7 @@ function nextEpisode(db: Db, p: Playable): { id: string; name: string } | null {
 }
 
 /** "المسلسل - الحلقة 4" for an episode; the title's own name otherwise. */
-export function displayName(p: Playable): string {
+export function displayName(p: Pick<Playable, 'titleName' | 'episodeId' | 'episodeName' | 'episodeNo'>): string {
   if (p.episodeId === null) return p.titleName;
   const ep = p.episodeName?.trim() || (p.episodeNo !== null ? `الحلقة ${p.episodeNo}` : '');
   return ep ? `${p.titleName} - ${ep}` : p.titleName;

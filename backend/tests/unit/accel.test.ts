@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accelHeaders, contentTypeFor, jfStaticUri, nasAccelUri, splitNasPath } from '../../src/stream/accel.js';
+import { accelHeaders, contentTypeFor, dlAccelUri, downloadFileName, jfStaticUri, nasAccelUri, splitNasPath } from '../../src/stream/accel.js';
 
 const NAS = '192.168.50.233';
 
@@ -50,7 +50,25 @@ describe('accelHeaders', () => {
     });
   });
   it('adds Content-Disposition for downloads', () => {
-    const h = accelHeaders({ uri: '/_dlr/1/a', rate: 1, burst: 0, contentType: 'application/octet-stream', downloadName: 'برنامج 1.exe' });
-    expect(h['Content-Disposition']).toBe("attachment; filename*=UTF-8''%D8%A8%D8%B1%D9%86%D8%A7%D9%85%D8%AC%201.exe");
+    const h = accelHeaders({ uri: '/_dln/s/a.mkv', rate: 1, burst: 0, contentType: 'video/x-matroska', downloadName: 'الرسالة 1.mkv' });
+    expect(h['Content-Disposition']).toBe("attachment; filename*=UTF-8''%D8%A7%D9%84%D8%B1%D8%B3%D8%A7%D9%84%D8%A9%201.mkv");
+    // the characters encodeURIComponent leaves as they are and a header parser may not take
+    expect(accelHeaders({ uri: '/x', rate: 0, burst: 0, contentType: 'x/y', downloadName: "It's (2010).mkv" })['Content-Disposition']).toBe("attachment; filename*=UTF-8''It%27s%20%282010%29.mkv");
+    // without a name: no header at all (viewing answers)
+    expect(accelHeaders({ uri: '/x', rate: 0, burst: 0, contentType: 'x/y' })).not.toHaveProperty('Content-Disposition');
+  });
+  it('T110: the download path of a NAS file, in its own location', () => {
+    expect(dlAccelUri('\\\\192.168.50.233\\sa7-02\\الافلام\\a b.mkv', '192.168.50.233')).toBe('/_dln/sa7-02/%D8%A7%D9%84%D8%A7%D9%81%D9%84%D8%A7%D9%85/a%20b.mkv');
+    expect(dlAccelUri('\\\\10.0.0.9\\sa7-02\\a.mkv', '192.168.50.233')).toBeNull();
+    expect(dlAccelUri('D:\\a.mkv', '192.168.50.233')).toBeNull();
+  });
+  it('T110: the name a download is saved under: the title, cleaned, with the file\'s extension', () => {
+    expect(downloadFileName('باب الحارة - الحلقة 4', 'MKV')).toBe('باب الحارة - الحلقة 4.mkv');
+    expect(downloadFileName('  A/B\\C: "D" <E> |F| ?*  ', 'mp4')).toBe('ABC D E F.mp4');
+    expect(downloadFileName('...hidden', 'avi')).toBe('hidden.avi');
+    expect(downloadFileName('tab\there\u0000', 'rmvb')).toBe('tabhere.rmvb');
+    expect(downloadFileName('a   b', 'm p.4')).toBe('a b.mp4');
+    expect(downloadFileName('///', '')).toBe('video.bin');
+    expect(downloadFileName('ن'.repeat(300), 'mkv')).toBe(`${'ن'.repeat(120)}.mkv`);
   });
 });

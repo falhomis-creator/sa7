@@ -12,6 +12,8 @@ import { migrate } from '../../src/db/migrate.js';
 const NOW = 1_796_083_200; // 2026-12-01T00:00:00Z
 const hex = (n: number, p = 'a') => `${p}${n.toString(16).padStart(31, '0')}`;
 const PW = 'كلمة-سر-طويلة 2026';
+/** T110: no speed policy of its own, so the general setting applies (download-serve.test.ts has the rest). */
+const NO_RATE = { downloadRate: { mode: 'inherit', value: null }, downloadRateEffective: { mode: 'fixed', value: 1, from: 'global' } };
 
 /**
  * Tabs from the migration: 1 أفلام, 2 مسلسلات, 3 منوعات, 4 صوتيات.
@@ -84,10 +86,10 @@ describe('GET /api/admin/sections', () => {
   it('every tab and every section, whatever the status, in order, with what the owner needs to decide', async () => {
     const b = await list();
     expect(b.tabs).toEqual([
-      { id: 1, name: 'أفلام', icon: 'film', visible: true, sortOrder: 1, download: false },
-      { id: 2, name: 'مسلسلات', icon: 'tv', visible: true, sortOrder: 2, download: false },
-      { id: 3, name: 'منوعات', icon: 'sparkles', visible: true, sortOrder: 3, download: false },
-      { id: 4, name: 'صوتيات', icon: 'music', visible: true, sortOrder: 4, download: false },
+      { id: 1, name: 'أفلام', icon: 'film', visible: true, sortOrder: 1, download: false, ...NO_RATE },
+      { id: 2, name: 'مسلسلات', icon: 'tv', visible: true, sortOrder: 2, download: false, ...NO_RATE },
+      { id: 3, name: 'منوعات', icon: 'sparkles', visible: true, sortOrder: 3, download: false, ...NO_RATE },
+      { id: 4, name: 'صوتيات', icon: 'music', visible: true, sortOrder: 4, download: false, ...NO_RATE },
     ]);
     expect(b.sections.map((s) => [s.id, s.status, s.itemCount])).toEqual([
       [1, 'active', 2],
@@ -100,6 +102,7 @@ describe('GET /api/admin/sections', () => {
       id: 1, jfName: 'أفلام عربية', displayName: null, icon: null, kind: 'movies', tabId: 1, sortOrder: 1, status: 'active',
       langBadge: null, homeRow: true, trendingExcluded: false, itemCount: 2, collectionType: 'movies', lastSyncedAt: '2026-12-01T00:00:00.000Z',
       download: 'inherit', // T109: follows its tab, and every tab starts off (download-permission.test.ts)
+      ...NO_RATE,
     });
   });
 });
@@ -254,7 +257,7 @@ describe('tabs', () => {
   it('add: at the end, 201; the name must be new, 1-30 letters', async () => {
     const r = await admin('POST', '/api/admin/tabs', { name: ' مسرحيات ', icon: 'theater' });
     expect(r.statusCode).toBe(201);
-    expect(r.json()).toEqual({ id: 5, name: 'مسرحيات', icon: 'theater', visible: true, sortOrder: 5, download: false });
+    expect(r.json()).toEqual({ id: 5, name: 'مسرحيات', icon: 'theater', visible: true, sortOrder: 5, download: false, ...NO_RATE });
     for (const body of [{ name: 'أفلام' }, { name: '   ' }, { name: 'ت'.repeat(31) }, { name: 'x', icon: 'nope' }, {}, { name: 'x', extra: 1 }]) {
       expect((await admin('POST', '/api/admin/tabs', body)).statusCode, JSON.stringify(body)).toBe(422);
     }
@@ -266,7 +269,7 @@ describe('tabs', () => {
     const etag = String(first.headers.etag);
     expect((await phone('/api/sections', { 'if-none-match': etag })).statusCode).toBe(304);
     const r = await admin('PUT', '/api/admin/tabs/1', { name: 'سينما', icon: 'star' });
-    expect(r.json()).toEqual({ id: 1, name: 'سينما', icon: 'star', visible: true, sortOrder: 1, download: false });
+    expect(r.json()).toEqual({ id: 1, name: 'سينما', icon: 'star', visible: true, sortOrder: 1, download: false, ...NO_RATE });
     const after = await phone('/api/sections', { 'if-none-match': etag });
     expect(after.statusCode).toBe(200);
     expect(after.json().tabs[0]).toMatchObject({ id: 1, name: 'سينما', icon: 'star' });

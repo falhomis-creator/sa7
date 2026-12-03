@@ -52,6 +52,15 @@ export function nasAccelUri(nasPath: string, nasHost: string): string | null {
   return s ? `/_nas/${s.share}/${s.parts.map(encodeURIComponent).join('/')}` : null;
 }
 
+/**
+ * The same file for the "تحميل" button (T110): /_dln/ reads the NAS like /_nas/, but counts its
+ * connections in its own zone (sa7_dl), so a download never takes a viewing's place nor the reverse.
+ */
+export function dlAccelUri(nasPath: string, nasHost: string): string | null {
+  const s = splitNasPath(nasPath, nasHost);
+  return s ? `/_dln/${s.share}/${s.parts.map(encodeURIComponent).join('/')}` : null;
+}
+
 /** Internal nginx path for the original file through Jellyfin (files without a usable NAS path). */
 export function jfStaticUri(itemId: string, sourceId: string): string {
   return `/_jf/Videos/${encodeURIComponent(itemId)}/stream?static=true&mediaSourceId=${encodeURIComponent(sourceId)}`;
@@ -64,9 +73,32 @@ export interface AccelAnswer {
   /** Bytes sent before the cap starts. */
   burst: number;
   contentType: string;
-  /** Downloads only: file name for Content-Disposition. */
+  /** Downloads only: file name for Content-Disposition (downloadFileName() makes one a phone can save). */
   downloadName?: string;
 }
+
+/**
+ * "المسلسل - الحلقة 4.mkv": the title as the subscriber reads it, with the file's extension, as a
+ * name any phone or computer can save. Characters no file system takes are dropped, never the
+ * name of the file on the NAS (contract 2).
+ */
+export function downloadFileName(title: string, ext: string): string {
+  const base =
+    [...title.normalize('NFC')]
+      .filter((c) => c.charCodeAt(0) > 31 && c.charCodeAt(0) !== 127)
+      .join('')
+      .replace(/[/\\:*?"<>|]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^\.+/, '')
+      .slice(0, 120)
+      .trim() || 'video';
+  const e = ext.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin';
+  return `${base}.${e}`;
+}
+
+/** RFC 5987 value: encodeURIComponent leaves ' ( ) * as they are, and a header parser may not. */
+const headerValue = (s: string): string => encodeURIComponent(s).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
 /** The headers of the empty 200 answer (contract 5.3). */
 export function accelHeaders(a: AccelAnswer): Record<string, string> {
@@ -77,6 +109,6 @@ export function accelHeaders(a: AccelAnswer): Record<string, string> {
     'Content-Type': a.contentType,
     'Cache-Control': 'private',
   };
-  if (a.downloadName !== undefined) h['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(a.downloadName)}`;
+  if (a.downloadName !== undefined) h['Content-Disposition'] = `attachment; filename*=UTF-8''${headerValue(a.downloadName)}`;
   return h;
 }

@@ -12,6 +12,7 @@ import { vlcRoutes, type VlcDeps } from './apps/vlc.js';
 import { catalogRoutes } from './catalog/routes.js';
 import { searchRoutes } from './catalog/search.js';
 import { playRoutes, type PlayDeps } from './playback/routes.js';
+import { downloadRoutes, type DownloadDeps } from './downloads/serve.js';
 import { PolicyCache, streamRoutes, type StreamDeps } from './stream/authorize.js';
 import { adminAuthRoutes, type AdminDeps } from './admin/auth.js';
 import { adminSectionRoutes } from './admin/sections.js';
@@ -56,6 +57,8 @@ export interface AppDeps {
   grantSecret?: string;
   /** Test hooks for /s/ (clock, settings, burst memory, refusal log). */
   stream?: Omit<StreamDeps, 'db' | 'grantSecret' | 'nasHost'>;
+  /** T110: test hooks for POST /api/download (the look at the NAS, the limiter). */
+  download?: Partial<Pick<DownloadDeps, 'fileCheck' | 'limiter'>>;
   /** Route b sessions (T043) and test hooks for POST /api/play. */
   play?: Partial<Omit<PlayDeps, 'db' | 'grantSecret' | 'nasHost' | 'policy'>>;
   logger?: FastifyServerOptions['logger'];
@@ -207,6 +210,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   if (d.grantSecret) {
     streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy, blocked });
     playRoutes(app, { remux: null, now: d.stream?.now, ...d.play, db: d.db, grantSecret: d.grantSecret, nasHost, policy, hash });
+    downloadRoutes(app, { now: d.stream?.now, ...d.download, db: d.db, grantSecret: d.grantSecret, nasHost, policy, blocked });
   }
 
   return app;

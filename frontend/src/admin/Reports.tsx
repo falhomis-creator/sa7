@@ -15,7 +15,7 @@ import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { duration } from '../lib/format';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
-import { TitleDownload, type AdminEpisode, type TitleDownloadState } from './TitleDownload';
+import { TitleDownload, type AdminEpisode, type AdminRate, type TitleDownloadState } from './TitleDownload';
 
 export type ReportKind = 'no_audio' | 'subtitles' | 'not_playing' | 'stutter' | 'wrong_file' | 'other';
 export interface ReportItem {
@@ -61,6 +61,8 @@ export interface AdminTitle {
   openReports: number;
   /** T109: the title's download permission; `episodes` for a series, [] for anything else. */
   download: TitleDownloadState;
+  /** T110: its speed policy, what applies and the numbers of its first file. */
+  downloadRate: AdminRate;
   episodes: AdminEpisode[];
 }
 
@@ -286,7 +288,7 @@ export function TitleFix({ id, busy, run }: { id: string; busy: boolean; run: Ru
         )}
         {t.section.status !== 'active' && <span className="text-xs text-warn">قسمه غير ظاهر للمشتركين أصلاً.</span>}
       </div>
-      <TitleDownload id={id} name={t.name} series={t.kind === 'series'} download={t.download} episodes={t.episodes} busy={busy} run={run} />
+      <TitleDownload id={id} name={t.name} series={t.kind === 'series'} download={t.download} downloadRate={t.downloadRate} episodes={t.episodes} busy={busy} run={run} />
       {t.files.length > 0 && (
         <ul className="space-y-0.5 text-xs text-faint" aria-label="ملفاته">
           {t.files.map((f) => (

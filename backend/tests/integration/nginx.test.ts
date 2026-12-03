@@ -144,7 +144,6 @@ describe.skipIf(!NGINX)('nginx.conf with a real nginx', () => {
       liveDir: path.join(root, 'live'),
       streamConn: 3,
       dlConn: 2,
-      downloadFolders: [],
       jellyfinToken: TOKEN,
     });
     for (const [name, text] of files) writeFileSync(path.join(root, 'nginx/conf', name), text);

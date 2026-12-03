@@ -5,15 +5,17 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { groupSections, moveSection, sectionDownloads, type AdminSection, type AdminTab } from '../src/admin/Sections';
+import { generalRate, groupSections, moveSection, sectionDownloads, sectionRate, type AdminSection, type AdminTab } from '../src/admin/Sections';
 import { routes } from '../src/app/router';
 import { makeQueryClient } from '../src/lib/queryClient';
 import { ICON_NAMES } from '../src/lib/sectionIcons';
 
-const tab = (id: number, name: string, sortOrder: number, o: Partial<AdminTab> = {}): AdminTab => ({ id, name, icon: null, visible: true, sortOrder, download: false, ...o });
+/** T110: no policy of its own: the general 1 MB/s applies. */
+const NO_RATE = { downloadRate: { mode: 'inherit', value: null }, downloadRateEffective: { mode: 'fixed', value: 1, from: 'global' } } as const;
+const tab = (id: number, name: string, sortOrder: number, o: Partial<AdminTab> = {}): AdminTab => ({ id, name, icon: null, visible: true, sortOrder, download: false, ...NO_RATE, ...o });
 const sec = (id: number, jfName: string, tabId: number | null, sortOrder: number, o: Partial<AdminSection> = {}): AdminSection => ({
   id, jfName, displayName: null, icon: null, kind: 'movies', tabId, sortOrder, status: 'active', langBadge: null, homeRow: true,
-  trendingExcluded: false, itemCount: 12, collectionType: 'movies', lastSyncedAt: null, download: 'inherit', ...o,
+  trendingExcluded: false, itemCount: 12, collectionType: 'movies', lastSyncedAt: null, download: 'inherit', ...NO_RATE, ...o,
 });
 
 interface Call {
@@ -399,3 +401,112 @@ describe('T109: the download permission of tabs and sections (FR-1503, contract 
     await waitFor(() => expect(row(1).textContent).not.toContain('يُحمَّل'));
   });
 });
+
+describe('T110: the download speed policy of tabs and sections (FR-1504, contract 6.2)', () => {
+  const HALF = { downloadRate: { mode: 'ratio', value: 50 }, downloadRateEffective: { mode: 'ratio', value: 50, from: 'tab' } } as const;
+
+  it('helpers: what a section gets, and where the general setting is read from', () => {
+    const general = { mode: 'fixed', value: 1, from: 'global' } as const;
+    expect(sectionRate({ mode: 'inherit', value: null }, HALF, general)).toEqual(HALF.downloadRateEffective);
+    expect(sectionRate({ mode: 'inherit', value: null }, null, general)).toEqual(general);
+    expect(sectionRate({ mode: 'inherit', value: null }, null, null)).toBeNull();
+    expect(sectionRate({ mode: 'fixed', value: 2 }, HALF, general)).toEqual({ mode: 'fixed', value: 2, from: 'section' });
+    expect(generalRate(data)).toEqual(general);
+    expect(generalRate({ tabs: [tab(1, 'a', 1, HALF)], sections: [sec(1, 'x', 1, 1, { downloadRateEffective: HALF.downloadRateEffective })] })).toBeNull();
+  });
+
+  it('a tab: follows the general setting; a share of the length with a quick choice, sent with nothing else', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل تبويب أفلام' }));
+    const form = screen.getByRole('form', { name: 'تعديل تبويب أفلام' });
+    const select = within(form).getByRole('combobox', { name: 'سرعة التحميل لتبويب أفلام' }) as HTMLSelectElement;
+    expect(select.value).toBe('inherit');
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([['inherit', 'يتبع الإعداد العام'], ['fixed', 'سرعة ثابتة'], ['ratio', 'نسبة من مدة الفيديو']]);
+    expect(within(form).getByTestId('tab-rate-result').textContent).toBe('يسري الآن: سرعة ثابتة 1 ميجابايت/ث (من الإعداد العام)');
+    fireEvent.change(select, { target: { value: 'ratio' } });
+    expect((within(form).getByRole('spinbutton', { name: 'سرعة التحميل لتبويب أفلام: النسبة' }) as HTMLInputElement).value).toBe('50');
+    fireEvent.click(within(form).getByRole('button', { name: '30%' }));
+    expect(within(form).getByTestId('tab-rate-result').textContent).toBe('يسري الآن: 30% من مدة الفيديو (إعداده الخاص)');
+    expect(changes()).toEqual([]);
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ' }));
+    await waitFor(() => expect(changes()).toHaveLength(1));
+    expect(changes()[0]).toEqual({ url: '/api/admin/tabs/1', method: 'PUT', admin: '1', body: { downloadRate: { mode: 'ratio', value: 30 } } });
+  });
+
+  it('a tab: a fixed speed; a value out of range is said and not sent; back to following', async () => {
+    data.tabs = data.tabs.map((t) => (t.id === 1 ? { ...t, ...HALF } : t));
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل تبويب أفلام' }));
+    const form = screen.getByRole('form', { name: 'تعديل تبويب أفلام' });
+    const select = within(form).getByRole('combobox', { name: 'سرعة التحميل لتبويب أفلام' }) as HTMLSelectElement;
+    expect(select.value).toBe('ratio');
+    expect(within(form).getByRole('button', { name: '50%' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.change(select, { target: { value: 'fixed' } });
+    const speed = within(form).getByRole('spinbutton', { name: 'سرعة التحميل لتبويب أفلام: ميجابايت في الثانية' }) as HTMLInputElement;
+    fireEvent.change(speed, { target: { value: '500' } });
+    expect(within(form).getByRole('alert').textContent).toContain('من 0.1 إلى 100');
+    expect((within(form).getByRole('button', { name: 'حفظ' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(form);
+    expect(changes()).toEqual([]);
+    fireEvent.change(speed, { target: { value: '0' } });
+    expect(within(form).getByTestId('tab-rate-result').textContent).toBe('يسري الآن: بلا حد (إعداده الخاص)');
+    fireEvent.change(select, { target: { value: 'inherit' } });
+    // the other tabs still follow the general setting, so the page knows what it is
+    expect(within(form).getByTestId('tab-rate-result').textContent).toBe('يسري الآن: سرعة ثابتة 1 ميجابايت/ث (من الإعداد العام)');
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ' }));
+    await waitFor(() => expect(changes()).toHaveLength(1));
+    expect(changes()[0]?.body).toEqual({ downloadRate: { mode: 'inherit', value: null } });
+  });
+
+  it('a section: follows its tab, shows what that gives in the tab chosen in the form, and sends its own policy alone', async () => {
+    data.tabs = data.tabs.map((t) => (t.id === 1 ? { ...t, ...HALF } : t));
+    data.sections = data.sections.map((x) => (x.tabId === 1 ? { ...x, downloadRateEffective: HALF.downloadRateEffective } : x));
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل أفلام عربية' }));
+    const form = screen.getByRole('form', { name: 'تعديل أفلام عربية' });
+    const select = within(form).getByRole('combobox', { name: 'سرعة التحميل' }) as HTMLSelectElement;
+    const result = () => within(form).getByTestId('rate-result').textContent;
+    expect(select.options[0]?.textContent).toBe('يتبع القسم الرئيسي «أفلام»');
+    expect(result()).toBe('يسري الآن: 50% من مدة الفيديو (من القسم الرئيسي)');
+    fireEvent.change(within(form).getByLabelText('التبويب'), { target: { value: '2' } }); // a tab that follows the general setting
+    expect(select.options[0]?.textContent).toBe('يتبع القسم الرئيسي «مسلسلات»');
+    expect(result()).toBe('يسري الآن: سرعة ثابتة 1 ميجابايت/ث (من الإعداد العام)');
+    fireEvent.change(within(form).getByLabelText('التبويب'), { target: { value: '' } });
+    expect(select.options[0]?.textContent).toBe('يتبع الإعداد العام');
+    expect(result()).toBe('يسري الآن: سرعة ثابتة 1 ميجابايت/ث (من الإعداد العام)');
+    fireEvent.change(within(form).getByLabelText('التبويب'), { target: { value: '1' } });
+    fireEvent.change(select, { target: { value: 'fixed' } });
+    fireEvent.change(within(form).getByRole('spinbutton', { name: 'سرعة التحميل: ميجابايت في الثانية' }), { target: { value: '2.5' } });
+    expect(result()).toBe('يسري الآن: سرعة ثابتة 2.5 ميجابايت/ث (إعداده الخاص)');
+    fireEvent.change(within(form).getByRole('spinbutton', { name: 'سرعة التحميل: ميجابايت في الثانية' }), { target: { value: '' } });
+    expect(within(form).getByRole('alert').textContent).toContain('بخطوات 0.1');
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ' }));
+    expect(changes()).toEqual([]);
+    fireEvent.change(within(form).getByRole('spinbutton', { name: 'سرعة التحميل: ميجابايت في الثانية' }), { target: { value: '2.5' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ' }));
+    await waitFor(() => expect(changes()).toHaveLength(1));
+    expect(changes()[0]).toEqual({ url: '/api/admin/sections/1', method: 'PUT', admin: '1', body: { downloadRate: { mode: 'fixed', value: 2.5 } } });
+  });
+
+  it('a tab renamed without touching its speed sends the name alone', async () => {
+    data.tabs = data.tabs.map((t) => (t.id === 1 ? { ...t, ...HALF } : t));
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل تبويب أفلام' }));
+    const form = screen.getByRole('form', { name: 'تعديل تبويب أفلام' });
+    fireEvent.change(within(form).getByLabelText('اسم التبويب'), { target: { value: 'سينما' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ' }));
+    await waitFor(() => expect(changes()).toHaveLength(1));
+    expect(changes()[0]?.body).toEqual({ name: 'سينما' });
+  });
+
+  it('a form opened and saved without touching the speed sends nothing about it', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل أفلام عربية' }));
+    const form = screen.getByRole('form', { name: 'تعديل أفلام عربية' });
+    fireEvent.click(within(form).getByLabelText('صف في الصفحة الرئيسية'));
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ' }));
+    await waitFor(() => expect(changes()).toHaveLength(1));
+    expect(changes()[0]?.body).toEqual({ homeRow: false });
+  });
+});
+

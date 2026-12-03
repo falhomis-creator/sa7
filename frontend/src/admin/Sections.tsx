@@ -12,6 +12,10 @@
 // tab (on or off for everything under it), and in each section's editor a list of three: follow the
 // tab, on, or off ("مخفي": no button), with what that gives now, so the owner sees the effect of
 // what a section follows. One title or one episode is set from its own correction (Reports.tsx).
+//
+// T110 (FR-1504): the download speed policy of the same two levels, in the tab's and the section's
+// own forms ("تعديل"): follow the level above, a fixed speed, or a share of the video's length;
+// under it what applies now and from which level it comes (DownloadRate.tsx).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
@@ -19,6 +23,7 @@ import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { ICON_NAMES, SECTION_ICONS, SectionIcon } from '../lib/sectionIcons';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
+import { choiceOf, draftOf, effectiveText, RateField, sameChoice, type EffectiveRate, type RateChoice } from './DownloadRate';
 
 export interface AdminTab {
   id: number;
@@ -27,6 +32,8 @@ export interface AdminTab {
   visible: boolean;
   sortOrder: number;
   download: boolean;
+  downloadRate: RateChoice;
+  downloadRateEffective: EffectiveRate;
 }
 export type DownloadChoice = 'inherit' | 'on' | 'off';
 export interface AdminSection {
@@ -45,12 +52,14 @@ export interface AdminSection {
   collectionType: string | null;
   lastSyncedAt: string | null;
   download: DownloadChoice;
+  downloadRate: RateChoice;
+  downloadRateEffective: EffectiveRate;
 }
 interface Data {
   tabs: AdminTab[];
   sections: AdminSection[];
 }
-type Patch = Partial<Pick<AdminSection, 'displayName' | 'icon' | 'kind' | 'tabId' | 'langBadge' | 'homeRow' | 'trendingExcluded' | 'download'>> & { status?: 'active' | 'hidden' };
+type Patch = Partial<Pick<AdminSection, 'displayName' | 'icon' | 'kind' | 'tabId' | 'langBadge' | 'homeRow' | 'trendingExcluded' | 'download' | 'downloadRate'>> & { status?: 'active' | 'hidden' };
 
 const KEY = [ADMIN_KEY, 'sections'] as const;
 export const KIND_LABEL: Record<AdminSection['kind'], string> = { movies: 'أفلام', series: 'مسلسلات', clips: 'مقاطع ومنوعات', audio: 'صوتيات' };
@@ -62,6 +71,19 @@ const name = (s: AdminSection) => s.displayName ?? s.jfName;
 /** Do the titles of a section that follow it get a download button? Its own choice, else its tab's; in no tab: no. */
 export function sectionDownloads(choice: DownloadChoice, tab: Pick<AdminTab, 'download'> | null | undefined): boolean {
   return choice === 'inherit' ? tab?.download === true : choice === 'on';
+}
+
+/**
+ * The speed policy a section gets with this choice, in this tab: its own, else its tab's (which is
+ * the tab's own or the general setting). In no tab: the general setting, as the server last said
+ * it for any level that follows it; null when no level on the page follows it.
+ */
+export function sectionRate(choice: RateChoice, tab: Pick<AdminTab, 'downloadRateEffective'> | null, general: EffectiveRate | null): EffectiveRate | null {
+  return choice.mode !== 'inherit' ? { ...choice, from: 'section' } : tab ? tab.downloadRateEffective : general;
+}
+/** The general setting, read from any tab or section that follows it. */
+export function generalRate(d: Data): EffectiveRate | null {
+  return [...d.tabs, ...d.sections].find((x) => x.downloadRateEffective.from === 'global')?.downloadRateEffective ?? null;
 }
 const count = (n: number) => (n === 1 ? 'عمل واحد' : n === 2 ? 'عملان' : n >= 3 && n <= 10 ? `${n} أعمال` : `${n} عملاً`);
 
@@ -249,6 +271,7 @@ export default function Sections() {
               {t ? (
                 <TabHeader
                   tab={t}
+                  general={generalRate(data)}
                   count={list.length}
                   first={ti === 0}
                   last={ti === sortedTabs.length - 1}
@@ -285,7 +308,7 @@ export default function Sections() {
                         onStatus={(st) => patch.mutate({ id: s.id, p: { status: st } })}
                         onEdit={() => setEditing(editing === s.id ? null : s.id)}
                       />
-                      {editing === s.id && <Editor s={s} tabs={sortedTabs} busy={busy} onCancel={() => setEditing(null)} onSave={(p) => patch.mutate({ id: s.id, p })} />}
+                      {editing === s.id && <Editor s={s} tabs={sortedTabs} general={generalRate(data)} busy={busy} onCancel={() => setEditing(null)} onSave={(p) => patch.mutate({ id: s.id, p })} />}
                     </li>
                   ))}
                 </ol>
@@ -374,7 +397,7 @@ function IconSelect({ value, onChange, label }: { value: string | null; onChange
   );
 }
 
-function Editor({ s, tabs, busy, onSave, onCancel }: { s: AdminSection; tabs: AdminTab[]; busy: boolean; onSave: (p: Patch) => void; onCancel: () => void }) {
+function Editor({ s, tabs, general, busy, onSave, onCancel }: { s: AdminSection; tabs: AdminTab[]; general: EffectiveRate | null; busy: boolean; onSave: (p: Patch) => void; onCancel: () => void }) {
   const [v, setV] = useState({
     displayName: s.displayName ?? '',
     icon: s.icon,
@@ -385,12 +408,17 @@ function Editor({ s, tabs, busy, onSave, onCancel }: { s: AdminSection; tabs: Ad
     trendingExcluded: s.trendingExcluded,
     download: s.download,
   });
+  const [rate, setRate] = useState(() => draftOf(s.downloadRate));
   // what the choice gives, in the tab chosen in this form (not yet saved)
   const tab = tabs.find((t) => t.id === v.tabId) ?? null;
   const downloads = sectionDownloads(v.download, tab);
+  const rateChoice = choiceOf(rate);
+  const rateNow = rateChoice.ok ? sectionRate(rateChoice.choice, tab, general) : null;
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (!rateChoice.ok) return;
     const p: Patch = {};
+    if (!sameChoice(rateChoice.choice, s.downloadRate)) p.downloadRate = rateChoice.choice;
     const dn = v.displayName.trim() === '' ? null : v.displayName.trim();
     if (dn !== s.displayName) p.displayName = dn;
     if (v.icon !== s.icon) p.icon = v.icon;
@@ -464,6 +492,19 @@ function Editor({ s, tabs, busy, onSave, onCancel }: { s: AdminSection; tabs: Ad
         </p>
         <p className="text-xs text-faint">عمل بعينه يخالف قسمه من «البلاغات» ← «صحّح عملاً آخر».</p>
       </div>
+      <div className="space-y-1 sm:col-span-2">
+        <span className="block text-sm text-muted">سرعة التحميل</span>
+        <RateField label="سرعة التحميل" inheritLabel={tab ? `يتبع القسم الرئيسي «${tab.name}»` : 'يتبع الإعداد العام'} draft={rate} onChange={setRate} />
+        {rateChoice.ok ? (
+          <p className="text-sm text-muted" data-testid="rate-result">
+            {rateNow ? effectiveText(rateNow, 'section') : 'يتبع الإعداد العام.'}
+          </p>
+        ) : (
+          <p className="text-sm text-danger" role="alert">
+            {rateChoice.why}
+          </p>
+        )}
+      </div>
       <div className="flex gap-2 sm:col-span-2">
         <button type="submit" disabled={busy} className="rounded-full bg-accent px-5 py-2 font-medium text-accent-ink disabled:opacity-50">
           حفظ
@@ -476,17 +517,21 @@ function Editor({ s, tabs, busy, onSave, onCancel }: { s: AdminSection; tabs: Ad
   );
 }
 
-function TabHeader({ tab, count: n, first, last, busy, onMove, onEdit, onDelete }: {
-  tab: AdminTab; count: number; first: boolean; last: boolean; busy: boolean;
+function TabHeader({ tab, general, count: n, first, last, busy, onMove, onEdit, onDelete }: {
+  tab: AdminTab; general: EffectiveRate | null; count: number; first: boolean; last: boolean; busy: boolean;
   onMove: (by: -1 | 1) => void; onEdit: (p: Partial<AdminTab>) => void; onDelete: () => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [v, setV] = useState({ name: tab.name, icon: tab.icon });
+  const [rate, setRate] = useState(() => draftOf(tab.downloadRate));
+  const rateChoice = choiceOf(rate);
   const save = (e: FormEvent) => {
     e.preventDefault();
+    if (!rateChoice.ok) return;
     const p: Partial<AdminTab> = {};
     if (v.name.trim() !== tab.name) p.name = v.name.trim();
     if (v.icon !== tab.icon) p.icon = v.icon;
+    if (!sameChoice(rateChoice.choice, tab.downloadRate)) p.downloadRate = rateChoice.choice;
     if (Object.keys(p).length) onEdit(p);
     setRenaming(false);
   };
@@ -533,9 +578,22 @@ function TabHeader({ tab, count: n, first, last, busy, onMove, onEdit, onDelete 
             <input value={v.name} maxLength={30} required onChange={(e) => setV({ ...v, name: e.target.value })} className="w-full rounded-lg border border-line bg-bg px-3 py-2" />
           </label>
           <IconSelect label="أيقونة التبويب" value={v.icon} onChange={(icon) => setV({ ...v, icon })} />
-          <button type="submit" disabled={busy || !v.name.trim()} className="self-end rounded-full bg-accent px-5 py-2 font-medium text-accent-ink disabled:opacity-50">
+          <button type="submit" disabled={busy || !v.name.trim() || !rateChoice.ok} className="self-end rounded-full bg-accent px-5 py-2 font-medium text-accent-ink disabled:opacity-50">
             حفظ
           </button>
+          <div className="space-y-1 sm:col-span-3">
+            <span className="block text-sm text-muted">سرعة التحميل لكل ما في هذا التبويب</span>
+            <RateField label={`سرعة التحميل لتبويب ${tab.name}`} inheritLabel="يتبع الإعداد العام" draft={rate} onChange={setRate} />
+            {rateChoice.ok ? (
+              <p className="text-sm text-muted" data-testid="tab-rate-result">
+                {rateChoice.choice.mode !== 'inherit' ? effectiveText({ ...rateChoice.choice, from: 'tab' }, 'tab') : general ? effectiveText(general, 'tab') : 'يتبع الإعداد العام.'}
+              </p>
+            ) : (
+              <p className="text-sm text-danger" role="alert">
+                {rateChoice.why}
+              </p>
+            )}
+          </div>
         </form>
       )}
     </div>

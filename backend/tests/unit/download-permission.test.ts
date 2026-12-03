@@ -465,7 +465,6 @@ describe('the owner: tabs and sections (contract 6.2)', () => {
       ['/api/admin/sections/1', { download: true }],
       ['/api/admin/sections/1', { download: 'hidden' }],
       ['/api/admin/sections/1', { download: null }],
-      ['/api/admin/sections/1', { downloadRate: { mode: 'fixed', value: 1 } }], // T110
     ] as const) {
       const r = await admin('PUT', path, body);
       expect(code(r), JSON.stringify(body)).toBe('VALIDATION');
@@ -573,7 +572,7 @@ describe('the owner: one title (contract 6.6)', () => {
   it('a series: its setting is the setting of all its episodes, listed in order with what each gets', async () => {
     let t = await title(SERIES);
     expect(t.download).toEqual({ own: 'inherit', inherited: false, effective: false, blocked: null });
-    expect(t.episodes).toEqual([
+    expect(t.episodes).toMatchObject([
       { id: E1, seasonNumber: 1, number: 1, name: 'الحلقة 1', download: { own: 'inherit', effective: false, blocked: null } },
       { id: E2, seasonNumber: 1, number: 2, name: 'الحلقة 2', download: { own: 'inherit', effective: false, blocked: null } },
       { id: E3, seasonNumber: 1, number: 3, name: 'الحلقة 3', download: { own: 'inherit', effective: false, blocked: 'no_file' } },
@@ -597,7 +596,7 @@ describe('the owner: one title (contract 6.6)', () => {
   });
 
   it('refuses anything but inherit, on or off', async () => {
-    for (const body of [{ download: true }, { download: 'hidden' }, { download: null }, { download: '' }, { downloadRate: { mode: 'fixed', value: 1 } }]) expect(code(await put(FILM, body)), JSON.stringify(body)).toBe('VALIDATION');
+    for (const body of [{ download: true }, { download: 'hidden' }, { download: null }, { download: '' }]) expect(code(await put(FILM, body)), JSON.stringify(body)).toBe('VALIDATION');
     expect(row(FILM)).toBeUndefined();
   });
 
@@ -624,7 +623,8 @@ describe('the owner: one episode against its series (PUT /api/admin/episodes/{id
     setTitle(SERIES, 'off');
     const r = await put(E2, { download: 'on' });
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toEqual({ id: E2, seasonNumber: 1, number: 2, name: 'الحلقة 2', download: { own: 'on', effective: true, blocked: null } });
+    expect(r.json()).toMatchObject({ id: E2, seasonNumber: 1, number: 2, name: 'الحلقة 2', download: { own: 'on', effective: true, blocked: null } });
+    expect(Object.keys(r.json() as object)).toEqual(['id', 'seasonNumber', 'number', 'name', 'download', 'downloadRate']);
     expect(rows()).toEqual([{ episode_jf_id: E2, download: 'on' }]);
     expect(await episodeButtons()).toEqual([false, true, false]);
     expect(((await admin('GET', `/api/admin/titles/${SERIES}`)).json() as { episodes: { download: { own: string } }[] }).episodes.map((e) => e.download.own)).toEqual(['inherit', 'on', 'inherit']);
@@ -677,7 +677,7 @@ describe('the owner: one episode against its series (PUT /api/admin/episodes/{id
 
   it('404 for what is not an episode, 422 for anything but inherit, on or off', async () => {
     for (const id of [FILM, SERIES, SEASON, hex(99, 'e'), '12', 'x'.repeat(32), '%20']) expect((await put(id, { download: 'on' })).statusCode, id).toBe(404);
-    for (const body of [{}, { download: true }, { download: 'hidden' }, { download: null }, { download: 'on', extra: 1 }, { downloadRate: { mode: 'fixed', value: 1 } }])
+    for (const body of [{}, { download: true }, { download: 'hidden' }, { download: null }, { download: 'on', extra: 1 }])
       expect(code(await put(E1, body)), JSON.stringify(body)).toBe('VALIDATION');
     expect(rows()).toEqual([]);
   });

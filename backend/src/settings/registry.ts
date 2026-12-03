@@ -8,7 +8,8 @@
 // refused when saved, with the task that brings it. As each task lands it removes its keys there:
 //   T095/T096 community.*     T101 matches.enabled (done)
 //   T105  trending.min_devices (done)     T107 suggest.min_rating (done)
-//   T110  dl.rate_kbps (becomes dl.rate_mbps), dl.allowed_exts (goes): story 10 as rewritten on 2026-12-03
+//   T110  dl.rate_kbps became dl.rate_mode, dl.rate_mbps and dl.rate_percent (with dl.ratio_max_mbps),
+//         dl.allowed_exts went: story 10 as rewritten on 2026-12-03 (done). No key waits for a task now.
 
 import { DEFAULT_BLOCKED_AGENTS } from '../stream/blocklist.js';
 
@@ -20,7 +21,7 @@ export interface SettingDef {
   /** Numbers: the range; lists: the number of entries; text: the length. */
   min?: number;
   max?: number;
-  unit?: 'KB/s' | 'KB' | 'GB' | 'x' | 'days' | 'minutes' | 'sessions' | 'connections' | 'devices' | 'per day' | null;
+  unit?: 'KB/s' | 'MB/s' | '%' | 'KB' | 'GB' | 'x' | 'days' | 'minutes' | 'sessions' | 'connections' | 'devices' | 'per day' | null;
   /** A change needs "nginx -s reload" (the nginx settings manager, T071). */
   reload: boolean;
   /** Not in effect yet: saved values are refused until this task. */
@@ -43,6 +44,7 @@ const num = (min: number, max: number, step = 0.1): Check => (v) => {
   return Math.abs(r - v) < 1e-9 ? ok(Number(r.toFixed(2))) : no(`steps of ${step}`);
 };
 const bool: Check = (v) => (typeof v === 'boolean' ? ok(v) : no('true or false'));
+const oneOf = (...allowed: string[]): Check => (v) => (typeof v === 'string' && allowed.includes(v) ? ok(v) : no(`one of: ${allowed.join(', ')}`));
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\x00-\x1f\x7f]/;
 /** Text of min-max characters; `lines`: line breaks allowed (kept as \n). */
@@ -68,17 +70,6 @@ const agents: Check = (v) => {
   }
   return out.length <= 200 ? ok(out) : no('at most 200 entries');
 };
-/** dl.allowed_exts: up to 30 extensions with their dot, lower case. */
-const exts: Check = (v) => {
-  if (!Array.isArray(v) || v.length > 30) return no('a list of at most 30 extensions');
-  const out: string[] = [];
-  for (const x of v) {
-    const e = typeof x === 'string' ? x.trim().toLowerCase() : '';
-    if (!/^\.[a-z0-9]{1,10}$/.test(e)) return no(`an extension with its dot, like ".apk" ("${String(x).slice(0, 12)}")`);
-    if (!out.includes(e)) out.push(e);
-  }
-  return ok(out);
-};
 /** live.dir: nginx/manager.ts checks that nginx can take the path and that the folder exists. */
 const folder: Check = (v) => (typeof v === 'string' && v.trim() !== '' ? ok(v.trim()) : no('a folder on the server'));
 
@@ -93,9 +84,12 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('stream.conn_per_client', 3, int(1, 10), { min: 1, max: 10, unit: 'connections', reload: true }),
   def('stream.remux_max_sessions', 10, int(0, 40), { min: 0, max: 40, unit: 'sessions' }),
   def('stream.blocked_agents', [...DEFAULT_BLOCKED_AGENTS], agents, { min: 0, max: 200 }),
-  def('dl.rate_kbps', 1024, int(64, 10240), { min: 64, max: 10240, unit: 'KB/s', since: 'T109' }),
-  def('dl.conn_per_client', 2, int(1, 6), { min: 1, max: 6, unit: 'connections', reload: true }),
-  def('dl.allowed_exts', ['.exe', '.zip', '.rar', '.apk'], exts, { min: 0, max: 30, since: 'T109' }),
+  // The general download speed policy, the top of the chain (downloads/rate.ts): all at once, no reload.
+  def('dl.rate_mode', 'fixed', oneOf('fixed', 'ratio')),
+  def('dl.rate_mbps', 1, num(0, 100), { min: 0, max: 100, unit: 'MB/s' }),
+  def('dl.rate_percent', 50, int(5, 200), { min: 5, max: 200, unit: '%' }),
+  def('dl.ratio_max_mbps', 4, num(0, 100), { min: 0, max: 100, unit: 'MB/s' }),
+  def('dl.conn_per_client', 1, int(1, 6), { min: 1, max: 6, unit: 'connections', reload: true }),
   def('maintenance.enabled', false, bool),
   def('maintenance.message', 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', text(1, 300, true), { min: 1, max: 300 }),
   def('maintenance.live_exempt', true, bool),

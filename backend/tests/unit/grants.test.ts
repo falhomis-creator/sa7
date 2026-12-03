@@ -16,7 +16,7 @@ import * as crypto from 'node:crypto';
 import type * as Crypto from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DOWNLOAD_TTL_S, GRANT_LENGTH, grantTtl, issueGrant, playlistTtl, verifyGrant, type Grant, type GrantKind,
+  GRANT_LENGTH, grantTtl, issueGrant, playlistTtl, verifyGrant, type Grant, type GrantKind,
 } from '../../src/playback/grants.js';
 
 // Pass-through spy: the real function runs, and the test can see that it was used.
@@ -305,10 +305,6 @@ describe('lifetimes (contract 4.2)', () => {
     ['nothing known', 0, 2 * H],
   ])('a season list, %s', (_what, total, want) => {
     expect(playlistTtl(total)).toBe(want);
-  });
-
-  it('downloads: 6 hours', () => {
-    expect(DOWNLOAD_TTL_S).toBe(6 * H);
   });
 
   it('always whole seconds, ready for the expiry field', () => {

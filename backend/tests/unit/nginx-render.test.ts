@@ -9,8 +9,7 @@ const base = (o: Partial<NginxValues> = {}): NginxValues => ({
   nasRoot: '\\\\192.168.50.233',
   liveDir: 'C:\\media\\30-11-2025\\live\\',
   streamConn: 3,
-  dlConn: 2,
-  downloadFolders: [],
+  dlConn: 1,
   jellyfinToken: 'a'.repeat(32),
   ...o,
 });
@@ -72,18 +71,24 @@ describe('renderNginx', () => {
     expect(conf).toContain('location ~ ^/_nas/(?<sa7_share>[A-Za-z0-9._-]+)/');
   });
 
-  it('writes one download location per folder, none when there are none', () => {
-    const none = renderNginx(base()).get('sa7-dynamic-dl.conf') as string;
-    expect(none).not.toMatch(/^\s*location/m);
-    expect(none).toContain('(no download folders yet)');
-    const two = renderNginx(
-      base({ dlConn: 4, downloadFolders: [{ id: 1, path: 'D:\\Apps' }, { id: 7, path: '\\\\192.168.50.233\\sa7-02\\ألعاب' }] }),
-    ).get('sa7-dynamic-dl.conf') as string;
-    expect(two.match(/location \^~ \/_dlr\//g)).toHaveLength(2);
-    expect(two).toContain('location ^~ /_dlr/7/ {');
-    expect(two).toContain('alias "//192.168.50.233/sa7-02/ألعاب/";');
-    expect(two.match(/limit_conn sa7_dl 4;/g)).toHaveLength(2);
-    expect(two).not.toMatch(/^# (BEGIN|END) FOLDER|{{/m);
+  it('T110: one internal download location on the NAS, with its own connection zone and no burst', () => {
+    const dl = renderNginx(base()).get('sa7-dynamic-dl.conf') as string;
+    expect(dl.match(/^\s*location /gm)).toHaveLength(1);
+    expect(dl).toContain('location ~ ^/_dln/(?<sa7_dshare>[A-Za-z0-9._-]+)/(?<sa7_drest>.+)$ {');
+    expect(dl).toContain('internal;');
+    expect(dl).toContain('alias "//192.168.50.233/$sa7_dshare/$sa7_drest";');
+    expect(dl).toContain('limit_conn sa7_dl 1;');
+    // the viewing zone and the first burst have no place here (contract 5.3, 5.4)
+    const code = dl.replace(/^#.*$/gm, '');
+    expect(code).not.toMatch(/sa7_stream|sa7-dynamic\.conf|limit_rate|sa7_burst|_dlr|{{/);
+    expect((renderNginx(base({ dlConn: 4, nasRoot: '/srv/nas' })).get('sa7-dynamic-dl.conf') as string).replace(/^#.*$/gm, '')).toMatch(
+      /alias "\/srv\/nas\/\$sa7_dshare\/\$sa7_drest";\s+limit_conn sa7_dl 4;/,
+    );
+    // and nginx.conf takes it in after the viewing locations, with the two zones declared apart
+    const conf = renderNginx(base()).get('nginx.conf') as string;
+    expect(conf).toContain('include sa7-dynamic-dl.conf;');
+    expect(conf).toContain('limit_conn_zone $binary_remote_addr zone=sa7_dl:10m;');
+    expect(conf).toContain('limit_conn_zone $binary_remote_addr zone=sa7_stream:10m;');
   });
 
   it.each([
@@ -96,8 +101,7 @@ describe('renderNginx', () => {
     ['port', { port: 70000 }],
     ['backend port', { backendPort: 80 }],
     ['jellyfin without port', { jellyfinAddr: '127.0.0.1' }],
-    ['same folder id twice', { downloadFolders: [{ id: 1, path: 'D:\\a' }, { id: 1, path: 'D:\\b' }] }],
-    ['bad download folder', { downloadFolders: [{ id: 1, path: 'D:\\a"b' }] }],
+    ['no download connection', { dlConn: 0 }],
   ])('refuses %s', (_why, o) => {
     expect(() => renderNginx(base(o as Partial<NginxValues>))).toThrow(NginxValueError);
   });

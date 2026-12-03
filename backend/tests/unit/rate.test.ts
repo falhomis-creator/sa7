@@ -30,7 +30,7 @@ import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 import {
-  BurstTracker, RATE_DEFAULTS, downloadRate, isHighBitrate, readRateSettings, streamRate, type RateSettings,
+  BurstTracker, RATE_DEFAULTS, isHighBitrate, readRateSettings, streamRate, type RateSettings,
 } from '../../src/playback/rate.js';
 
 const D = RATE_DEFAULTS;
@@ -127,13 +127,6 @@ describe('isHighBitrate: the warning before playing (FR-108, contract 2 FileInfo
   it('follows the settings', () => {
     expect(isHighBitrate(8_000_000, { ...D, maxKbps: 1024 })).toBe(true);
     expect(isHighBitrate(8_000_000, { ...D, factor: 1 })).toBe(false);
-  });
-});
-
-describe('downloadRate (contract 5.4: dl.rate_kbps × 1024, no burst)', () => {
-  it('converts KB/s to bytes/s', () => {
-    expect(downloadRate(1024)).toBe(1024 * KB);
-    expect(downloadRate(64)).toBe(64 * KB);
   });
 });
 
