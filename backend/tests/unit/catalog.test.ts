@@ -186,18 +186,67 @@ describe('GET /api/sections/{id}/items (contract 3.4)', () => {
     expect((await page(s, '?genre=99')).total).toBe(0);
   });
 
+  it('T119: by years, alone or with a genre; unknown years left out', async () => {
+    const s = setup();
+    let b = await page(s, '?yearFrom=1961&yearTo=1963');
+    expect([b.total, ids(b.items)]).toEqual([3, [hex(1), hex(2), hex(3)]]);
+    b = await page(s, '?yearFrom=1985');
+    expect(ids(b.items)).toEqual([hex(25), hex(26), hex(27), hex(29), hex(30)]);
+    b = await page(s, '?yearTo=1962&sort=year&order=asc');
+    expect(ids(b.items)).toEqual([hex(1), hex(2)]);
+    b = await page(s, '?genre=1&yearFrom=1962&yearTo=1969');
+    expect(ids(b.items)).toEqual([hex(3), hex(5)]);
+  });
+
   it('a limit over 100 is cut to 100', async () => {
     const s = setup();
     expect((await page(s, '?limit=500')).items.length).toBe(28);
   });
 
-  it.each(['?sort=views', '?order=up', '?limit=0', '?limit=x', '?offset=-1', '?genre=abc'])('400 for %s', async (q) => {
+  it.each(['?sort=views', '?order=up', '?limit=0', '?limit=x', '?offset=-1', '?genre=abc', '?yearFrom=1700', '?yearTo=2200', '?yearFrom=2001&yearTo=2000', '?yearTo=x'])('400 for %s', async (q) => {
     const r = await get(setup(), `/api/sections/1/items${q}`);
     expect([r.statusCode, r.json().error.code]).toEqual([400, 'BAD_REQUEST']);
   });
 
   it.each(['3', '99', 'x'])('404 for section %s (pending, missing, not a number)', async (id) => {
     expect((await get(setup(), `/api/sections/${id}/items`)).statusCode).toBe(404);
+  });
+});
+
+describe('GET /api/sections/{id}/filters (T119)', () => {
+  const filters = async (s: Setup, q = '') => (await get(s, `/api/sections/1/filters${q}`)).json();
+
+  it('the genres of the section\'s visible titles, the most used first; its years, newest first', async () => {
+    const s = setup();
+    const b = await filters(s);
+    expect(b.genres).toEqual([{ id: 1, label: 'كوميدي', count: 3 }, { id: 2, label: 'دراما', count: 1 }]);
+    // 30 films: 6 hidden, 8 hidden until later, 7 14 21 28 without a year
+    expect(b.years).toHaveLength(24);
+    expect(b.years.slice(0, 2)).toEqual([{ year: 1990, count: 1 }, { year: 1989, count: 1 }]);
+    expect(b.years.some((y: { year: number }) => [1966, 1967, 1968].includes(y.year))).toBe(false);
+  });
+
+  it('each counted within the other choice; a genre with nothing left is not listed, unless chosen', async () => {
+    const s = setup();
+    expect((await filters(s, '?yearFrom=1962&yearTo=1969')).genres).toEqual([{ id: 1, label: 'كوميدي', count: 2 }]);
+    expect((await filters(s, '?genre=2&yearFrom=1962&yearTo=1969')).genres).toEqual([{ id: 1, label: 'كوميدي', count: 2 }, { id: 2, label: 'دراما', count: 0 }]);
+    expect((await filters(s, '?genre=1')).years).toEqual([{ year: 1965, count: 1 }, { year: 1963, count: 1 }, { year: 1961, count: 1 }]);
+  });
+
+  it('a section with no genre (audio): an empty list; errors as for the items', async () => {
+    const s = setup();
+    expect((await get(s, '/api/sections/5/filters')).json()).toEqual({ genres: [], years: [] });
+    for (const id of ['3', '99', 'x']) expect((await get(s, `/api/sections/${id}/filters`)).statusCode).toBe(404);
+    expect((await get(s, '/api/sections/1/filters?yearFrom=1700')).statusCode).toBe(400);
+  });
+
+  it('answered with an ETag like every catalogue read, one per choice', async () => {
+    const s = setup();
+    const a = await get(s, '/api/sections/1/filters');
+    const b = await get(s, '/api/sections/1/filters?genre=1');
+    expect(a.headers.etag).toBeTruthy();
+    expect(a.headers.etag).not.toBe(b.headers.etag);
+    expect((await get(s, '/api/sections/1/filters', { 'if-none-match': String(a.headers.etag) })).statusCode).toBe(304);
   });
 });
 

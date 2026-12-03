@@ -66,6 +66,18 @@ export interface SectionsResponse {
   sections: BrowseSection[];
 }
 
+/** T119: what a section can be narrowed to (GET /api/sections/{id}/filters). */
+export interface SectionFilters {
+  genres: { id: number; label: string; count: number }[];
+  years: { year: number; count: number }[];
+}
+/** T119: the narrowing chosen, as the items and filters requests take it. */
+export interface SectionChoice {
+  genre?: number;
+  yearFrom?: number;
+  yearTo?: number;
+}
+
 /** §1.1 */
 export interface Page<T> {
   items: T[];

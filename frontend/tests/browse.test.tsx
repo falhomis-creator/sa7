@@ -36,6 +36,7 @@ beforeEach(() => {
       const u = new URL(url, 'http://x');
       if (u.pathname === '/api/sections') return json(DATA);
       if (u.pathname === '/api/home') return json(home);
+      if (u.pathname.endsWith('/filters')) return json({ genres: [], years: [] });
       const m = /^\/api\/sections\/(\d+)\/items$/.exec(u.pathname);
       if (m) return json((section as (id: number) => unknown)(Number(m[1])));
       return json({ items: [] });
@@ -106,7 +107,7 @@ describe('level 3: a section', () => {
     const crumbs = await screen.findByRole('navigation', { name: 'مكانك في الأقسام' });
     expect(links(crumbs)).toEqual([['الأقسام', '/browse'], ['أفلام', '/tab/1']]);
     expect(within(crumbs).getByText('أفلام عربية').getAttribute('aria-current')).toBe('page');
-    expect(calls.filter((c) => c.startsWith('/api/sections') && !c.includes('/items'))).toEqual([]);
+    expect(calls.filter((c) => c === '/api/sections')).toEqual([]); // the way back comes with the section's own answer
   });
 
   it('the only section of its tab: no step for the tab (it would lead here)', async () => {

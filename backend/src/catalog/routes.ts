@@ -116,6 +116,34 @@ export class CatalogVersion {
 
 const SORTS = { added: 't.added_at', name: 't.sort_name', year: 't.year', rating: 't.rating' } as const;
 type SortKey = keyof typeof SORTS;
+/** T119: ?yearFrom=&yearTo= (one year: both the same; a decade: 2010 and 2019). Either may be left out. */
+export const YEAR_MIN = 1880;
+export const YEAR_MAX = 2100;
+function yearRange(q: Record<string, string | undefined>): { from: number | null; to: number | null } | null {
+  const from = intIn(q.yearFrom, YEAR_MIN, YEAR_MAX);
+  const to = intIn(q.yearTo, YEAR_MIN, YEAR_MAX);
+  if (from === null && to === null) return null;
+  if (from !== null && to !== null && from > to) throw new AppError('BAD_REQUEST');
+  return { from, to };
+}
+/** The conditions of a genre and a year range, after "WHERE ... ", over titles t. */
+function filterSql(genre: number | null, years: { from: number | null; to: number | null } | null): { sql: string; args: number[] } {
+  let sql = '';
+  const args: number[] = [];
+  if (genre !== null) {
+    sql += ' AND t.id IN (SELECT title_id FROM title_genres WHERE genre_id = ?)';
+    args.push(genre);
+  }
+  if (years?.from != null) {
+    sql += ' AND t.year >= ?';
+    args.push(years.from);
+  }
+  if (years?.to != null) {
+    sql += ' AND t.year <= ?';
+    args.push(years.to);
+  }
+  return { sql, args };
+}
 const intIn = (v: string | undefined, min: number, max: number): number | null => {
   if (v === undefined) return null;
   if (!/^\d{1,9}$/.test(v)) throw new AppError('BAD_REQUEST');
@@ -218,6 +246,7 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
     const order = q.order ?? (sort === 'name' ? 'asc' : 'desc');
     if (order !== 'asc' && order !== 'desc') throw new AppError('BAD_REQUEST');
     const genre = intIn(q.genre, 1, 1e9);
+    const years = yearRange(q);
     const offset = intIn(q.offset, 0, 1e6) ?? 0;
     const limit = Math.min(intIn(q.limit, 1, 1e6) ?? 40, 100);
     const sectionId = /^\d{1,9}$/.test(req.params.id) ? Number(req.params.id) : null;
@@ -232,8 +261,9 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
     const tab = browseTabs().find((t) => t.sectionIds.includes(section.id));
     const sectionOut = { ...section, tab: tab ? { id: tab.id, name: tab.name, sectionCount: tab.sectionIds.length } : null };
 
-    const where = `t.section_id = ? AND ${VISIBLE_SQL}${genre === null ? '' : ' AND t.id IN (SELECT title_id FROM title_genres WHERE genre_id = ?)'}`;
-    const args: (number | string)[] = genre === null ? [section.id, g.nowS] : [section.id, g.nowS, genre];
+    const f = filterSql(genre, years);
+    const where = `t.section_id = ? AND ${VISIBLE_SQL}${f.sql}`;
+    const args: (number | string)[] = [section.id, g.nowS, ...f.args];
     const total = (db.prepare(`SELECT count(*) AS n FROM titles t ${VISIBLE_JOINS} WHERE ${where}`).get(...args) as { n: number }).n;
     // Unknown years and ratings last whatever the order; the id keeps pages stable between requests.
     const dir = order === 'asc' ? 'ASC' : 'DESC';
@@ -243,6 +273,37 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
         .all(...args, limit, offset) as unknown as CardRow[]
     ).map((r) => card(r, g.nowS, g.newDays));
     return reply.send({ section: sectionOut, items, total, nextOffset: offset + items.length < total ? offset + items.length : null });
+  });
+
+  // T119 — what a section can be narrowed to: its genres and its years, each counted within the
+  // other choice (a genre's count under the years chosen, a year's count under the genre chosen),
+  // so a chip never leads to an empty page. Only visible titles; a genre with nothing left is not
+  // listed, unless it is the one chosen.
+  app.get<{ Params: { id: string }; Querystring: Record<string, string | undefined> }>('/api/sections/:id/filters', async (req, reply) => {
+    const genre = intIn(req.query.genre, 1, 1e9);
+    const years = yearRange(req.query);
+    const sectionId = /^\d{1,9}$/.test(req.params.id) ? Number(req.params.id) : null;
+    const g = guard(req, reply);
+    if (g.done) return reply;
+    const ok = sectionId !== null && db.prepare("SELECT 1 FROM sections WHERE id = ? AND status = 'active'").get(sectionId);
+    if (!ok) throw new AppError('NOT_FOUND');
+    const inYears = filterSql(null, years);
+    const genres = db
+      .prepare(
+        `SELECT gn.id, coalesce(gn.label, gn.name) AS label, count(*) AS n FROM titles t ${VISIBLE_JOINS}
+         JOIN title_genres tg ON tg.title_id = t.id JOIN genres gn ON gn.id = tg.genre_id
+         WHERE t.section_id = ? AND ${VISIBLE_SQL}${inYears.sql} GROUP BY gn.id ORDER BY n DESC, label`,
+      )
+      .all(sectionId, g.nowS, ...inYears.args) as { id: number; label: string; n: number }[];
+    if (genre !== null && !genres.some((x) => x.id === genre)) {
+      const chosen = db.prepare('SELECT id, coalesce(label, name) AS label FROM genres WHERE id = ?').get(genre) as { id: number; label: string } | undefined;
+      if (chosen) genres.push({ ...chosen, n: 0 });
+    }
+    const inGenre = filterSql(genre, null);
+    const yearRows = db
+      .prepare(`SELECT t.year, count(*) AS n FROM titles t ${VISIBLE_JOINS} WHERE t.section_id = ? AND ${VISIBLE_SQL}${inGenre.sql} AND t.year IS NOT NULL GROUP BY t.year ORDER BY t.year DESC`)
+      .all(sectionId, g.nowS, ...inGenre.args) as { year: number; n: number }[];
+    return reply.send({ genres: genres.map((x) => ({ id: x.id, label: x.label, count: x.n })), years: yearRows.map((y) => ({ year: y.year, count: y.n })) });
   });
 
   // 3.6 — several cards at once (registered before 3.5 is irrelevant: different paths)

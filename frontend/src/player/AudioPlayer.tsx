@@ -12,7 +12,7 @@ import { createContext, useContext, useState, useSyncExternalStore, type ReactNo
 import { CloseIcon, PlayIcon } from '../app/icons';
 import { VlcCone } from '../components/BadgeChips';
 import { api, imageUrl } from '../lib/api';
-import type { SectionPage, SectionSort, TitleCard } from '../lib/types';
+import type { SectionPage, SectionSort, TitleCard, SectionChoice } from '../lib/types';
 import { AudioQueue, type QueueItem, type QueueState } from './audioQueue';
 import { browserCaps } from './capabilities';
 
@@ -44,12 +44,12 @@ export function useAudioState(): QueueState {
 export const cardToItem = (t: TitleCard, sectionName: string | null): QueueItem => ({ id: t.id, name: t.name, sub: sectionName, posterTag: t.posterTag });
 
 /** The rest of a section, page after page (40 at a time, contract 3.4), from `offset`. */
-export function sectionLoader(sectionId: number | string, sort: SectionSort, offset: number | null): (() => Promise<QueueItem[]>) | undefined {
+export function sectionLoader(sectionId: number | string, sort: SectionSort, offset: number | null, choice: SectionChoice = {}): (() => Promise<QueueItem[]>) | undefined {
   let next = offset;
   if (next === null) return undefined;
   return async () => {
     if (next === null) return [];
-    const page = await api.get<SectionPage>(`/api/sections/${encodeURIComponent(String(sectionId))}/items`, { query: { sort, offset: next, limit: 40 } });
+    const page = await api.get<SectionPage>(`/api/sections/${encodeURIComponent(String(sectionId))}/items`, { query: { sort, ...choice, offset: next, limit: 40 } });
     next = page.nextOffset;
     return page.items.map((t) => cardToItem(t, page.section.name));
   };
@@ -70,7 +70,7 @@ export function queueFromSection(qc: QueryClient, sectionId: number, start: Queu
     const last = pages[pages.length - 1]; // not .at(-1): missing before iOS 15.4
     // the song started keeps what its own page knows (the artist), which the list does not carry
     const items = cards.map((c, i) => (i === index ? start : cardToItem(c, name)));
-    return { items, index, more: sectionLoader(sectionId, key[2] as SectionSort, last?.nextOffset ?? null) };
+    return { items, index, more: sectionLoader(sectionId, key[2] as SectionSort, last?.nextOffset ?? null, (key[3] ?? {}) as SectionChoice) };
   }
   return { items: [start], index: 0, more: sectionLoader(sectionId, 'added', 0) };
 }
