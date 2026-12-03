@@ -20,7 +20,7 @@ describe('nightlyCleanup', () => {
   it('keeps today and the 30 days before it (Yemen days) in blocked_log', () => {
     const db = fresh();
     for (const d of ['2026-10-31', '2026-11-01', '2026-11-02', '2026-11-03', '2026-12-02']) blocked(db, d);
-    expect(nightlyCleanup(db, NOW)).toEqual({ blocked: 2, sessions: 0, syncRuns: 0, error: null });
+    expect(nightlyCleanup(db, NOW)).toEqual({ blocked: 2, sessions: 0, syncRuns: 0, reports: 0, error: null });
     expect(db.prepare('SELECT day FROM blocked_log ORDER BY day').all().map((r) => (r as { day: string }).day)).toEqual(['2026-11-02', '2026-11-03', '2026-12-02']);
   });
 
@@ -52,6 +52,16 @@ describe('nightlyCleanup', () => {
     for (let i = 0; i < 510; i++) add.run('ok');
     expect(nightlyCleanup(db, NOW).syncRuns).toBe(10);
     expect(db.prepare("SELECT count(*) AS n FROM sync_runs WHERE status = 'running'").get()).toEqual({ n: 1 });
+  });
+
+  it('removes reports resolved more than 180 days ago; open ones stay whatever their age (T096)', () => {
+    const db = fresh();
+    const add = db.prepare("INSERT INTO reports (title_jf_id, kind, device, client_hash, status, created_at, resolved_at) VALUES ('t', 'other', 'ios', 'h', ?, 0, ?)");
+    add.run('resolved', S - 181 * 86_400);
+    add.run('resolved', S - 179 * 86_400);
+    add.run('open', null);
+    expect(nightlyCleanup(db, NOW).reports).toBe(1);
+    expect(db.prepare('SELECT status, resolved_at FROM reports ORDER BY id').all()).toEqual([{ status: 'resolved', resolved_at: S - 179 * 86_400 }, { status: 'open', resolved_at: null }]);
   });
 
   it('never throws: a database it cannot use gives the error back', () => {

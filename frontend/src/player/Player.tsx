@@ -22,6 +22,8 @@
 //   - FR-207 (T062, harden.ts): no download button, no picture in picture, no long-press or
 //     right-click menu, no remote playback; the file's address is never shown on the page (the
 //     computer's VLC link in route c is the one exception, decided with T054).
+//   - T096: "أبلغ عن مشكلة" under the player (with the route, the file and the minute), in route c,
+//     and under an error that kept it from starting.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { duration } from '../lib/format';
@@ -29,6 +31,7 @@ import { clearProgress, playerPref, progressOf, saveProgress, setLastEpisode, se
 import { BackIcon, PlayIcon } from '../app/icons';
 import { ErrorState, Skeleton, Spinner } from '../app/states';
 import { HighBitrateNote } from '../components/HighBitrate';
+import { ReportButton } from '../components/ReportSheet';
 import type { Caps, PlayRequest, PlayResponse } from '../lib/types';
 import { useAudio } from './AudioPlayer';
 import { browserCaps } from './capabilities';
@@ -179,8 +182,17 @@ function Player({ id, sourceId, startS }: { id: string; sourceId: string | null;
       </div>
     );
   }
-  if (answer.kind === 'error') return <ErrorState error={answer.error} onRetry={() => again({})} />;
-  const shared = { caps, again, waiting, pref, choosePref };
+  if (answer.kind === 'error')
+    return (
+      <div className="space-y-4">
+        <ErrorState error={answer.error} onRetry={() => again({})} />
+        {/* T096: what did not even start can be reported too */}
+        <p className="text-center">
+          <ReportButton target={{ itemId: id, name: 'هذا العمل', sourceId }} />
+        </p>
+      </div>
+    );
+  const shared = { caps, again, waiting, pref, choosePref, sourceId };
   // T057, FR-109: a song (a shared /watch link) belongs in the audio bar, which goes on with the screen off
   if (answer.play.route !== 'c' && answer.play.stream.mime.startsWith('audio/')) return <ToAudioBar titleId={answer.play.item.titleId} />;
   if (answer.play.route === 'c') return <External key={answer.play.playId} play={answer.play} {...shared} />;
@@ -202,10 +214,12 @@ interface Shared {
   waiting: boolean;
   pref: 'auto' | 'vlc';
   choosePref: (p: 'auto' | 'vlc', at: number) => void;
+  /** The version asked for in the address, if any (a report says which file). */
+  sourceId: string | null;
 }
 
 /** Route c: a phone is sent to VLC by itself; a computer gets the link to copy. */
-function External({ play, caps, again, waiting, pref, choosePref }: Shared & { play: PlayResponse }) {
+function External({ play, caps, again, waiting, pref, choosePref, sourceId }: Shared & { play: PlayResponse }) {
   const back = wayBack(play.reasons);
   const phone = caps.device === 'android' || caps.device === 'ios';
   const [noApp, setNoApp] = useState(false);
@@ -287,6 +301,9 @@ function External({ play, caps, again, waiting, pref, choosePref }: Shared & { p
       <div className="flex justify-center">
         <VlcSwitch on={pref === 'vlc'} disabled={waiting} onChange={(on) => choosePref(on ? 'vlc' : 'auto', play.item.startS)} />
       </div>
+      <p>
+        <ReportButton target={{ itemId: play.item.id, name: play.item.name, route: 'c', sourceId }} />
+      </p>
     </div>
   );
 }
@@ -345,7 +362,7 @@ function Heading({ play }: { play: PlayResponse }) {
   );
 }
 
-function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resumedAt }: Shared & { play: PlayResponse; recovery: Recovery; resumedAt: number }) {
+function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resumedAt, sourceId }: Shared & { play: PlayResponse; recovery: Recovery; resumedAt: number }) {
   const video = useRef<HTMLVideoElement>(null);
   const started = useRef(false);
   // a video starts: the audio playlist waits (T057)
@@ -686,6 +703,7 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resu
           </button>
         </p>
         <VlcSwitch on={pref === 'vlc'} disabled={waiting} onChange={(on) => choosePref(on ? 'vlc' : 'auto', now())} />
+        <ReportButton target={{ itemId: play.item.id, name: play.item.name, route: play.route, sourceId, position: now }} className="ms-auto" />
       </div>
     </div>
   );

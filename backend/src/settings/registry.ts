@@ -103,7 +103,7 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('suggest.min_rating', 7.0, num(0, 10), { min: 0, max: 10, since: 'T107' }),
   def('trending.min_devices', 3, int(1, 50), { min: 1, max: 50, unit: 'devices', since: 'T105' }),
   def('community.requests_per_day', 5, int(1, 50), { min: 1, max: 50, unit: 'per day' }),
-  def('community.reports_per_day', 10, int(1, 50), { min: 1, max: 50, unit: 'per day', since: 'T096' }),
+  def('community.reports_per_day', 10, int(1, 50), { min: 1, max: 50, unit: 'per day' }),
   def('matches.enabled', false, bool, { since: 'T101' }),
   def('sync.interval_min', 15, int(5, 120), { min: 5, max: 120, unit: 'minutes' }),
   def('sync.nightly_at', '04:00', clock),

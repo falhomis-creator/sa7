@@ -24,7 +24,9 @@ import { adminScanRoutes, type ScanDeps } from './admin/scan.js';
 import { adminBlockedRoutes } from './admin/blocked.js';
 import { BlockedLog } from './stream/blocked.js';
 import { announcementRoutes } from './community/announcements.js';
+import { reportRoutes } from './community/reports.js';
 import { requestRoutes } from './community/requests.js';
+import { adminTitleRoutes } from './admin/titles.js';
 import { clientHasher } from './lib/clientHash.js';
 import { liveDirOf, liveRoutes } from './live/channels.js';
 
@@ -136,7 +138,10 @@ export function buildApp(d: AppDeps): FastifyInstance {
   adminAuthRoutes(app, { ...d.admin, db: d.db });
   adminSectionRoutes(app, { ...d.admin, db: d.db });
   announcementRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
-  requestRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash: clientHasher(d.sessionSecret) });
+  const hash = clientHasher(d.sessionSecret);
+  requestRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
+  reportRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
+  adminTitleRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
   if (d.live) {

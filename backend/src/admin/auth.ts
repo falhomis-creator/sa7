@@ -24,6 +24,7 @@ import { clientKey, isFromServer } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
 import { openAlerts } from '../live/health.js';
 import { currentValue } from '../settings/save.js';
+import { openReportTitles } from '../community/reports.js';
 
 export const COOKIE = 'sa7_admin';
 export const MAX_FAILED = 5;
@@ -288,9 +289,10 @@ export function adminAuthRoutes(app: FastifyInstance, d: AdminDeps): void {
 
   app.get('/api/admin/me', async (req) => {
     const pending = Number((d.db.prepare("SELECT count(*) AS n FROM sections WHERE status = 'pending'").get() as { n: number }).n);
-    // reports and requests come with their stories (T094-T097). channelsDown: channels that stopped
-    // and that the owner has not said he saw yet (T080).
+    // reports: titles with open reports (T096); requests: new ones (T095), merged ones aside.
+    // channelsDown: channels that stopped and that the owner has not said he saw yet (T080).
     const maintenance = currentValue(d.db, 'maintenance.enabled') === true; // the header shows it (T072)
-    return { username: req.admin?.username, maintenance, alerts: { reports: 0, requests: 0, channelsDown: openAlerts(d.db), pendingSections: pending } };
+    const requests = (d.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE status = 'new' AND merged_into IS NULL").get() as { n: number }).n;
+    return { username: req.admin?.username, maintenance, alerts: { reports: openReportTitles(d.db), requests, channelsDown: openAlerts(d.db), pendingSections: pending } };
   });
 }

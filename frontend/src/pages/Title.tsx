@@ -10,6 +10,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { BackIcon, PlayIcon } from '../app/icons';
 import { EmptyState, ErrorState, Skeleton } from '../app/states';
 import { FavoriteButton } from '../components/FavoriteButton';
+import { ReportButton } from '../components/ReportSheet';
 import { HIGH_BITRATE, HighBitrateMark, HighBitrateNote } from '../components/HighBitrate';
 import { badgeText, VlcCone } from '../components/BadgeChips';
 import { imageUrl, Poster } from '../components/Poster';
@@ -166,12 +167,15 @@ function TitleView({ t }: { t: TitleDetail }) {
       {t.kind === 'series' && <ContinueEpisode t={t} />}
       {t.kind === 'series' && <Seasons t={t} chosen={params.get('season')} onChoose={(s) => setParams({ season: s }, { replace: true })} />}
 
-      <p className="text-sm text-faint">
-        من قسم{' '}
-        <Link to={`/section/${t.section.id}`} className="text-muted underline-offset-4 hover:text-accent hover:underline">
-          {t.section.name}
-        </Link>
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <p className="text-sm text-faint">
+          من قسم{' '}
+          <Link to={`/section/${t.section.id}`} className="text-muted underline-offset-4 hover:text-accent hover:underline">
+            {t.section.name}
+          </Link>
+        </p>
+        <ReportButton target={{ itemId: t.id, name: t.name, sourceId: t.kind === 'series' ? null : params.get('source') }} />
+      </div>
     </article>
   );
 }
