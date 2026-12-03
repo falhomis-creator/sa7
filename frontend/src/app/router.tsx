@@ -9,6 +9,7 @@ import Live from '../pages/Live';
 import More from '../pages/More';
 import NotFound from '../pages/NotFound';
 import Favorites from '../pages/Favorites';
+import Help from '../pages/Help';
 import Search from '../pages/Search';
 import Section from '../pages/Section';
 import Title from '../pages/Title';
@@ -37,6 +38,7 @@ export const routes = [
       { path: 'title/:id', element: <Title /> },
       { path: 'watch/:id', element: <Watch /> },
       { path: 'get-vlc', element: <GetVlc /> },
+      { path: 'help', element: <Help /> },
       { path: '*', element: <NotFound /> },
     ],
   },

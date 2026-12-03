@@ -6,7 +6,7 @@ const ITEMS: { label: string; note: string; to?: string }[] = [
   { label: 'مركز التحميل', note: 'برامج وتطبيقات للتحميل' },
   { label: 'طلباتي', note: 'أفلام ومسلسلات طلبتها' },
   { label: 'تحميل VLC', note: 'لتشغيل الصيغ القديمة', to: '/get-vlc' },
-  { label: 'المساعدة', note: 'كيف تشاهد وتحمّل' },
+  { label: 'المساعدة', note: 'كيف تشاهد، وامسح بياناتي', to: '/help' },
 ];
 
 export default function More() {

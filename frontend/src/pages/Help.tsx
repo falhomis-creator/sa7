@@ -1,0 +1,75 @@
+// T089 — "المساعدة" (FR-506, and the edge cases of the spec that the subscriber must know): how
+// to watch, VLC, what the phone keeps and how to clear it, the live channels, and what the
+// messages of the player mean. Only what the portal does today; later stories add their parts.
+import type { ReactNode } from 'react';
+import { Link } from 'react-router';
+import { ClearDeviceData } from '../components/ClearDeviceData';
+
+function Part({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <section aria-labelledby={id} className="space-y-2 rounded-card border border-line bg-surface p-4">
+      <h2 id={id} className="text-lg font-bold">
+        {title}
+      </h2>
+      <div className="space-y-2 leading-relaxed text-muted [&_strong]:text-ink">{children}</div>
+    </section>
+  );
+}
+
+export default function Help() {
+  return (
+    <div className="mx-auto max-w-2xl space-y-4">
+      <h1 className="text-xl font-bold">المساعدة</h1>
+
+      <Part id="help-watch" title="كيف تشاهد">
+        <p>
+          افتح العمل واضغط <strong>تشغيل</strong>. أكثر الأفلام والحلقات تعمل داخل المتصفح مباشرة. ما لا يشغّله متصفحك (صيغ قديمة مثل RMVB، أو صوت لا يعرفه) يُفتح في{' '}
+          <strong>VLC</strong> وحده، وتقول لك الصفحة السبب.
+        </p>
+        <p>
+          زر <strong>افتح في VLC</strong> موجود دائماً تحت الصورة، حتى للأعمال التي تعمل في المتصفح. ومن يفضّل VLC دائماً يختار «شغّل دائماً في VLC على هذا الجهاز».
+        </p>
+        <p>الحلقة في VLC تُفتح مع بقية حلقات الموسم، فينتقل VLC إلى الحلقة التالية وحده.</p>
+      </Part>
+
+      <Part id="help-vlc" title="تثبيت VLC">
+        <p>
+          VLC برنامج مجاني يشغّل كل الصيغ. على الأندرويد ثبّته من صفحة <Link to="/get-vlc" className="font-medium text-accent hover:underline">تحميل VLC</Link>{' '}
+          وعلى الآيفون من App Store (يحتاج إنترنت).
+        </p>
+      </Part>
+
+      <Part id="help-continue" title="أكمل المشاهدة والمفضلة">
+        <p>
+          البوابة تتذكر <strong>على جهازك نفسه</strong> أين توقفت في كل فيلم وحلقة، وآخر حلقة شاهدتها من كل مسلسل، ومفضلتك. تعود من الدقيقة نفسها، ويظهر ما لم تكمله في «أكمل المشاهدة» أول الرئيسية.
+        </p>
+        <p>
+          لا يُحفظ شيء من ذلك على السيرفر: جهاز آخر لا يرى شيئاً منه، و<strong>مسح بيانات المتصفح أو التصفح الخفي يضيّعه</strong>. ما يُشاهَد في VLC يتذكر VLC دقيقته بنفسه.
+        </p>
+      </Part>
+
+      <Part id="help-live" title="البث المباشر">
+        <p>
+          القنوات في «البث». اختر قناة فتعمل في الصفحة، وتحتها بقية القنوات للتنقل. القناة المعلَّمة <strong>متوقفة</strong> قد تعود بعد قليل. وزر «افتح في VLC» على كل قناة.
+        </p>
+      </Part>
+
+      <Part id="help-trouble" title="إن توقف التشغيل">
+        <p>
+          <strong>الصورة وقفت:</strong> الصفحة تحاول وحدها من الثانية نفسها. إن ظهرت «توقف التشغيل أكثر من مرة» فاضغط «حاول مرة أخرى»، أو جرّب العمل في VLC.
+        </p>
+        <p>
+          <strong>«هناك مشاهدات كثيرة من جهازك»:</strong> أغلق التشغيل في الصفحات والتطبيقات الأخرى على جهازك (وبرامج التحميل)، ثم حاول مرة أخرى.
+        </p>
+        <p>
+          <strong>«التشغيل متوقف مؤقتاً»:</strong> صيانة أو عطل قصير. حاول بعد قليل.
+        </p>
+      </Part>
+
+      <Part id="help-clear" title="امسح بياناتي من هذا الجهاز">
+        <p>يمسح ما تحفظه البوابة على هذا الجهاز وحده: أكمل المشاهدة، والمفضلة، وتفضيل VLC، وآخر قناة.</p>
+        <ClearDeviceData />
+      </Part>
+    </div>
+  );
+}
