@@ -173,8 +173,18 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
     const rows = sections
       .map((s) => ({ section: s, items: (latest.all(s.id, g.nowS) as unknown as CardRow[]).map((r) => card(r, g.nowS, g.newDays)) }))
       .filter((r) => r.items.length > 0);
-    return reply.send({ announcements: [], matches: null, trending: null, suggestEnabled: false, rows });
+    // T113: the tabs, for the way into browsing at the top of the page (still one request, SC-001)
+    const tabs = browseTabs().map(({ id, name, icon, sectionIds }) => ({ id, name, icon, sectionIds }));
+    return reply.send({ announcements: [], matches: null, trending: null, suggestEnabled: false, tabs, rows });
   });
+
+  /** T113: visible tabs with at least one active section, each with its sections in the owner's order. */
+  function browseTabs(): { id: number; name: string; icon: string | null; sectionIds: number[] }[] {
+    const active = db.prepare("SELECT id, tab_id FROM sections WHERE status = 'active' AND tab_id IS NOT NULL ORDER BY sort_order, id").all() as { id: number; tab_id: number }[];
+    return (db.prepare('SELECT id, name, icon FROM tabs WHERE visible = 1 ORDER BY sort_order, id').all() as { id: number; name: string; icon: string | null }[])
+      .map((t) => ({ ...t, sectionIds: active.filter((x) => x.tab_id === t.id).map((x) => x.id) }))
+      .filter((t) => t.sectionIds.length > 0);
+  }
 
   // 3.3 — sections and tabs
   app.get('/api/sections', async (req, reply) => {
@@ -197,10 +207,7 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
         tab_id: number | null;
       }[]
     ).map((s) => ({ id: s.id, name: s.name, icon: s.icon, kind: s.kind, tabId: s.tab_id, itemCount: counts.get(s.id) ?? 0 }));
-    const tabs = (db.prepare('SELECT id, name, icon FROM tabs WHERE visible = 1 ORDER BY sort_order, id').all() as { id: number; name: string; icon: string | null }[])
-      .map((t) => ({ ...t, sectionIds: sections.filter((s) => s.tabId === t.id).map((s) => s.id) }))
-      .filter((t) => t.sectionIds.length > 0);
-    return reply.send({ tabs, sections });
+    return reply.send({ tabs: browseTabs(), sections });
   });
 
   // 3.4 — one section, page by page
@@ -221,6 +228,9 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
       .prepare(`SELECT s.id, ${sectionName} AS name, s.icon, s.kind FROM sections s WHERE s.id = ? AND s.status = 'active'`)
       .get(sectionId) as { id: number; name: string; icon: string | null; kind: string } | undefined);
     if (!section) throw new AppError('NOT_FOUND');
+    // T113: the tab it is in, for the way back (null: in no visible tab)
+    const tab = browseTabs().find((t) => t.sectionIds.includes(section.id));
+    const sectionOut = { ...section, tab: tab ? { id: tab.id, name: tab.name, sectionCount: tab.sectionIds.length } : null };
 
     const where = `t.section_id = ? AND ${VISIBLE_SQL}${genre === null ? '' : ' AND t.id IN (SELECT title_id FROM title_genres WHERE genre_id = ?)'}`;
     const args: (number | string)[] = genre === null ? [section.id, g.nowS] : [section.id, g.nowS, genre];
@@ -232,7 +242,7 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
         .prepare(`SELECT ${CARD_COLUMNS} FROM titles t ${VISIBLE_JOINS} WHERE ${where} ORDER BY ${SORTS[sort]} ${dir} NULLS LAST, t.id ${dir} LIMIT ? OFFSET ?`)
         .all(...args, limit, offset) as unknown as CardRow[]
     ).map((r) => card(r, g.nowS, g.newDays));
-    return reply.send({ section, items, total, nextOffset: offset + items.length < total ? offset + items.length : null });
+    return reply.send({ section: sectionOut, items, total, nextOffset: offset + items.length < total ? offset + items.length : null });
   });
 
   // 3.6 — several cards at once (registered before 3.5 is irrelevant: different paths)

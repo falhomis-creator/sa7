@@ -94,6 +94,12 @@ describe('GET /api/home (contract 3.2)', () => {
       { id: 2, name: 'مسلسلات', kind: 'series' },
       { id: 1, name: 'الأفلام العربية', kind: 'movies' },
     ]); // not 3 (pending), not 4 (off the home page), not 5 (empty)
+    // T113: the tabs, for the way into browsing, in the same answer (one request, SC-001)
+    expect(b.tabs).toEqual([
+      { id: 1, name: 'أفلام', icon: 'film', sectionIds: [1, 4] },
+      { id: 2, name: 'مسلسلات', icon: 'tv', sectionIds: [2] },
+      { id: 4, name: 'صوتيات', icon: 'music', sectionIds: [5] },
+    ]);
     const films = b.rows[1].items;
     expect(films).toHaveLength(20);
     expect(ids(films).slice(0, 6)).toEqual([hex(1), hex(2), hex(3), hex(4), hex(5), hex(7)]); // 6 hidden, 8 hidden until later
@@ -135,6 +141,9 @@ describe('GET /api/sections (contract 3.3)', () => {
     const s = setup();
     s.db.prepare('UPDATE tabs SET visible = 0 WHERE id = 4').run();
     expect(ids((await get(s, '/api/sections')).json().tabs).length).toBe(2);
+    // T113: nor on the home page, and its section's page names no tab
+    expect((await get(s, '/api/home')).json().tabs.map((t: { id: number }) => t.id)).toEqual([1, 2]);
+    expect((await get(s, '/api/sections/5/items')).json().section.tab).toBeNull();
   });
 });
 
@@ -144,7 +153,7 @@ describe('GET /api/sections/{id}/items (contract 3.4)', () => {
   it('newest first by default, 40 a page, total of visible titles', async () => {
     const s = setup();
     const b = await page(s, '');
-    expect(b.section).toEqual({ id: 1, name: 'الأفلام العربية', icon: null, kind: 'movies' });
+    expect(b.section).toEqual({ id: 1, name: 'الأفلام العربية', icon: null, kind: 'movies', tab: { id: 1, name: 'أفلام', sectionCount: 2 } });
     expect([b.total, b.items.length, b.nextOffset]).toEqual([28, 28, null]);
     expect(b.items[0].id).toBe(hex(1));
   });

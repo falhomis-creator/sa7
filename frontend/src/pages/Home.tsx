@@ -8,8 +8,11 @@ import { EmptyState, ErrorState, PosterRowSkeleton } from '../app/states';
 import { AddToHomeCard } from '../components/AddToHome';
 import { ContinueRow } from '../components/ContinueRow';
 import { PosterRow } from '../components/PosterRow';
+import { tabLink } from '../lib/browse';
+import { SectionIcon } from '../lib/sectionIcons';
+import { Link } from 'react-router';
 import { api } from '../lib/api';
-import type { HomeResponse } from '../lib/types';
+import type { BrowseTab, HomeResponse } from '../lib/types';
 
 export const homeQuery = {
   queryKey: ['home'] as const,
@@ -43,6 +46,8 @@ export default function Home() {
       <h1 className="sr-only">الرئيسية</h1>
       {/* the way to put the portal on the phone's home screen, from the second visit (T092) */}
       <AddToHomeCard />
+      {/* T113: the tabs, the way into the three levels of browsing */}
+      <TabsStrip tabs={home.data.tabs ?? []} />
       {/* this phone's own row, above the sections (T085) */}
       <ContinueRow />
       {rows.length === 0 ? (
@@ -51,5 +56,30 @@ export default function Home() {
         rows.map((r, i) => <PosterRow key={r.section.id} title={r.section.name} items={r.items} moreTo={`/section/${r.section.id}`} eager={i === 0} />)
       )}
     </div>
+  );
+}
+
+/** T113: one chip per tab (from the home page's own answer: still one request), then "كل الأقسام". */
+export function TabsStrip({ tabs }: { tabs: BrowseTab[] }) {
+  if (!tabs.length) return null;
+  const chip = 'flex shrink-0 items-center gap-2 rounded-full border border-line bg-surface px-4 py-2 text-sm font-medium hover:border-accent';
+  return (
+    <nav aria-label="تصفح الأقسام" className="no-scrollbar -mx-4 overflow-x-auto px-4">
+      <ul className="flex gap-2">
+        {tabs.map((t) => (
+          <li key={t.id}>
+            <Link to={tabLink(t)} className={chip}>
+              {t.icon && <SectionIcon icon={t.icon} className="size-4 text-accent" />}
+              {t.name}
+            </Link>
+          </li>
+        ))}
+        <li>
+          <Link to="/browse" className={`${chip} text-muted`}>
+            كل الأقسام
+          </Link>
+        </li>
+      </ul>
+    </nav>
   );
 }

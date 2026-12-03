@@ -13,6 +13,7 @@ import { counted, TITLES } from '../lib/format';
 import type { SectionPage, SectionSort } from '../lib/types';
 import { PlayIcon } from '../app/icons';
 import { cardToItem, sectionLoader, useAudio } from '../player/AudioPlayer';
+import { Crumbs } from './Tab';
 
 export const SORTS: { value: SectionSort; label: string }[] = [
   { value: 'added', label: 'الأحدث' },
@@ -70,8 +71,12 @@ export default function Section() {
 
   const first = q.data?.pages[0];
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
+  const tab = first?.section.tab ?? null;
   return (
     <div className="space-y-5">
+      {/* T113: the way back up: الأقسام ‹ the tab ‹ this section */}
+      {/* a tab of one section opens the section itself: no step for it */}
+      {first && <Crumbs items={[{ to: '/browse', label: 'الأقسام' }, ...(tab && tab.sectionCount > 1 ? [{ to: `/tab/${tab.id}`, label: tab.name }] : []), { label: first.section.name }]} />}
       <header className="flex flex-wrap items-end gap-x-3 gap-y-1">
         {first ? <h1 className="text-xl font-bold">{first.section.name}</h1> : <Skeleton className="h-7 w-40" />}
         {first && <p className="text-sm text-muted">{counted(first.total, TITLES)}</p>}

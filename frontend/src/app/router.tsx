@@ -3,6 +3,7 @@
 // import() only when it is opened, so subscribers never download it. Nothing else may import
 // from ../admin (tests/admin.test.tsx checks it).
 import { createBrowserRouter } from 'react-router';
+import Browse from '../pages/Browse';
 import GetVlc from '../pages/GetVlc';
 import Home from '../pages/Home';
 import Live from '../pages/Live';
@@ -13,6 +14,7 @@ import Favorites from '../pages/Favorites';
 import Help from '../pages/Help';
 import Search from '../pages/Search';
 import Section from '../pages/Section';
+import Tab from '../pages/Tab';
 import Title from '../pages/Title';
 import LivePlayer from '../player/LivePlayer';
 import Watch from '../player/Player';
@@ -35,6 +37,8 @@ export const routes = [
       { path: 'live/:id', element: <LivePlayer /> },
       { path: 'favorites', element: <Favorites /> },
       { path: 'more', element: <More /> },
+      { path: 'browse', element: <Browse /> },
+      { path: 'tab/:id', element: <Tab /> },
       { path: 'section/:id', element: <Section /> },
       { path: 'title/:id', element: <Title /> },
       { path: 'watch/:id', element: <Watch /> },

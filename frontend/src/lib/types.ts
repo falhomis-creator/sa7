@@ -46,6 +46,26 @@ export interface SectionRef {
   kind: 'movies' | 'series' | 'clips' | 'audio';
 }
 
+/** §3.3 GET /api/sections: visible tabs that have a section, and every active section with its count. */
+export interface BrowseTab {
+  id: number;
+  name: string;
+  icon: string | null;
+  sectionIds: number[];
+}
+export interface BrowseSection {
+  id: number;
+  name: string;
+  icon: string | null;
+  kind: SectionRef['kind'];
+  tabId: number | null;
+  itemCount: number;
+}
+export interface SectionsResponse {
+  tabs: BrowseTab[];
+  sections: BrowseSection[];
+}
+
 /** §1.1 */
 export interface Page<T> {
   items: T[];
@@ -59,6 +79,8 @@ export interface HomeResponse {
   matches: unknown | null;
   trending: unknown | null;
   suggestEnabled: boolean;
+  /** T113: the tabs, for the way into browsing (absent from a backend older than T113). */
+  tabs?: BrowseTab[];
   rows: { section: SectionRef; items: TitleCard[] }[];
 }
 
@@ -82,7 +104,8 @@ export interface LiveResponse {
 /** §3.4 GET /api/sections/{id}/items */
 export type SectionSort = 'added' | 'name' | 'year' | 'rating';
 export interface SectionPage extends Page<TitleCard> {
-  section: SectionRef & { icon: string | null };
+  /** T113: tab is the tab it is in, for the way back (absent from a backend older than T113). */
+  section: SectionRef & { icon: string | null; tab?: { id: number; name: string; sectionCount: number } | null };
 }
 
 /** §2 Caps: what this browser can play, sent with every POST /api/play (player/capabilities.ts). */
