@@ -83,6 +83,13 @@ try {
     }
     Add-Check 'PASS' 'Node, WinSW and the settings file present' $Config
 
+    # the other way of running the channels (deploy\live\install-live-tasks.ps1): never both
+    $tasks = @(Get-ScheduledTask -TaskName 'Sa7Live-*' -ErrorAction SilentlyContinue)
+    if ($tasks.Count -gt 0) {
+        $names = ($tasks | ForEach-Object { $_.TaskName }) -join ', '
+        throw "scheduled tasks for the channels are registered ($names): at the next start of the server they would take the capture devices too. Remove them first: deploy\live\install-live-tasks.ps1 -Remove"
+    }
+
     # checked while the service still runs: with a mistake in the file the channels stay on the old settings
     $r = Invoke-NativeCapture 'node' @($Encoder, '--check', '--config', $Config) $P.Root
     foreach ($l in $r.Lines) { Write-Host "  $l" }
