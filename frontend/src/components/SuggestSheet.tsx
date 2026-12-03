@@ -1,10 +1,19 @@
-// T107 — "اقترح لي سهرة" (FR-901, FR-902; contract 3.12). A button on the home page opens a sheet:
-// the subscriber chooses "anything", a genre or a section, and gets one work with the way to it and
-// "another". The phone keeps what it was offered (device: suggested, 50) and sends it, so the same
-// work does not come back soon; the backend starts again when nothing of the choice is left. A
-// work from the owner's picks says why (his line), one from the most watched says so; a rated one
-// shows its rating with the year.
-import { useMutation, useQuery } from '@tanstack/react-query';
+// T107 — "اقترح لي سهرة" (FR-901, FR-902; contract 3.12). A button on the home page opens a sheet
+// that offers one work at a time, with the way to it and "another".
+//
+// The choice (the owner's change of 2026-12-04): "anything", lit when the sheet opens, or any
+// number of genres and of sections together. A chip is lit and put out by a press; the first one
+// lit puts "anything" out, and putting the last one out, or pressing "anything", lights it again.
+// The backend takes a work with ANY of the genres, in ANY of the sections (both lists: one of
+// each). The suggestion follows the choice: every change asks at once, and the work stays in a
+// panel at the bottom of the sheet while the chips scroll above it.
+//
+// The phone keeps what it was offered (device: suggested, 50) and sends it, so the same work does
+// not come back soon; the backend starts again when nothing of the choice is left. An answer that
+// did not arrive before the choice changed is dropped and not kept as offered. A work from the
+// owner's picks says why (his line), one from the most watched says so; a rated one shows its
+// rating with the year.
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { CloseIcon } from '../app/icons';
@@ -16,13 +25,24 @@ import { Poster } from './Poster';
 import { metaText } from './TitleCardView';
 
 export const SUGGEST_TITLE = 'اقترح لي سهرة';
-export type Choice = { kind: 'any' } | { kind: 'genre'; id: number; label: string } | { kind: 'section'; id: number; label: string };
+/** The ids chosen in each group, in rising order; both empty: anything. */
+export interface Choice {
+  genres: number[];
+  sections: number[];
+}
+export const ANYTHING: Choice = { genres: [], sections: [] };
+export const isAnything = (c: Choice): boolean => c.genres.length === 0 && c.sections.length === 0;
+
+/** The list with the id put in, or taken out if it was there; always in rising order. */
+export function toggled(list: number[], id: number): number[] {
+  return list.includes(id) ? list.filter((x) => x !== id) : [...list, id].sort((x, y) => x - y);
+}
 
 /** The query of /api/suggest for a choice and what this phone was offered. */
 export function suggestPath(choice: Choice, exclude: string[]): string {
   const q = new URLSearchParams();
-  if (choice.kind === 'genre') q.set('genre', String(choice.id));
-  if (choice.kind === 'section') q.set('section', String(choice.id));
+  if (choice.genres.length) q.set('genres', choice.genres.join(','));
+  if (choice.sections.length) q.set('sections', choice.sections.join(','));
   if (exclude.length) q.set('exclude', exclude.join(','));
   const s = q.toString();
   return s ? `/api/suggest?${s}` : '/api/suggest';
@@ -48,25 +68,54 @@ export function SuggestButton() {
   );
 }
 
-const chip = (on: boolean) => `shrink-0 rounded-full border px-3 py-1.5 text-sm ${on ? 'border-accent bg-accent text-accent-ink' : 'border-line bg-surface-2 hover:border-accent'}`;
-const same = (a: Choice | null, b: Choice) => a !== null && a.kind === b.kind && (a.kind === 'any' || (b.kind !== 'any' && a.id === b.id));
+const chip = (on: boolean) => `shrink-0 rounded-full border px-3 py-1.5 text-sm ${on ? 'border-accent bg-accent font-medium text-accent-ink' : 'border-line bg-surface-2 hover:border-accent'}`;
+
+/** One group of chips under its small heading; each is lit or put out by a press. */
+function Chips({ title, items, chosen, onToggle }: { title: string; items: { id: number; label: string }[]; chosen: number[]; onToggle: (id: number) => void }) {
+  return (
+    <div className="space-y-2">
+      <h3 className="text-xs font-bold tracking-wide text-muted">{title}</h3>
+      <div className="flex flex-wrap gap-2" role="group" aria-label={title}>
+        {items.map((x) => {
+          const on = chosen.includes(x.id);
+          return (
+            <button key={x.id} type="button" className={chip(on)} aria-pressed={on} onClick={() => onToggle(x.id)}>
+              {x.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 export function SuggestSheet({ onClose }: { onClose: () => void }) {
   const sheet = useRef<HTMLDivElement>(null);
-  const [choice, setChoice] = useState<Choice | null>(null);
+  const [choice, setChoice] = useState<Choice>(ANYTHING);
+  // one more at every "another": a new request for the same choice
+  const [turn, setTurn] = useState(0);
   useEffect(() => sheet.current?.focus(), []);
   const options = useQuery({ queryKey: ['suggest', 'options'], queryFn: ({ signal }) => api.get<SuggestOptions>('/api/suggest/options', { signal }), staleTime: 0 });
-  const ask = useMutation({
-    mutationFn: (c: Choice) => api.get<SuggestResponse>(suggestPath(c, suggestedIds())),
-    onSuccess: (r) => {
-      if (r.item) addSuggested(r.item.id);
-    },
-  });
-  const choose = (c: Choice) => {
-    setChoice(c);
-    ask.mutate(c);
-  };
   const o = options.data;
+  const offer = useQuery({
+    queryKey: ['suggest', 'offer', choice.genres.join(','), choice.sections.join(','), turn],
+    queryFn: async ({ signal }) => {
+      // the signal: a choice changed before the answer came drops the request, and nothing is kept
+      const r = await api.get<SuggestResponse>(suggestPath(choice, suggestedIds()), { signal });
+      if (r.item) addSuggested(r.item.id);
+      return r;
+    },
+    enabled: o !== undefined && o.total > 0,
+    // asked once and never again by itself: every answer is a different work
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    refetchOnReconnect: false,
+    // while the next one comes, the last stays (dimmed): the sheet does not jump
+    placeholderData: keepPreviousData,
+  });
+  const any = isAnything(choice);
+  const item = offer.data?.item ?? null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center" onClick={onClose}>
@@ -78,9 +127,9 @@ export function SuggestSheet({ onClose }: { onClose: () => void }) {
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.key === 'Escape' && onClose()}
-        className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-t-2xl bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] outline-none sm:rounded-2xl"
+        className="flex max-h-[90dvh] w-full max-w-md flex-col gap-4 rounded-t-2xl bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] outline-none sm:rounded-2xl"
       >
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex shrink-0 items-center justify-between gap-3">
           <h2 className="text-lg font-bold">{SUGGEST_TITLE}</h2>
           <button type="button" onClick={onClose} aria-label="إغلاق" className="rounded-full p-1.5 text-muted hover:bg-surface-2 hover:text-ink">
             <CloseIcon className="size-5" />
@@ -99,52 +148,45 @@ export function SuggestSheet({ onClose }: { onClose: () => void }) {
         {o && o.total === 0 && <p className="text-muted">لا اقتراحات الآن. عد لاحقاً.</p>}
         {o && o.total > 0 && (
           <>
-            <div className="space-y-2">
-              <p className="text-sm text-muted">ماذا تحب أن تشاهد؟</p>
-              <div className="flex flex-wrap gap-2" role="group" aria-label="أي شيء أو حسب النوع">
-                <button type="button" className={chip(same(choice, { kind: 'any' }))} aria-pressed={same(choice, { kind: 'any' })} onClick={() => choose({ kind: 'any' })}>
+            {/* the choices scroll; the work under them stays where it is */}
+            <div className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto px-1" data-testid="suggest-choices">
+              <div className="space-y-2">
+                <p className="text-sm text-muted">ماذا تحب أن تشاهد؟ اختر واحداً أو أكثر.</p>
+                <button type="button" className={chip(any)} aria-pressed={any} onClick={() => setChoice(ANYTHING)}>
                   أي شيء
                 </button>
-                {o.genres.map((g) => {
-                  const c: Choice = { kind: 'genre', id: g.id, label: g.label };
-                  return (
-                    <button key={g.id} type="button" className={chip(same(choice, c))} aria-pressed={same(choice, c)} onClick={() => choose(c)}>
-                      {g.label}
-                    </button>
-                  );
-                })}
               </div>
+              {o.genres.length > 0 && <Chips title="التصنيفات" items={o.genres} chosen={choice.genres} onToggle={(id) => setChoice({ ...choice, genres: toggled(choice.genres, id) })} />}
+              {o.genres.length > 0 && o.sections.length > 0 && <hr className="border-line" />}
               {o.sections.length > 0 && (
-                <div className="flex flex-wrap gap-2" role="group" aria-label="حسب القسم">
-                  {o.sections.map((x) => {
-                    const c: Choice = { kind: 'section', id: x.id, label: x.name };
-                    return (
-                      <button key={x.id} type="button" className={chip(same(choice, c))} aria-pressed={same(choice, c)} onClick={() => choose(c)}>
-                        {x.name}
-                      </button>
-                    );
-                  })}
-                </div>
+                <Chips title="الأقسام" items={o.sections.map((x) => ({ id: x.id, label: x.name }))} chosen={choice.sections} onToggle={(id) => setChoice({ ...choice, sections: toggled(choice.sections, id) })} />
               )}
             </div>
 
-            {choice && (
-              <div aria-live="polite" className="border-t border-line pt-4">
-                {ask.isPending && <p className="text-muted">نختار لك…</p>}
-                {ask.isError && (
-                  <p role="alert" className="text-danger">
-                    تعذّر الاقتراح، حاول مرة أخرى.
-                  </p>
-                )}
-                {ask.isSuccess && !ask.data.item && <p className="text-muted">لا شيء في هذا الاختيار الآن، جرّب غيره.</p>}
-                {ask.isSuccess && ask.data.item && <Offer item={ask.data.item} poolSize={ask.data.poolSize} />}
-                {(ask.isError || (ask.isSuccess && ask.data.item)) && (
-                  <button type="button" disabled={ask.isPending} onClick={() => ask.mutate(choice)} className="mt-3 w-full rounded-full bg-surface-2 py-2.5 font-medium hover:bg-line disabled:opacity-50">
-                    {ask.isError ? 'حاول مرة أخرى' : 'اقتراح آخر'}
-                  </button>
-                )}
-              </div>
-            )}
+            <div aria-live="polite" aria-busy={offer.isFetching} className="shrink-0 border-t border-line pt-4">
+              {offer.isPending && <p className="text-muted">نختار لك…</p>}
+              {offer.isError && (
+                <p role="alert" className="text-danger">
+                  تعذّر الاقتراح، حاول مرة أخرى.
+                </p>
+              )}
+              {offer.isSuccess && !item && <p className={offer.isPlaceholderData ? 'text-faint' : 'text-muted'}>لا شيء في هذا الاختيار الآن، جرّب غيره.</p>}
+              {offer.isSuccess && item && (
+                <div className={offer.isPlaceholderData ? 'opacity-40' : undefined} data-testid="suggest-offer">
+                  <Offer item={item} poolSize={offer.data.poolSize} />
+                </div>
+              )}
+              {(offer.isError || item) && (
+                <button
+                  type="button"
+                  disabled={offer.isFetching}
+                  onClick={() => (offer.isError ? void offer.refetch() : setTurn(turn + 1))}
+                  className="mt-3 w-full rounded-full bg-surface-2 py-2.5 font-medium hover:bg-line disabled:opacity-50"
+                >
+                  {offer.isError ? 'حاول مرة أخرى' : 'اقتراح آخر'}
+                </button>
+              )}
+            </div>
           </>
         )}
       </div>
@@ -158,10 +200,10 @@ function Offer({ item, poolSize }: { item: SuggestItem; poolSize: number }) {
   const meta = metaText(item);
   return (
     <div className="flex gap-4">
-      <div className="aspect-[2/3] w-28 shrink-0 overflow-hidden rounded-card bg-surface-2 ring-1 ring-line">
-        <Poster id={item.id} tag={item.posterTag} name={item.name} sizes="112px" eager />
+      <div className="aspect-[2/3] w-24 shrink-0 overflow-hidden rounded-card bg-surface-2 ring-1 ring-line">
+        <Poster id={item.id} tag={item.posterTag} name={item.name} sizes="96px" eager />
       </div>
-      <div className="min-w-0 flex-1 space-y-2">
+      <div className="min-w-0 flex-1 space-y-1.5">
         <p className="text-lg font-bold leading-snug [overflow-wrap:anywhere]">{item.name}</p>
         {meta && <p className="text-sm text-muted">{meta}</p>}
         {why && <p className="text-sm text-accent">{why}</p>}

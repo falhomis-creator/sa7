@@ -1,6 +1,9 @@
 // T107 — "اقترح لي سهرة" (FR-901, FR-902; contract 3.12).
 //
-// A subscriber picks a genre, a section or nothing, and gets one work he has not been offered lately.
+// A subscriber picks genres, sections or nothing, and gets one work he has not been offered lately.
+// The choice (the owner's change of 2026-12-04, multi-select): any of the chosen genres, in any of
+// the chosen sections; a list left empty does not narrow. A work is in the choice once, however
+// many of the chosen genres it carries.
 // What may be offered: a work he can see that is either
 //   rated      rating >= suggest.min_rating (7 unless the owner changed it)
 //   picked     in the owner's picks and on (T106), with or without a rating
@@ -38,7 +41,14 @@ export interface SuggestItem extends TitleCard {
   /** The owner's line for a pick (decision kh1). */
   note: string | null;
 }
-export type Choice = { genre: number } | { section: number } | null;
+/** Genres are joined by "or", sections by "or", the two lists by "and"; an empty list does not narrow. */
+export interface Choice {
+  genres: readonly number[];
+  sections: readonly number[];
+}
+export const ANYTHING: Choice = Object.freeze({ genres: [], sections: [] });
+/** The most ids in one list of a request. */
+export const CHOICE_MAX = 50;
 
 export const minRating = (db: Db): number => readSetting(db, 'suggest.min_rating', 7, isNumIn(0, 10));
 
@@ -56,18 +66,20 @@ const IN_POOL = `${VISIBLE_SQL} AND (t.rating >= ? OR t.jf_id IN (SELECT value F
 
 /** Every work of the choice that may be offered, as cards. */
 function pool(db: Db, choice: Choice, nowS: number, rec: Map<string, unknown>): CardRow[] {
-  const args: (string | number)[] = [];
-  let join = '';
+  const args: string[] = [];
   let where = '';
-  if (choice && 'genre' in choice) {
-    join = 'JOIN title_genres tg ON tg.title_id = t.id JOIN genres gn ON gn.id = tg.genre_id AND gn.suggest = 1';
-    where = ' AND tg.genre_id = ?';
-  } else if (choice) {
-    where = ' AND t.section_id = ?';
+  if (choice.genres.length > 0) {
+    // EXISTS, not a join: a work with two of the chosen genres is one row
+    where += ` AND EXISTS (SELECT 1 FROM title_genres tg JOIN genres gn ON gn.id = tg.genre_id AND gn.suggest = 1
+                           WHERE tg.title_id = t.id AND tg.genre_id IN (SELECT value FROM json_each(?)))`;
+    args.push(JSON.stringify(choice.genres));
   }
-  if (choice) args.push('genre' in choice ? choice.genre : choice.section);
+  if (choice.sections.length > 0) {
+    where += ' AND t.section_id IN (SELECT value FROM json_each(?))';
+    args.push(JSON.stringify(choice.sections));
+  }
   return db
-    .prepare(`SELECT ${CARD_COLUMNS} FROM titles t ${VISIBLE_JOINS} ${join} WHERE ${IN_POOL}${where} ORDER BY t.id`)
+    .prepare(`SELECT ${CARD_COLUMNS} FROM titles t ${VISIBLE_JOINS} WHERE ${IN_POOL}${where} ORDER BY t.id`)
     .all(nowS, minRating(db), JSON.stringify([...rec.keys()]), ...args) as unknown as CardRow[];
 }
 
@@ -122,17 +134,30 @@ export function suggestOptions(db: Db, nowS: number): SuggestOptions {
 
 const ID = /^\d{1,9}$/;
 
-/** ?genre= or ?section= or neither; both, or one that is not a number, is refused. */
-export function choiceOf(q: Record<string, string | undefined>): Choice {
-  const has = (v: string | undefined) => v !== undefined && v !== '';
-  if (has(q.genre) && has(q.section)) throw new AppError('VALIDATION', { details: { genre: 'genre or section, not both' } });
-  for (const k of ['genre', 'section'] as const) {
-    const v = q[k];
-    if (!has(v)) continue;
-    if (!ID.test(v as string)) throw new AppError('VALIDATION', { details: { [k]: 'a number' } });
-    return k === 'genre' ? { genre: Number(v) } : { section: Number(v) };
+type Query = Record<string, string | string[] | undefined>;
+
+/** The numbers of one list: "1,2", a repeated key, and the single value of the older spelling. */
+function idsOf(q: Query, list: 'genres' | 'sections', single: 'genre' | 'section'): number[] {
+  const out = new Set<number>();
+  for (const key of [list, single]) {
+    // a key sent twice arrives as a list: as text it is the same numbers between commas
+    for (const part of String(q[key] ?? '').split(',')) {
+      const v = part.trim();
+      if (v === '') continue;
+      if (!ID.test(v)) throw new AppError('VALIDATION', { details: { [key]: 'numbers separated by commas' } });
+      out.add(Number(v));
+    }
   }
-  return null;
+  if (out.size > CHOICE_MAX) throw new AppError('VALIDATION', { details: { [list]: `${CHOICE_MAX} at most` } });
+  return [...out];
+}
+
+/**
+ * ?genres=1,2 and ?sections=3,4, each optional; neither = anything. ?genre= and ?section=, the
+ * spelling before the multi-select (a page not yet reloaded on a phone), are read into the lists.
+ */
+export function choiceOf(q: Query): Choice {
+  return { genres: idsOf(q, 'genres', 'genre'), sections: idsOf(q, 'sections', 'section') };
 }
 
 /** ?exclude=a,b,c: the valid ids among the first EXCLUDE_MAX; the rest is ignored. */
@@ -170,9 +195,9 @@ export function suggestRoutes(app: FastifyInstance, d: SuggestDeps): void {
     gate(req, reply);
     return suggestOptions(d.db, Math.floor(now() / 1000));
   });
-  app.get<{ Querystring: Record<string, string | undefined> }>('/api/suggest', async (req, reply) => {
+  app.get<{ Querystring: Query }>('/api/suggest', async (req, reply) => {
     gate(req, reply);
     const choice = choiceOf(req.query);
-    return suggest(d.db, choice, excludeOf(req.query.exclude), Math.floor(now() / 1000), d.random);
+    return suggest(d.db, choice, excludeOf([req.query.exclude ?? []].flat()[0]), Math.floor(now() / 1000), d.random);
   });
 }

@@ -11,8 +11,9 @@
 //      the picks, the genres, the two settings
 //   2. what a phone gets through nginx: "most watched" checked work by work against the database,
 //      the home page, the options of the suggestion, suggestions by "anything", by a genre and by
-//      a section, "another" five times without a repeat, the share of picks and trending, a live
-//      channel's page opened by its link (l1)
+//      a section, by several genres, by several sections and by both together (the multi-select
+//      of 2026-12-04), "another" five times without a repeat, the share of picks and trending, a
+//      live channel's page opened by its link (l1)
 //   3. what the owner gets on the server: the picks and the genres pages' data, the two settings
 //      in use; the owner's routes refused from a phone and without a session
 // The phone side is the checklist: deploy/verify/checklist-us9.md.
@@ -246,20 +247,54 @@ async function asPhone() {
   // a genre and a section: what comes belongs to them
   const inGenre = db.prepare('SELECT 1 FROM title_genres tg JOIN titles t ON t.id = tg.title_id WHERE t.jf_id = ? AND tg.genre_id = ?');
   for (const g of opts.genres.slice(0, 3)) {
-    const r = await req(`${phone}/api/suggest?genre=${g.id}`);
+    const r = await req(`${phone}/api/suggest?genres=${g.id}`);
     const it = r.json?.item;
     if (r.status === 200 && it && inGenre.get(it.id, g.id) && r.json.poolSize === g.count) pass(`Genre "${g.label}"`, `${it.name} (of ${g.count})`);
     else fail(`Genre "${g.label}"`, `HTTP ${r.status}: ${it ? `${it.name}, ${inGenre.get(it.id, g.id) ? 'in it' : 'NOT in it'}, pool ${r.json.poolSize} / ${g.count}` : 'no work'}`);
   }
   for (const s of opts.sections.slice(0, 3)) {
-    const r = await req(`${phone}/api/suggest?section=${s.id}`);
+    const r = await req(`${phone}/api/suggest?sections=${s.id}`);
     const it = r.json?.item;
     if (r.status === 200 && it && it.sectionId === s.id && r.json.poolSize === s.count) pass(`Section "${s.name}"`, `${it.name} (of ${s.count})`);
     else fail(`Section "${s.name}"`, `HTTP ${r.status}: ${it ? `${it.name} of section ${it.sectionId}, pool ${r.json.poolSize} / ${s.count}` : 'no work'}`);
   }
-  const both = await req(`${phone}/api/suggest?genre=1&section=1`);
-  if (both.status === 422) pass('A genre and a section together', '422, as it should');
-  else fail('A genre and a section together', `HTTP ${both.status} (should be 422)`);
+  // several at once (the owner's change of 2026-12-04): "or" within a list, "and" between the two
+  const [g1, g2] = opts.genres;
+  const [s1, s2] = opts.sections;
+  if (g1 && g2) {
+    const r = await req(`${phone}/api/suggest?genres=${g1.id},${g2.id}`);
+    const it = r.json?.item;
+    const n = r.json?.poolSize;
+    const inEither = it && (inGenre.get(it.id, g1.id) || inGenre.get(it.id, g2.id));
+    // a work with both genres is counted once: between the larger of the two and their sum
+    if (r.status === 200 && inEither && n >= Math.max(g1.count, g2.count) && n <= g1.count + g2.count) pass(`Genres "${g1.label}" or "${g2.label}"`, `${it.name} (of ${n}; ${g1.count} and ${g2.count} alone)`);
+    else fail(`Genres "${g1.label}" or "${g2.label}"`, `HTTP ${r.status} ${r.json?.error?.code ?? ''}: ${it ? `${it.name}, ${inEither ? 'in one of them' : 'in NEITHER'}, pool ${n} (${g1.count} and ${g2.count} alone)` : 'no work'}`);
+  }
+  if (s1 && s2) {
+    const r = await req(`${phone}/api/suggest?sections=${s1.id},${s2.id}`);
+    const it = r.json?.item;
+    if (r.status === 200 && it && [s1.id, s2.id].includes(it.sectionId) && r.json.poolSize === s1.count + s2.count) pass(`Sections "${s1.name}" or "${s2.name}"`, `${it.name} (of ${r.json.poolSize})`);
+    else fail(`Sections "${s1.name}" or "${s2.name}"`, `HTTP ${r.status} ${r.json?.error?.code ?? ''}: ${it ? `${it.name} of section ${it.sectionId}, pool ${r.json.poolSize} / ${s1.count + s2.count}` : 'no work'}`);
+  }
+  if (g1 && s1) {
+    const r = await req(`${phone}/api/suggest?genres=${g1.id}&sections=${s1.id}`);
+    const it = r.json?.item;
+    const n = r.json?.poolSize;
+    const old = await req(`${phone}/api/suggest?genre=${g1.id}&section=${s1.id}`);
+    const bad = [];
+    if (r.status !== 200) bad.push(`HTTP ${r.status} ${r.json?.error?.code ?? ''}: is this backend older than the multi-select?`);
+    else {
+      if (!(n <= Math.min(g1.count, s1.count))) bad.push(`pool ${n}, more than the genre (${g1.count}) or the section (${s1.count}) alone`);
+      if (it && !(it.sectionId === s1.id && inGenre.get(it.id, g1.id))) bad.push(`${it.name} is not in both`);
+      if (!it && n !== 0) bad.push(`no work with a pool of ${n}`);
+      if (old.status !== 200 || old.json?.poolSize !== n) bad.push(`the older spelling (genre=, section=) answers HTTP ${old.status} with a pool of ${old.json?.poolSize}, not ${n}`);
+    }
+    if (bad.length) fail(`Genre "${g1.label}" and section "${s1.name}" together`, bad.join('; '));
+    else pass(`Genre "${g1.label}" and section "${s1.name}" together`, it ? `${it.name} (of ${n}); the older spelling answers the same` : 'nothing carries both, and the answer says so; the older spelling answers the same');
+  }
+  const wrong = await req(`${phone}/api/suggest?genres=1,x`);
+  if (wrong.status === 422) pass('A list with something that is not a number', '422, as it should');
+  else fail('A list with something that is not a number', `HTTP ${wrong.status} (should be 422)`);
 
   // the share of the recommended (the owner's choice: one in three while any is left)
   const recommended = Number(db.prepare('SELECT count(*) AS n FROM picks WHERE active = 1').get().n) + (await req(`${phone}/api/trending`)).json?.items?.length;
