@@ -163,7 +163,8 @@ export function SuggestSheet({ onClose }: { onClose: () => void }) {
               )}
             </div>
 
-            <div aria-live="polite" aria-busy={offer.isFetching} className="shrink-0 border-t border-line pt-4">
+            {/* as tall with a line of text as with a work: the chips do not move under the finger */}
+            <div aria-live="polite" aria-busy={offer.isFetching} className="min-h-[13.75rem] shrink-0 border-t border-line pt-4">
               {offer.isPending && <p className="text-muted">نختار لك…</p>}
               {offer.isError && (
                 <p role="alert" className="text-danger">

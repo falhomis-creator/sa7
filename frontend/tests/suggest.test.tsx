@@ -445,6 +445,12 @@ describe('the sheet', () => {
     const panel = within(d).getByTestId('suggest-offer').parentElement as HTMLElement;
     expect(scroll.contains(panel)).toBe(false);
     expect(panel.className).toContain('shrink-0');
+    // and it keeps its height when there is only a line to say, so the chips stay under the finger
+    expect(panel.className).toMatch(/(^| )min-h-\[13\.75rem\]( |$)/);
+    answers = [{ item: null, poolSize: 0 }];
+    fireEvent.click(chipOf(d, 'رعب'));
+    const line = await within(d).findByText('لا شيء في هذا الاختيار الآن، جرّب غيره.');
+    expect(line.parentElement).toBe(panel);
     expect(panel.getAttribute('aria-live')).toBe('polite');
     expect(d.className).toContain('flex-col');
     expect(d.className).not.toContain('overflow-y-auto');
