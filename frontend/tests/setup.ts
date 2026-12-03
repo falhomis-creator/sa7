@@ -14,3 +14,7 @@ window.scrollTo = () => undefined;
 // those pages count and answer their own requests; the bar is tested on its own
 // (announcements.test.tsx, which takes the real one back with vi.unmock).
 vi.mock('../src/components/AnnouncementBar', () => ({ AnnouncementBar: () => null, ANNOUNCEMENTS_KEY: ['announcements'], ANNOUNCEMENTS_EVERY_MS: 300_000, KIND_WORD: {} }));
+
+// T102: the same for the matches card on the home page (/api/matches/today); it is tested on its
+// own (matches-card.test.tsx, with vi.unmock).
+vi.mock('../src/components/MatchesCard', () => ({ MatchesCard: () => null, MATCHES_KEY: ['matches', 'today'] }));

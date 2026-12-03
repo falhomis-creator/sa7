@@ -348,3 +348,13 @@ export function addMyRequest(id: number): void {
     return { ...d, requests: list.slice(-MY_REQUESTS_MAX) };
   });
 }
+
+// ---------------------------------------------------------------- the matches card (T102, FR-405)
+/** The subscriber folded "مباريات اليوم" on this phone (data-model: prefs.matchesCollapsed). */
+export function matchesCollapsed(): boolean {
+  return readDevice().prefs?.matchesCollapsed === true;
+}
+export function setMatchesCollapsed(collapsed: boolean): void {
+  if (matchesCollapsed() === collapsed) return;
+  updateDevice((d) => ({ ...d, prefs: { ...(isRecord(d.prefs) ? d.prefs : {}), matchesCollapsed: collapsed } }));
+}

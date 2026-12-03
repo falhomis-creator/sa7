@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { EmptyState, ErrorState, PosterRowSkeleton } from '../app/states';
 import { AddToHomeCard } from '../components/AddToHome';
 import { ContinueRow } from '../components/ContinueRow';
+import { MatchesCard } from '../components/MatchesCard';
 import { PosterRow } from '../components/PosterRow';
 import { tabLink } from '../lib/browse';
 import { SectionIcon } from '../lib/sectionIcons';
@@ -48,6 +49,8 @@ export default function Home() {
       <AddToHomeCard />
       {/* T113: the tabs, the way into the three levels of browsing */}
       <TabsStrip tabs={home.data.tabs ?? []} />
+      {/* T102: today's matches, from their own route (x8); nothing when hidden or none today */}
+      <MatchesCard />
       {/* this phone's own row, above the sections (T085) */}
       <ContinueRow />
       {rows.length === 0 ? (
