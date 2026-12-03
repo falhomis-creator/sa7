@@ -1,6 +1,15 @@
 // Data kept on the subscriber's phone (data-model.md, "بيانات الجهاز"): one versioned key in
-// localStorage. T054 uses the player preference (FR-106); later tasks add progress, favorites and
-// the rest (T084). Fields this file does not know are kept as they are.
+// localStorage. Nothing of it is ever sent to the server (FR-503): two phones on the same line see
+// nothing of each other. Fields this file does not know are kept as they are.
+//
+// T084 adds what "continue watching" and the favourites stand on (FR-501, FR-502, FR-505, FR-506):
+//   - progress: where each film or episode was left, 200 at most (the oldest go first). Less than
+//     two minutes in is not worth remembering; past 95% the work is finished and is forgotten.
+//   - lastEpisode: the episode last opened of each series, 300 series at most.
+//   - favorites: 500 at most (the oldest go first).
+//   - clearDevice: everything this phone remembers, gone.
+// What is read from storage is checked piece by piece: something odd there (an older build, a
+// hand, another program) is passed over, never an error on the screen.
 //
 // localStorage can be missing or refuse to write (private browsing, storage turned off, full):
 // then the data lives in memory for the visit, and nothing fails.
@@ -19,6 +28,29 @@ export interface DeviceData {
 }
 
 let memory: DeviceData | null = null;
+
+// ---- who wants to know that something changed (useDevice.ts): this tab's own writes, and another
+// tab of the portal writing the same key
+let version = 0;
+const listeners = new Set<() => void>();
+let watchingTabs = false;
+function changed(): void {
+  version++;
+  for (const l of [...listeners]) l();
+}
+export function subscribeDevice(listener: () => void): () => void {
+  if (!watchingTabs && typeof window !== 'undefined') {
+    watchingTabs = true;
+    window.addEventListener('storage', (e) => {
+      // key null: the whole storage was cleared
+      if (e.key === DEVICE_KEY || e.key === null) changed();
+    });
+  }
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+/** A number that grows with every change: what a component compares to know it must read again. */
+export const deviceVersion = (): number => version;
 
 const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
@@ -44,6 +76,166 @@ export function updateDevice(change: (d: DeviceData) => DeviceData): void {
   } catch {
     memory = next;
   }
+  changed();
+}
+
+/** "امسح بياناتي من هذا الجهاز" (FR-506): positions, favourites, preferences, everything. */
+export function clearDevice(): void {
+  memory = null;
+  try {
+    localStorage.removeItem(DEVICE_KEY);
+  } catch {
+    // no storage: what was kept in memory is gone already
+  }
+  changed();
+}
+
+// ---------------------------------------------------------------- positions (FR-501, FR-505)
+export const PROGRESS_MAX = 200;
+export const LAST_EPISODE_MAX = 300;
+export const FAVORITES_MAX = 500;
+/** Less than this from the start is not a place worth coming back to. */
+export const RESUME_MIN_S = 120;
+/** Past this share of the length the work is finished (the credits). */
+export const RESUME_MAX_RATIO = 0.95;
+
+export interface Progress {
+  /** The work: the film itself, or the series of an episode. */
+  t: string;
+  /** Seconds from the start. */
+  pos: number;
+  /** Length in seconds. */
+  dur: number;
+  /** When it was saved, in seconds since 1970. */
+  at: number;
+}
+export interface Watching extends Progress {
+  /** The film or the episode to play. */
+  id: string;
+}
+
+const isId = (x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 64;
+const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+const nowS = (): number => Math.floor(Date.now() / 1000);
+const worthResuming = (pos: number, dur: number): boolean => dur > 0 && pos >= RESUME_MIN_S && pos <= dur * RESUME_MAX_RATIO;
+
+function asProgress(x: unknown): Progress | null {
+  if (!isRecord(x) || !isId(x.t) || !isCount(x.pos) || !isCount(x.dur) || !isCount(x.at)) return null;
+  return worthResuming(x.pos, x.dur) ? { t: x.t, pos: x.pos, dur: x.dur, at: x.at } : null;
+}
+/** The positions kept on this phone that can be trusted, by film or episode. */
+function progressMap(d: DeviceData): Record<string, Progress> {
+  const out: Record<string, Progress> = {};
+  if (!isRecord(d.progress)) return out;
+  for (const [id, raw] of Object.entries(d.progress)) {
+    const p = isId(id) ? asProgress(raw) : null;
+    if (p) out[id] = p;
+  }
+  return out;
+}
+function lastEpisodeMap(d: DeviceData): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!isRecord(d.lastEpisode)) return out;
+  for (const [t, e] of Object.entries(d.lastEpisode)) if (isId(t) && isId(e)) out[t] = e;
+  return out;
+}
+
+/** Where this film or episode was left, or null. */
+export function progressOf(id: string): Progress | null {
+  return progressMap(readDevice())[id] ?? null;
+}
+
+/**
+ * Called by the player as a film or an episode plays (T085).
+ *   "saved"    the place is remembered
+ *   "finished" past 95%: the place is forgotten, the work leaves "continue watching"
+ *   "ignored"  the first two minutes, or a length not known yet: nothing changes
+ * An episode (id differs from titleId) is also remembered as the last one of its series.
+ */
+export function saveProgress(id: string, titleId: string, pos: number, dur: number, at: number = nowS()): 'saved' | 'finished' | 'ignored' {
+  if (!isId(id) || !isId(titleId) || !isCount(pos) || !isCount(dur) || dur === 0) return 'ignored';
+  const finished = pos > dur * RESUME_MAX_RATIO;
+  if (!finished && pos < RESUME_MIN_S) return 'ignored';
+  updateDevice((d) => {
+    const progress = progressMap(d);
+    delete progress[id];
+    if (!finished) {
+      progress[id] = { t: titleId, pos: Math.floor(pos), dur: Math.floor(dur), at };
+      const ids = Object.keys(progress);
+      if (ids.length > PROGRESS_MAX) {
+        ids.sort((a, b) => (progress[a] as Progress).at - (progress[b] as Progress).at);
+        for (const old of ids.slice(0, ids.length - PROGRESS_MAX)) delete progress[old];
+      }
+    }
+    const next: DeviceData = { ...d, progress };
+    if (id !== titleId) next.lastEpisode = withLastEpisode(lastEpisodeMap(d), titleId, id);
+    return next;
+  });
+  return finished ? 'finished' : 'saved';
+}
+
+/** "من البداية": the place of one film or episode is forgotten. */
+export function clearProgress(id: string): void {
+  if (!progressOf(id)) return;
+  updateDevice((d) => {
+    const progress = progressMap(d);
+    delete progress[id];
+    return { ...d, progress };
+  });
+}
+
+/** The row "أكمل المشاهدة": the newest first, one entry per work (of a series, its newest episode). */
+export function continueWatching(): Watching[] {
+  const all = Object.entries(progressMap(readDevice())).map(([id, p]) => ({ id, ...p }));
+  all.sort((a, b) => b.at - a.at);
+  const seen = new Set<string>();
+  return all.filter((w) => (seen.has(w.t) ? false : (seen.add(w.t), true)));
+}
+
+function withLastEpisode(map: Record<string, string>, titleId: string, episodeId: string): Record<string, string> {
+  // taken out and put back: the series opened last is the last key, the oldest ones are the first
+  const { [titleId]: _gone, ...rest } = map;
+  const next = { ...rest, [titleId]: episodeId };
+  const keys = Object.keys(next);
+  for (const old of keys.slice(0, Math.max(0, keys.length - LAST_EPISODE_MAX))) delete next[old];
+  return next;
+}
+
+/** The episode last opened of a series ("تابع الحلقة كذا", FR-505), or null. */
+export function lastEpisode(titleId: string): string | null {
+  return lastEpisodeMap(readDevice())[titleId] ?? null;
+}
+
+/** An episode opened where the portal cannot follow the minute (an outside player, FR-504). */
+export function setLastEpisode(titleId: string, episodeId: string): void {
+  if (!isId(titleId) || !isId(episodeId) || lastEpisode(titleId) === episodeId) return;
+  updateDevice((d) => ({ ...d, lastEpisode: withLastEpisode(lastEpisodeMap(d), titleId, episodeId) }));
+}
+
+// ---------------------------------------------------------------- favourites (FR-502)
+function favoriteList(d: DeviceData): string[] {
+  return Array.isArray(d.favorites) ? [...new Set(d.favorites.filter(isId))] : [];
+}
+
+/** The favourites of this phone, the one added last first. */
+export function favorites(): string[] {
+  return favoriteList(readDevice()).reverse();
+}
+
+export function isFavorite(titleId: string): boolean {
+  return favoriteList(readDevice()).includes(titleId);
+}
+
+/** The heart: adds or removes, and says whether the work is a favourite now. */
+export function toggleFavorite(titleId: string): boolean {
+  if (!isId(titleId)) return false;
+  const adding = !isFavorite(titleId);
+  updateDevice((d) => {
+    const list = favoriteList(d).filter((f) => f !== titleId);
+    if (adding) list.push(titleId);
+    return { ...d, favorites: list.slice(-FAVORITES_MAX) };
+  });
+  return adding;
 }
 
 /** The live channel last opened on this phone (FR-1402), or null. */
