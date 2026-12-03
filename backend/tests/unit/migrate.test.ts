@@ -26,17 +26,17 @@ const tables = (db: Db): string[] =>
   (db.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'titles_fts_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
 
 /** The migrations that ship: add the new number here with its tables below. */
-const SHIPPED = [1, 2, 3];
+const SHIPPED = [1, 2, 3, 4];
 
 describe('001_init', () => {
-  it('creates the foundation tables listed in data-model.md, 002_live the live channels, 003_community the announcements, requests and reports', () => {
+  it('creates the foundation tables listed in data-model.md, 002_live the live channels, 003_community the announcements, requests and reports, 004_matches the matches', () => {
     const db = newDb();
     const r = migrate(db);
     expect(r.applied.map((m) => m.version)).toEqual(SHIPPED);
-    expect(r.current).toBe(3);
+    expect(r.current).toBe(4);
     expect(tables(db)).toEqual([
-      'admin_sessions', 'admin_users', 'announcements', 'blocked_log', 'channel_groups', 'channel_health', 'channels', 'episodes', 'genres', 'media_files', 'reports',
-      'request_votes', 'requests', 'schema_migrations', 'seasons', 'sections', 'settings', 'settings_audit', 'sync_runs', 'tabs', 'title_genres', 'title_overrides', 'titles', 'titles_fts',
+      'admin_sessions', 'admin_users', 'announcements', 'blocked_log', 'channel_groups', 'channel_health', 'channels', 'competitions', 'episodes', 'genres', 'match_rules', 'matches',
+      'media_files', 'name_map', 'provider_state', 'reports', 'request_votes', 'requests', 'schema_migrations', 'seasons', 'sections', 'settings', 'settings_audit', 'sync_runs', 'tabs', 'title_genres', 'title_overrides', 'titles', 'titles_fts',
     ]);
     expect(db.prepare('SELECT name FROM tabs ORDER BY sort_order').all()).toEqual([
       { name: 'أفلام' }, { name: 'مسلسلات' }, { name: 'منوعات' }, { name: 'صوتيات' },
@@ -77,7 +77,7 @@ describe('migrate', () => {
     migrate(db);
     const again = migrate(db);
     expect(again.applied).toEqual([]);
-    expect(again.current).toBe(3);
+    expect(again.current).toBe(4);
   });
 
   it('applies new files in number order and records each', () => {
@@ -176,12 +176,12 @@ describe('migrate', () => {
     db.prepare("INSERT INTO settings (key, value) VALUES ('stream.conn_per_client', '4')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-02T12:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([2, 3]);
+    expect(r.applied.map((m) => m.version)).toEqual([2, 3, 4]);
     expect(r.backupFile).toMatch(/sa7-20261202-120000-before-002[.]db$/);
     expect(db.prepare('SELECT jf_name, status FROM sections').all()).toEqual([{ jf_name: 'الأفلام العربية', status: 'active' }]);
     expect(db.prepare("SELECT value FROM settings WHERE key = 'stream.conn_per_client'").get()).toEqual({ value: '4' });
     expect(db.prepare('SELECT name FROM channel_groups ORDER BY sort_order').all()).toEqual([{ name: 'رياضة' }, { name: 'أخبار' }, { name: 'أطفال' }, { name: 'منوعات' }]);
-    expect(db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1, name: 'init' }, { version: 2, name: 'live' }, { version: 3, name: 'community' }]);
+    expect(db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1, name: 'init' }, { version: 2, name: 'live' }, { version: 3, name: 'community' }, { version: 4, name: 'matches' }]);
   });
 
   it('the server as it is after the live channels (version 2, with channels) gets 003_community: a copy first, every row kept', () => {
@@ -192,10 +192,38 @@ describe('migrate', () => {
     db.prepare("INSERT INTO channels (name, group_id, source_type, source) VALUES ('beIN 1', 1, 'local', 'live1.m3u8')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T12:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([3]);
+    expect(r.applied.map((m) => m.version)).toEqual([3, 4]);
     expect(r.backupFile).toMatch(/sa7-20261203-120000-before-003[.]db$/);
     expect(db.prepare('SELECT name, source FROM channels').all()).toEqual([{ name: 'beIN 1', source: 'live1.m3u8' }]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM announcements').get()).toEqual({ n: 0 });
+  });
+
+  it('a server at 003_community (with requests) gets 004_matches: a copy first, every row kept, the owner\'s competitions added', () => {
+    const db = newDb();
+    const all = loadMigrations(MIGRATIONS_DIR);
+    const upTo3 = dirWith(Object.fromEntries(all.filter((m) => m.version <= 3).map((m) => [`00${m.version}_${m.name}.sql`, m.sql])));
+    expect(migrate(db, { dir: upTo3 }).current).toBe(3);
+    db.prepare("INSERT INTO channels (name, group_id, source_type, source) VALUES ('beIN 1', 1, 'local', 'live1.m3u8')").run();
+    db.prepare("INSERT INTO requests (title_text, title_key, kind) VALUES ('فيلم', 'فيلم', 'movie')").run();
+    const backups = tmp('sa7-bk-');
+    const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T14:00:00Z') });
+    expect(r.applied.map((m) => m.version)).toEqual([4]);
+    expect(r.backupFile).toMatch(/sa7-20261203-140000-before-004[.]db$/);
+    expect(db.prepare('SELECT title_text FROM requests').all()).toEqual([{ title_text: 'فيلم' }]);
+    expect(db.prepare('SELECT provider, provider_code, enabled FROM competitions ORDER BY sort_order').all()).toEqual([
+      { provider: 'football-data', provider_code: 'CL', enabled: 1 },
+      { provider: 'football-data', provider_code: 'PL', enabled: 1 },
+      { provider: 'football-data', provider_code: 'PD', enabled: 1 },
+      { provider: 'football-data', provider_code: 'SA', enabled: 1 },
+      { provider: 'manual', provider_code: 'roshn', enabled: 1 },
+    ]);
+    expect(db.prepare("SELECT source, name_ar FROM name_map WHERE kind = 'competition' ORDER BY id").all()).toEqual([
+      { source: 'UEFA Champions League', name_ar: 'دوري أبطال أوروبا' },
+      { source: 'Premier League', name_ar: 'الدوري الإنجليزي الممتاز' },
+      { source: 'Primera Division', name_ar: 'الدوري الإسباني' },
+      { source: 'Serie A', name_ar: 'الدوري الإيطالي' },
+    ]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM matches').get()).toEqual({ n: 0 });
   });
 
   it('ships the real migrations with LF line endings and stable checksums', () => {

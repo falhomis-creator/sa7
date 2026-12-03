@@ -46,7 +46,7 @@ overview.push(`  ${(phone ? 'RAN' : 'NOT RUN').padEnd(8)} T010 phone test (Andro
 out.push('Overview', ...overview, '');
 
 const envh = readEnv();
-const keys = ['JELLYFIN_URL', 'JELLYFIN_PORTAL_TOKEN', 'JELLYFIN_PORTAL_USER_ID', 'JELLYFIN_PORTAL_PASSWORD', 'JELLYFIN_ADMIN_API_KEY', 'SA7_LIVE_DIR', 'FOOTBALL_DATA_API_KEY'];
+const keys = ['JELLYFIN_URL', 'JELLYFIN_PORTAL_TOKEN', 'JELLYFIN_PORTAL_USER_ID', 'JELLYFIN_PORTAL_PASSWORD', 'JELLYFIN_ADMIN_API_KEY', 'SA7_LIVE_DIR', 'FOOTBALL_DATA_TOKEN'];
 out.push('.env (values hidden)');
 for (const k of keys) out.push(`  ${k.padEnd(26)} ${envh[k] ? 'set' : 'missing'}`);
 if (envh.SA7_LIVE_DIR) out.push(`  live folder exists: ${fs.existsSync(envh.SA7_LIVE_DIR) ? 'yes' : 'NO'}`);
@@ -81,7 +81,7 @@ for (const f of ['jellyfin-openapi.json', 'jellyfin-cmdline.json']) {
 
 // Last guard: never write anything that looks like a stored secret.
 let text = out.join('\n') + '\n';
-for (const k of ['JELLYFIN_PORTAL_TOKEN', 'JELLYFIN_ADMIN_API_KEY', 'FOOTBALL_DATA_API_KEY', 'JELLYFIN_PORTAL_PASSWORD']) {
+for (const k of ['JELLYFIN_PORTAL_TOKEN', 'JELLYFIN_ADMIN_API_KEY', 'FOOTBALL_DATA_TOKEN', 'JELLYFIN_PORTAL_PASSWORD']) {
   const v = envh[k];
   if (v && v.length >= 8) text = text.split(v).join('[hidden]');
 }

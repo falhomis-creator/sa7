@@ -707,8 +707,7 @@ CREATE TABLE matches (
   status              TEXT    NOT NULL CHECK (status IN ('scheduled', 'live', 'finished', 'postponed', 'cancelled')),
   home_score          INTEGER,
   away_score          INTEGER,
-  channel_id          INTEGER,           -- محسوبة من match_rules
-  channel_override_id INTEGER,           -- تعديل المدير اليدوي (FR-404)
+  channel_override_id INTEGER,           -- تعديل المدير اليدوي (FR-404)؛ 0 = بلا قناة (t6)
   manual              INTEGER NOT NULL DEFAULT 0 CHECK (manual IN (0, 1)),
   hidden              INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
   fetched_at          INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -742,9 +741,23 @@ CREATE TABLE provider_state (
   requests_today INTEGER NOT NULL DEFAULT 0,
   requests_day   TEXT                    -- YYYY-MM-DD الذي يخصه العداد
 ) STRICT, WITHOUT ROWID;
+
+-- البطولات التي طلبها المالك (FR-406، R10): الأوروبية الأربع من football-data.org، ودوري روشن يدوياً.
+-- تُضاف مرة واحدة هنا؛ ما يعطّله المدير أو يحذفه لا يعود.
+INSERT INTO competitions (provider, provider_code, name, enabled, sort_order) VALUES
+  ('football-data', 'CL', 'UEFA Champions League', 1, 1),
+  ('football-data', 'PL', 'Premier League', 1, 2),
+  ('football-data', 'PD', 'Primera Division', 1, 3),
+  ('football-data', 'SA', 'Serie A', 1, 4),
+  ('manual', 'roshn', 'دوري روشن السعودي', 1, 5);
+INSERT INTO name_map (kind, source, name_ar) VALUES
+  ('competition', 'UEFA Champions League', 'دوري أبطال أوروبا'),
+  ('competition', 'Premier League', 'الدوري الإنجليزي الممتاز'),
+  ('competition', 'Primera Division', 'الدوري الإسباني'),
+  ('competition', 'Serie A', 'الدوري الإيطالي');
 ```
 
-القناة الظاهرة للمباراة = `channel_override_id` إن وُجد، وإلا `channel_id`. المباريات الأقدم من 7 أيام تُحذف.
+القناة الظاهرة للمباراة = `channel_override_id` إن وُجد (و`0` بلا قناة)، وإلا قناة قواعد بطولتها (`match_rules`) **محسوبة عند كل قراءة** من القواعد والقنوات الحالية، فتعديل قاعدة أو إخفاء قناة يظهر فوراً حتى للمباريات اليدوية التي لا يعيد أحد جلبها (قرار x1، T100). المباريات الأقدم من 7 أيام تُحذف (`db/housekeeping.ts`).
 
 *(T099، قرارات t1–t7 اعتمدها المالك 2026-12-03)* التوقيت والقناة والأسماء (`backend/src/matches/`):
 

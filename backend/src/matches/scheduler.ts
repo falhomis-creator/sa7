@@ -1,0 +1,127 @@
+// T100 — When the server fetches the matches (FR-402, R10): every 15 minutes, every 5 while a
+// match of an enabled competition may be playing (from 5 minutes before its kickoff while the
+// source still says "scheduled", and while it says "live"). One request gives all the enabled
+// competitions and the days around today. A failed fetch changes nothing on the card: the last
+// matches stay, with their time (stale after 45 minutes). The next try comes at the usual time.
+//
+// Fetching does not wait for the admin's switch (matches.enabled): he can set the competitions,
+// names and channels before he shows the card (x4). With no enabled competition nothing is asked.
+// Phones never reach the internet for this: they read GET /api/matches/today from the database.
+
+import type { Db } from '../db/db.js';
+import type { MatchProvider, MatchStatus } from './providers/types.js';
+import { ProviderError } from './providers/types.js';
+import { enabledCodes, recentFetched, recordFailure, saveFetched } from './store.js';
+import { LIVE_CARRY_S, yemenDayRange } from './time.js';
+
+export const NORMAL_MS = 15 * 60_000;
+export const FAST_MS = 5 * 60_000;
+/** The first fetch after start-up waits this long (the backend settles first). */
+export const FIRST_MS = 10_000;
+
+/** Could a match be playing now? Then the next fetch is in 5 minutes. */
+export function pollFast(rows: readonly { kickoffAt: number; status: MatchStatus }[], nowS: number): boolean {
+  return rows.some((m) => {
+    if (nowS - m.kickoffAt >= LIVE_CARRY_S) return false;
+    if (m.status === 'live') return true;
+    return m.status === 'scheduled' && nowS >= m.kickoffAt - FAST_MS / 1000;
+  });
+}
+
+/** The UTC days to ask for: the Yemen day runs from 21:00 UTC yesterday to 21:00 UTC today, so
+ *  yesterday and today, and tomorrow too in case the source leaves dateTo out. */
+export function fetchRange(nowS: number): { dateFrom: string; dateTo: string } {
+  const { from, to } = yemenDayRange(nowS);
+  const day = (s: number) => new Date(s * 1000).toISOString().slice(0, 10);
+  return { dateFrom: day(from), dateTo: day(to + 86_400 - 1) };
+}
+
+export interface RunResult {
+  /** false: no enabled competition, nothing was asked. */
+  asked: boolean;
+  ok: boolean;
+  saved: number;
+  removed: number;
+  /** Entries the source gave that could not be used (t1, unknown status, unasked competition). */
+  skipped: number;
+  error: string | null;
+}
+
+export interface MatchSchedulerOptions {
+  db: Db;
+  provider: MatchProvider;
+  now?: () => number;
+  log?: { info(msg: string): void; warn(msg: string): void };
+}
+
+export class MatchScheduler {
+  private readonly o: MatchSchedulerOptions;
+  private readonly now: () => number;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private running: Promise<RunResult> | null = null;
+  private stopped = true;
+  private failing = false;
+
+  constructor(o: MatchSchedulerOptions) {
+    this.o = o;
+    this.now = o.now ?? Date.now;
+  }
+
+  start(): void {
+    this.stopped = false;
+    this.schedule(FIRST_MS);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  /** "Refresh now" from the admin (T101), and every timer: one fetch at a time. */
+  refresh(): Promise<RunResult> {
+    if (this.running) return this.running;
+    this.running = this.run().finally(() => {
+      this.running = null;
+      if (!this.stopped) this.schedule(this.nextDelayMs());
+    });
+    return this.running;
+  }
+
+  nextDelayMs(): number {
+    const nowS = Math.floor(this.now() / 1000);
+    return pollFast(recentFetched(this.o.db, this.o.provider.id, nowS), nowS) ? FAST_MS : NORMAL_MS;
+  }
+
+  private schedule(ms: number): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.refresh(), ms);
+    this.timer.unref?.();
+  }
+
+  private async run(): Promise<RunResult> {
+    const { db, provider, log } = this.o;
+    const codes = enabledCodes(db, provider.id);
+    if (!codes.length) return { asked: false, ok: true, saved: 0, removed: 0, skipped: 0, error: null };
+    const req = { codes, ...fetchRange(Math.floor(this.now() / 1000)) };
+    try {
+      const r = await provider.fetchMatches(req);
+      const s = saveFetched(db, provider.id, req, r, Math.floor(this.now() / 1000));
+      const skipped = r.skipped + s.skipped;
+      if (this.failing) log?.info(`matches: ${provider.id} answers again`);
+      this.failing = false;
+      if (r.skipped) log?.warn(`matches: ${r.skipped} from ${provider.id} left out (${r.reasons.join('; ')})`);
+      return { asked: true, ok: true, saved: s.saved, removed: s.removed, skipped, error: null };
+    } catch (e) {
+      const msg = e instanceof ProviderError ? e.message : `internal: ${e instanceof Error ? e.message : String(e)}`;
+      try {
+        recordFailure(db, provider.id, msg, Math.floor(this.now() / 1000));
+      } catch {
+        // the database itself failed: the log below still says why
+      }
+      if (!this.failing) log?.warn(`matches: ${provider.id} failed (${msg}); the last matches stay on the card`);
+      this.failing = true;
+      return { asked: true, ok: false, saved: 0, removed: 0, skipped: 0, error: msg };
+    }
+  }
+}

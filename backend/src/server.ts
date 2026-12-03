@@ -8,6 +8,7 @@
 //   4. HTTP app on 127.0.0.1 only (subscribers come through nginx)
 //   5. sync scheduler: at start-up, every 15 minutes, nightly; the database clean-up at start-up and after the nightly run
 //   6. route b: sessions in memory, Jellyfin's temporary folder cleaned now and every 10 minutes
+//   7. matches (T100): football-data.org every 15 minutes (5 during a match), if FOOTBALL_DATA_TOKEN is set
 // Logs are JSON lines on stdout; WinSW writes them to C:\Sa7Portal\logs\services (rolled by size).
 
 import path from 'node:path';
@@ -28,6 +29,8 @@ import { isIntIn, readSetting } from './settings/read.js';
 import { syncMaintenanceFiles } from './admin/maintenance.js';
 import { liveDirOf } from './live/channels.js';
 import { LiveHealth } from './live/health.js';
+import { MatchScheduler } from './matches/scheduler.js';
+import { FootballDataProvider } from './matches/providers/footballData.js';
 
 export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
@@ -54,6 +57,9 @@ export async function main(): Promise<FastifyInstance> {
     const syncLog = { info: (s: string) => app?.log.info(s), warn: (s: string) => app?.log.warn(s) };
     const sync = new CatalogSync(db, jf, { log: syncLog });
     const scanner = new LibraryScanner({ db, jf, sync, log: syncLog });
+    // T100: without the token the card shows the admin's manual matches only (configNotices says so)
+    const token = config.secrets.footballDataToken;
+    const matchProvider = token ? new FootballDataProvider({ token }) : null;
 
     app = buildApp({
       db,
@@ -73,6 +79,7 @@ export async function main(): Promise<FastifyInstance> {
       scan: { scanner, sync },
       // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
+      matches: { providers: matchProvider ? [matchProvider.id] : [] },
       stream: { hls: remux },
       play: { remux },
       logger: {
@@ -100,7 +107,7 @@ export async function main(): Promise<FastifyInstance> {
       housekeeping: () => {
         const h = nightlyCleanup(db);
         if (h.error) log.warn(`database clean-up failed: ${h.error}`);
-        else log.info(`database clean-up: ${h.blocked} refused-attempt rows, ${h.sessions} admin sessions, ${h.syncRuns} sync runs removed`);
+        else log.info(`database clean-up: ${h.blocked} refused-attempt rows, ${h.sessions} admin sessions, ${h.syncRuns} sync runs, ${h.reports} reports, ${h.matches} matches removed`);
       },
     });
 
@@ -112,10 +119,12 @@ export async function main(): Promise<FastifyInstance> {
 
     // T080: a look at every live channel's playlist once a minute; a stop opens an alert in /admin
     const liveHealth = new LiveHealth({ db, liveDir: () => liveDirOf(db, config.paths.liveDirInitial), log: syncLog });
+    const matches = matchProvider ? new MatchScheduler({ db, provider: matchProvider, log: syncLog }) : null;
 
     app.addHook('onClose', async () => {
       scheduler.stop();
       liveHealth.stop();
+      matches?.stop();
       stopCleaning();
       await remux.close(); // stops every route b session in Jellyfin
       db.close();
@@ -126,6 +135,7 @@ export async function main(): Promise<FastifyInstance> {
     log.info({ port: config.port }, `sa7-backend ${build} listening on 127.0.0.1:${config.port}`);
     scheduler.start();
     liveHealth.start();
+    matches?.start();
     return app;
   } catch (err) {
     if (app) await app.close().catch(() => undefined);

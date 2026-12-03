@@ -6,12 +6,14 @@
 //   admin_sessions  ended: past expires_at, or 12 hours without activity
 //   sync_runs       beyond the last 500
 //   reports         resolved more than 180 days ago (T096)
+//   matches         kicked off more than 7 days ago (T100)
 // then PRAGMA optimize and the search index's own optimize. Tables that later tasks add
-// (view_events, matches) join this list with their tasks.
+// (view_events) join this list with their tasks.
 // Never throws: a failed clean-up must not stop the backend; it is tried again the next night.
 
 import { yemenClock } from '../jellyfin/schedule.js';
 import type { Db } from './db.js';
+import { deleteOldMatches } from '../matches/store.js';
 
 export const BLOCKED_KEEP_DAYS = 30;
 const SESSION_IDLE_S = 12 * 3600;
@@ -23,11 +25,12 @@ export interface Housekeeping {
   sessions: number;
   syncRuns: number;
   reports: number;
+  matches: number;
   error: string | null;
 }
 
 export function nightlyCleanup(db: Db, nowMs: number = Date.now()): Housekeeping {
-  const out: Housekeeping = { blocked: 0, sessions: 0, syncRuns: 0, reports: 0, error: null };
+  const out: Housekeeping = { blocked: 0, sessions: 0, syncRuns: 0, reports: 0, matches: 0, error: null };
   try {
     const cutoffDay = yemenClock(nowMs - BLOCKED_KEEP_DAYS * 86_400_000).day;
     const nowS = Math.floor(nowMs / 1000);
@@ -38,6 +41,7 @@ export function nightlyCleanup(db: Db, nowMs: number = Date.now()): Housekeeping
         db.prepare("DELETE FROM sync_runs WHERE status <> 'running' AND id NOT IN (SELECT id FROM sync_runs ORDER BY id DESC LIMIT ?)").run(SYNC_RUNS_KEEP).changes,
       );
       out.reports = Number(db.prepare("DELETE FROM reports WHERE status = 'resolved' AND resolved_at < ?").run(nowS - REPORTS_KEEP_DAYS * 86_400).changes);
+      out.matches = deleteOldMatches(db, nowS);
     });
     db.raw.exec('PRAGMA optimize');
     db.raw.exec("INSERT INTO titles_fts (titles_fts) VALUES ('optimize')");
