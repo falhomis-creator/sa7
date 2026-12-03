@@ -56,6 +56,10 @@ export const AlertIcon = (p: P) => (
 export const ShareIcon = (p: P) => (
   <svg {...base(p)}><path d="M12 3v12" /><path d="m7.5 7.5 4.5-4.5 4.5 4.5" /><path d="M8 10H6a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-2" /></svg>
 );
+/** An arrow down onto a tray: "download" (T111). */
+export const DownloadIcon = (p: P) => (
+  <svg {...base(p)}><path d="M12 3v12" /><path d="m7.5 10.5 4.5 4.5 4.5-4.5" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
+);
 /** A plus in a rounded square: "add to home screen". */
 export const AddSquareIcon = (p: P) => (
   <svg {...base(p)}><rect x="3.5" y="3.5" width="17" height="17" rx="4" /><path d="M12 8v8M8 12h8" /></svg>

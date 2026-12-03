@@ -57,3 +57,12 @@ export function duration(seconds: number | null): string {
   return [h ? counted(h, HOURS) : '', m ? counted(m, MINUTES) : ''].filter(Boolean).join(' و');
 }
 
+/** 734003200 -> "700 ميجابايت", 1610612736 -> "1.5 جيجابايت"; nothing for an unknown size. */
+export function fileSize(bytes: number | null): string {
+  if (bytes === null || !(bytes > 0)) return '';
+  // each unit is left when its rounded number would reach the next one: never "1024 كيلوبايت"
+  const kb = Math.max(1, Math.round(bytes / 1024));
+  if (kb < 1024) return `${num(kb)} كيلوبايت`;
+  const mb = Math.round(bytes / 1_048_576);
+  return mb < 1000 ? `${num(mb)} ميجابايت` : `${rating(bytes / 1_073_741_824)} جيجابايت`;
+}

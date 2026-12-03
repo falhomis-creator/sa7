@@ -41,6 +41,14 @@ describe('layout', () => {
     expect([...links].find((a) => a.getAttribute('aria-current') === 'page')?.textContent).toBe('المزيد');
   });
 
+  it('"More": every line opens a page; the cancelled download centre is not among them (T111)', async () => {
+    renderAt('/more');
+    const list = (await screen.findByRole('heading', { level: 1, name: 'المزيد' })).nextElementSibling as HTMLElement;
+    const lines = [...list.querySelectorAll('li')];
+    expect(lines.map((li) => li.querySelector('a')?.getAttribute('href'))).toEqual(['/browse', '/request', '/get-vlc', '/help']);
+    expect(list.textContent).not.toMatch(/مركز التحميل|قريباً/);
+  });
+
   it('home page reaches the backend through the API client, in one request', async () => {
     renderAt('/');
     expect(await screen.findByText('لا توجد أعمال بعد')).toBeTruthy();

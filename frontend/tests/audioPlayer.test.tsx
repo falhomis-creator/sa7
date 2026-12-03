@@ -20,7 +20,7 @@ const TOTAL = 50;
 const detail = (n: number): TitleDetail => ({
   ...card(n), originalTitle: null, overview: null, genres: [], runtimeS: 240, premiereDate: null, backdropTag: null,
   section: { id: SEC, name: 'شيلات' }, files: [{ sourceId: 'f'.repeat(32), quality: null, container: 'mp3', sizeBytes: 1, durationS: 240, compat: 'web', highBitrate: false, audio: [], subtitles: [] }],
-  seasons: [], album: null, artist: n === 3 ? 'فرقة الأنصار' : null, officialRating: null,
+  seasons: [], album: null, artist: n === 3 ? 'فرقة الأنصار' : null, officialRating: null, download: false,
 }) as TitleDetail;
 const playAnswer = (itemId: string, more: Partial<PlayResponse> = {}): PlayResponse => ({
   playId: `G${itemId.slice(-2)}`, route: 'a', reasons: ['direct'],

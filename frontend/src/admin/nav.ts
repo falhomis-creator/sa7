@@ -1,6 +1,7 @@
 // T068 — The admin pages of Phase 5 (US3). Later stories add their own (channels T079,
-// announcements T094, requests T095, reports T096, matches T101, picks T106, downloads T109,
-// statistics T113): one line here and one route in AdminApp.tsx.
+// announcements T094, requests T095, reports T096, matches T101, picks T106, statistics T113): one
+// line here and one route in AdminApp.tsx. Downloads have no page of their own: the permission is
+// on the tab, the section and the title (T109), the speed on "الحماية والسرعة" (T110).
 
 export interface AdminPage {
   /** Path under /admin. */

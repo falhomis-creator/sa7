@@ -26,12 +26,12 @@ const detail = (more: Partial<TitleDetail> = {}): TitleDetail => ({
   id: MOVIE, kind: 'movie', name: 'عائلة زيزي', year: 1963, rating: 7.9, sectionId: 3, posterTag: 'p',
   badges: { quality: '720p', lang: null, isNew: false, needsVlc: true }, seasonCount: null, episodeCount: null,
   originalTitle: 'Zizi Family', overview: 'قصة عائلة.', genres: [{ id: 1, label: 'كوميدي' }], runtimeS: 6120, officialRating: null,
-  premiereDate: null, backdropTag: null, section: { id: 3, name: 'الأفلام العربية' }, files: [file()], seasons: [], album: null, artist: null,
+  premiereDate: null, backdropTag: null, section: { id: 3, name: 'الأفلام العربية' }, files: [file()], seasons: [], album: null, artist: null, download: false,
   ...more,
 });
 const ep = (n: number, season: string, more: Partial<EpisodeInfo> = {}): EpisodeInfo => ({
   id: `${n}`.padStart(32, 'e'), titleId: SERIES, seasonId: season, seasonNumber: 1, number: n, numberEnd: null, name: `الحلقة ${n}`,
-  overview: null, runtimeS: 2580, imageTag: null, quality: '1080p', compat: 'remux', highBitrate: false, ...more,
+  overview: null, runtimeS: 2580, imageTag: null, quality: '1080p', compat: 'remux', highBitrate: false, download: false, ...more,
 });
 const SERIES_DETAIL = detail({
   id: SERIES, kind: 'series', name: 'باب الحارة', runtimeS: null, seasonCount: 2, episodeCount: 3, files: [],

@@ -313,6 +313,9 @@ describe('FR-207: the player gives the file to nobody (T062)', () => {
     expect(v.hasAttribute('disableremoteplayback')).toBe(true);
     expect(v.getAttribute('x-webkit-airplay')).toBe('deny');
     expect(v.hasAttribute('controls')).toBe(true); // the subscriber still has play, seek, sound, full screen
+    // T111: the download button lives on the title page only, whatever the title allows
+    expect(screen.queryByRole('button', { name: /تحميل/ })).toBeNull();
+    expect(document.querySelector('a[download]')).toBeNull();
   });
 
   it('no right-click or long-press menu on the video or around it, no dragging the video out', async () => {

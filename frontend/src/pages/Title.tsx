@@ -4,11 +4,14 @@
 //   series            its seasons, then the episodes of the chosen one, each with its own play
 // "Play" opens /watch/{id}: the player (T053) lives there, so this page does not change with it.
 // The chosen season and version are kept in the address, so the back button returns to them.
+// T111 (FR-1501): beside "play", and at each episode, the "تحميل" button, only where the title or
+// the episode says `download: true`. Where it says false nothing at all is drawn.
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { BackIcon, PlayIcon } from '../app/icons';
 import { EmptyState, ErrorState, Skeleton } from '../app/states';
+import { DownloadButton } from '../components/DownloadButton';
 import { FavoriteButton } from '../components/FavoriteButton';
 import { ReportButton } from '../components/ReportSheet';
 import { HIGH_BITRATE, HighBitrateMark, HighBitrateNote } from '../components/HighBitrate';
@@ -188,6 +191,7 @@ export function versionLabel(f: FileInfo, all: FileInfo[]): string {
 }
 
 function PlayArea({ t, source, onSource }: { t: TitleDetail; source: string | null; onSource: (s: string | null) => void }) {
+  const qc = useQueryClient();
   if (t.files.length === 0) {
     return <EmptyState title="هذا العمل غير متاح حالياً">الملف غير موجود الآن. جرّب لاحقاً.</EmptyState>;
   }
@@ -195,17 +199,30 @@ function PlayArea({ t, source, onSource }: { t: TitleDetail; source: string | nu
   const chosen = t.files.length > 1 && file !== t.files[0] ? file.sourceId : null;
   return (
     <section className="space-y-3" aria-label="المشاهدة">
-      {t.kind === 'audio' ? (
-        <ListenButton t={t} />
-      ) : (
-        <Link
-          to={watchPath(t.id, chosen)}
-          className="flex w-full items-center justify-center gap-2 rounded-full bg-accent px-8 py-3 text-lg font-bold text-accent-ink hover:brightness-110 sm:inline-flex sm:w-auto"
-        >
-          <PlayIcon className="size-5" />
-          تشغيل
-        </Link>
-      )}
+      <div className="flex flex-wrap items-center gap-3">
+        {t.kind === 'audio' ? (
+          <ListenButton t={t} />
+        ) : (
+          <Link
+            to={watchPath(t.id, chosen)}
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-accent px-8 py-3 text-lg font-bold text-accent-ink hover:brightness-110 sm:inline-flex sm:w-auto"
+          >
+            <PlayIcon className="size-5" />
+            تشغيل
+          </Link>
+        )}
+        {t.download && (
+          // the key: another version is another file, with its own answer
+          <DownloadButton
+            key={file.sourceId}
+            itemId={t.id}
+            sourceId={chosen}
+            label={`تحميل ${t.name}`}
+            sizeBytes={file.sizeBytes}
+            onGone={() => void qc.invalidateQueries({ queryKey: titleQuery(t.id).queryKey })}
+          />
+        )}
+      </div>
       {t.files.length > 1 && (
         <div role="group" aria-label="النسخة" className="flex flex-wrap gap-2">
           {t.files.map((f) => (
@@ -420,35 +437,47 @@ function EpisodeThumb({ id, tag, number }: { id: string; tag: string | null; num
 }
 
 function EpisodeRow({ e }: { e: EpisodeInfo }) {
+  const qc = useQueryClient();
   const { number, name } = episodeTitle(e);
   const label = [number ? `الحلقة ${number}` : '', name ?? '', duration(e.runtimeS), e.compat === 'vlc' ? 'يعمل في VLC' : '', e.highBitrate ? HIGH_BITRATE : '']
     .filter(Boolean)
     .join('، ');
   return (
-    <Link to={watchPath(e.id)} aria-label={`تشغيل ${label}`} className="group flex items-center gap-3 rounded-card bg-surface p-2 ring-1 ring-line hover:ring-accent/60">
-      <div className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-md bg-surface-2 sm:w-36">
-        <EpisodeThumb id={e.id} tag={e.imageTag} number={number} />
-        <span className="absolute inset-0 flex items-center justify-center bg-bg/30 opacity-0 transition-opacity group-hover:opacity-100">
-          <PlayIcon className="size-8 text-ink" />
-        </span>
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">
-          {number && <span className="text-muted">الحلقة {number}</span>}
-          {number && name && <span className="text-faint"> · </span>}
-          {name && <span>{name}</span>}
-        </p>
-        <p className="flex items-center gap-2 text-xs text-muted">
-          {duration(e.runtimeS)}
-          {e.quality && e.quality !== 'SD' && <span dir="ltr">{e.quality}</span>}
-          {e.compat === 'vlc' && (
-            <span className="flex size-5 items-center justify-center rounded-full bg-[#f47b20]" title="يعمل في VLC">
-              <VlcCone className="size-3.5" />
-            </span>
-          )}
-          {e.highBitrate && <HighBitrateMark />}
-        </p>
-      </div>
-    </Link>
+    // the row plays; the download button is beside the link, not inside it
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-card bg-surface p-2 ring-1 ring-line hover:ring-accent/60">
+      <Link to={watchPath(e.id)} aria-label={`تشغيل ${label}`} className="group flex min-w-0 flex-1 items-center gap-3">
+        <div className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-md bg-surface-2 sm:w-36">
+          <EpisodeThumb id={e.id} tag={e.imageTag} number={number} />
+          <span className="absolute inset-0 flex items-center justify-center bg-bg/30 opacity-0 transition-opacity group-hover:opacity-100">
+            <PlayIcon className="size-8 text-ink" />
+          </span>
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">
+            {number && <span className="text-muted">الحلقة {number}</span>}
+            {number && name && <span className="text-faint"> · </span>}
+            {name && <span>{name}</span>}
+          </p>
+          <p className="flex items-center gap-2 text-xs text-muted">
+            {duration(e.runtimeS)}
+            {e.quality && e.quality !== 'SD' && <span dir="ltr">{e.quality}</span>}
+            {e.compat === 'vlc' && (
+              <span className="flex size-5 items-center justify-center rounded-full bg-[#f47b20]" title="يعمل في VLC">
+                <VlcCone className="size-3.5" />
+              </span>
+            )}
+            {e.highBitrate && <HighBitrateMark />}
+          </p>
+        </div>
+      </Link>
+      {e.download && (
+        <DownloadButton
+          compact
+          itemId={e.id}
+          label={`تحميل ${number ? `الحلقة ${number}` : e.name}`}
+          onGone={() => void qc.invalidateQueries({ queryKey: seasonQuery(e.seasonId).queryKey })}
+        />
+      )}
+    </div>
   );
 }

@@ -258,6 +258,8 @@ export interface EpisodeInfo {
   quality: Badges['quality'];
   compat: FileInfo['compat'];
   highBitrate: boolean;
+  /** T109: the "تحميل" button of this episode. false says nothing about why. */
+  download: boolean;
 }
 
 /** §2 TitleDetail (GET /api/titles/{id}, §3.5) */
@@ -274,6 +276,18 @@ export interface TitleDetail extends TitleCard {
   seasons: SeasonInfo[];
   album: string | null;
   artist: string | null;
+  /** T109: the "تحميل" button of a film, a clip or an audio file; always false for a series. */
+  download: boolean;
+}
+
+/** §3.12 POST /api/download/{id} */
+export interface DownloadLink {
+  /** "/dl/<grant>/<name>": opening it starts the download. */
+  url: string;
+  /** The title with the file's extension: the name it is saved under. */
+  name: string;
+  sizeBytes: number | null;
+  expiresInS: number;
 }
 
 /** §3.7 GET /api/seasons/{id}/episodes */

@@ -16,7 +16,7 @@ const card = (n: number, more: Partial<TitleCard> = {}): TitleCard => ({
 });
 const detail = (n: number): TitleDetail => ({
   ...card(n), originalTitle: null, overview: null, genres: [], runtimeS: 6000, officialRating: null, premiereDate: null, backdropTag: null,
-  section: { id: 1, name: 'الأفلام' }, files: [], seasons: [], album: null, artist: null,
+  section: { id: 1, name: 'الأفلام' }, files: [], seasons: [], album: null, artist: null, download: false,
 });
 
 let gone: Set<string>;

@@ -1,5 +1,5 @@
 // T055 — GET /api/vlc (FR-1502, FR-104): the VLC files for Android the server holds, for the page
-// /get-vlc and, later, the card at the top of the download centre (T111).
+// /get-vlc. (The download centre whose top card would have used it too was cancelled, 2026-12-03.)
 //
 // The owner downloads them from videolan.org into <root>/data/apps, which nginx serves at /apps/
 // (deploy/nginx/nginx.conf). videolan.org names them VLC-Android-<version>-<abi>.apk, one file per
