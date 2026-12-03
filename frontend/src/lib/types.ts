@@ -133,6 +133,8 @@ export interface PlayResponse {
   audio: PlayAudio[];
   subtitles: PlaySubtitle[];
   external: { url: string; android: string; ios: string; subtitle: string | null };
+  /** T088: for an episode, the same links to the rest of its season as one list (absent from a backend older than T088). */
+  playlist?: { url: string; android: string; ios: string; subtitle: string | null } | null;
   next: { id: string; name: string } | null;
   warnings: 'high_bitrate'[];
   expiresAt: string;

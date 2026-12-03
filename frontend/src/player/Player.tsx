@@ -210,12 +210,22 @@ function External({ play, caps, again, waiting, pref, choosePref }: Shared & { p
   const phone = caps.device === 'android' || caps.device === 'ios';
   const [noApp, setNoApp] = useState(false);
   const [copied, setCopied] = useState<boolean | null>(null);
+  // T088, FR-602: an episode goes to VLC as the rest of its season, so VLC goes on by itself
+  const links = play.playlist ?? play.external;
+  const episode = play.item.id !== play.item.titleId;
+  // FR-504: the episode opened in VLC is the one to go on with; VLC keeps the minute itself
+  const send = useCallback(() => {
+    if (episode) setLastEpisode(play.item.titleId, play.item.id);
+    return openExternal(links, caps.device, () => setNoApp(true));
+  }, [episode, play.item.titleId, play.item.id, links, caps.device]);
 
   // Scenario 2: no extra step. The tap on "تشغيل" still counts as the subscriber's own gesture
   // for the moment the answer takes, so the phone lets the page open VLC.
   useEffect(() => {
-    if (phone) openExternal(play.external, caps.device, () => setNoApp(true));
-  }, [phone, play.external, caps.device]);
+    if (phone) send();
+    // a computer cannot be sent to VLC, but the episode is still the one chosen
+    else if (episode) setLastEpisode(play.item.titleId, play.item.id);
+  }, [phone, send, episode, play.item.titleId, play.item.id]);
 
   const why = play.reasons.length === 1 && play.reasons[0] === 'prefer_external' && pref === 'vlc' ? 'اخترت تشغيل الأعمال في VLC على هذا الجهاز.' : externalReason(play.reasons);
   return (
@@ -233,7 +243,7 @@ function External({ play, caps, again, waiting, pref, choosePref }: Shared & { p
             type="button"
             onClick={() => {
               setNoApp(false);
-              openExternal(play.external, caps.device, () => setNoApp(true));
+              send();
             }}
             className="inline-flex items-center justify-center gap-2 rounded-full bg-accent px-8 py-3 text-lg font-bold text-accent-ink hover:brightness-110"
           >
@@ -249,13 +259,16 @@ function External({ play, caps, again, waiting, pref, choosePref }: Shared & { p
         </>
       ) : (
         <div className="space-y-3 text-start">
-          <p className="text-sm text-muted">انسخ الرابط وافتحه في VLC على الحاسوب: الوسائط ← فتح بث شبكي، ثم الصق الرابط.</p>
-          <CopyField label="رابط العمل لـ VLC" value={play.external.url} />
-          {play.external.subtitle && <CopyField label="رابط الترجمة" value={play.external.subtitle} />}
+          <p className="text-sm text-muted">
+            انسخ الرابط وافتحه في VLC على الحاسوب: الوسائط ← فتح بث شبكي، ثم الصق الرابط.
+            {play.playlist && ' فيه هذه الحلقة وما بعدها من الموسم.'}
+          </p>
+          <CopyField label={play.playlist ? 'رابط الحلقات لـ VLC' : 'رابط العمل لـ VLC'} value={links.url} />
+          {links.subtitle && <CopyField label="رابط الترجمة" value={links.subtitle} />}
           <div className="flex justify-center">
             <button
               type="button"
-              onClick={() => void copyText(play.external.url).then(setCopied)}
+              onClick={() => void copyText(links.url).then(setCopied)}
               className="rounded-full bg-accent px-6 py-2.5 font-bold text-accent-ink hover:brightness-110"
             >
               {copied ? 'نُسخ الرابط' : 'انسخ الرابط'}

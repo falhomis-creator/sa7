@@ -1055,3 +1055,64 @@ describe('T087: the next episode from inside the player (FR-601)', () => {
   });
 });
 
+describe('T088: an episode goes to VLC with the rest of its season (FR-602, FR-504)', () => {
+  const EP_TITLE = 'b'.repeat(32);
+  const LIST = {
+    url: 'http://192.168.76.66/api/playlist/S.m3u?from=E',
+    android: 'intent://192.168.76.66/api/playlist/S.m3u?from=E#Intent;scheme=http;type=video/*;package=org.videolan.vlc;end',
+    ios: 'vlc-x-callback://x-callback-url/stream?url=LIST',
+    subtitle: null,
+  };
+  const episodeC = (more: Partial<PlayResponse> = {}) =>
+    response({ route: 'c', reasons: ['video_codec'], item: { ...response().item, id: ID, titleId: EP_TITLE }, playlist: LIST, ...more });
+
+  it('Android: VLC gets the list from this episode, by itself and from the button; the episode is the one to go on with', async () => {
+    serve(episodeC());
+    open();
+    await waitFor(() => expect(opened).toEqual([LIST.android]));
+    expect(lastEpisode(EP_TITLE)).toBe(ID);
+    fireEvent.click(screen.getByRole('button', { name: /افتح في VLC/ }));
+    expect(opened).toEqual([LIST.android, LIST.android]);
+  });
+
+  it('iPhone: the list through VLC\'s link', async () => {
+    caps = { ...ANDROID, hls: 'native', device: 'ios' };
+    serve(episodeC());
+    open();
+    await waitFor(() => expect(opened).toEqual([LIST.ios]));
+  });
+
+  it('a computer: the list\'s link to copy, said as such; the episode is still the one to go on with', async () => {
+    caps = { ...ANDROID, device: 'desktop' };
+    serve(episodeC({ external: { ...response().external, subtitle: 'http://192.168.76.66/s/F1/sub/2.srt' } }));
+    open();
+    const url = await screen.findByRole('textbox', { name: 'رابط الحلقات لـ VLC' });
+    expect((url as HTMLInputElement).value).toBe(LIST.url);
+    expect(screen.getByText(/فيه هذه الحلقة وما بعدها من الموسم/)).toBeTruthy();
+    // the subtitles go inside the list
+    expect(screen.queryByRole('textbox', { name: 'رابط الترجمة' })).toBeNull();
+    expect(opened).toEqual([]);
+    expect(lastEpisode(EP_TITLE)).toBe(ID);
+  });
+
+  it('a film: the file itself, and nothing is kept as an episode', async () => {
+    serve(response({ route: 'c', reasons: ['video_codec'], item: { ...response().item, id: ID, titleId: ID } }));
+    open();
+    await waitFor(() => expect(opened).toEqual([response().external.android]));
+    expect(lastEpisode(ID)).toBeNull();
+  });
+
+  it('a backend older than T088 (no list): the episode\'s own file', async () => {
+    serve(episodeC({ playlist: undefined }));
+    open();
+    await waitFor(() => expect(opened).toEqual([response().external.android]));
+    expect(lastEpisode(EP_TITLE)).toBe(ID);
+  });
+
+  it('"شغّل دائماً في VLC" with an episode: the list too', async () => {
+    serve(episodeC({ reasons: ['prefer_external'] }));
+    open();
+    await waitFor(() => expect(opened).toEqual([LIST.android]));
+  });
+});
+

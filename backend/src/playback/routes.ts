@@ -24,6 +24,7 @@ import { externalLinks, isSafeHost, urlName } from './external.js';
 import { grantTtl, issueGrant, verifyGrant } from './grants.js';
 import { trackLabel } from './labels.js';
 import { isHighBitrate } from './rate.js';
+import { playlistPath, playlistRoutes } from './playlist.js';
 
 // ---- Route b, filled in by T043 ----
 
@@ -96,7 +97,7 @@ const bodySchema = z.object({
 
 // ---- The database ----
 
-interface Playable {
+export interface Playable {
   titleId: number;
   titleJf: string;
   titleName: string;
@@ -108,6 +109,8 @@ interface Playable {
   seasonNo: number | null;
   episodeNo: number | null;
   sortKey: number | null;
+  /** The episode's season, for the season list in VLC (T088). */
+  seasonJf: string | null;
 }
 interface FileRow extends MediaFileColumns {
   id: number;
@@ -127,22 +130,22 @@ function findPlayable(db: Db, id: string, nowS: number): Playable | null {
     if (title.kind === 'series') return null; // a series is not played; its episodes are
     return {
       titleId: title.id, titleJf: title.jf_id, titleName: title.name, kind: title.kind, runtime: title.runtime_s,
-      episodeId: null, episodeJf: null, episodeName: null, seasonNo: null, episodeNo: null, sortKey: null,
+      episodeId: null, episodeJf: null, episodeName: null, seasonNo: null, episodeNo: null, sortKey: null, seasonJf: null,
     };
   }
   const ep = db
     .prepare(
-      `SELECT e.id, e.jf_id, e.name, e.season_no, e.number, e.sort_key, e.runtime_s, t.id AS tid, t.jf_id AS tjf, t.name AS tname
-       FROM episodes e JOIN titles t ON t.id = e.title_id ${VISIBLE_JOINS}
+      `SELECT e.id, e.jf_id, e.name, e.season_no, e.number, e.sort_key, e.runtime_s, t.id AS tid, t.jf_id AS tjf, t.name AS tname, se.jf_id AS sjf
+       FROM episodes e JOIN titles t ON t.id = e.title_id ${VISIBLE_JOINS} LEFT JOIN seasons se ON se.id = e.season_id
        WHERE e.jf_id = ? AND ${VISIBLE_SQL}`,
     )
     .get(id, nowS) as
-    | { id: number; jf_id: string; name: string; season_no: number | null; number: number | null; sort_key: number; runtime_s: number | null; tid: number; tjf: string; tname: string }
+    | { id: number; jf_id: string; name: string; season_no: number | null; number: number | null; sort_key: number; runtime_s: number | null; tid: number; tjf: string; tname: string; sjf: string | null }
     | undefined;
   if (!ep) return null;
   return {
     titleId: ep.tid, titleJf: ep.tjf, titleName: ep.tname, kind: 'series', runtime: ep.runtime_s,
-    episodeId: ep.id, episodeJf: ep.jf_id, episodeName: ep.name, seasonNo: ep.season_no, episodeNo: ep.number, sortKey: ep.sort_key,
+    episodeId: ep.id, episodeJf: ep.jf_id, episodeName: ep.name, seasonNo: ep.season_no, episodeNo: ep.number, sortKey: ep.sort_key, seasonJf: ep.sjf,
   };
 }
 
@@ -166,18 +169,18 @@ function nextEpisode(db: Db, p: Playable): { id: string; name: string } | null {
 }
 
 /** "المسلسل - الحلقة 4" for an episode; the title's own name otherwise. */
-function displayName(p: Playable): string {
+export function displayName(p: Playable): string {
   if (p.episodeId === null) return p.titleName;
   const ep = p.episodeName?.trim() || (p.episodeNo !== null ? `الحلقة ${p.episodeNo}` : '');
   return ep ? `${p.titleName} - ${ep}` : p.titleName;
 }
 /** Short file name for VLC: "المسلسل-ح4" for an episode. */
-function fileTitle(p: Playable): string {
+export function fileTitle(p: Playable): string {
   if (p.episodeId === null || p.episodeNo === null) return displayName(p);
   return `${p.titleName} ح${p.episodeNo}`;
 }
 
-const extOf = (f: FileRow): string => /\.([A-Za-z0-9]{1,5})$/.exec(f.file_name)?.[1] ?? f.container ?? 'bin';
+export const extOf = (f: Pick<FileRow, 'file_name' | 'container'>): string => /\.([A-Za-z0-9]{1,5})$/.exec(f.file_name)?.[1] ?? f.container ?? 'bin';
 
 // ---- The route ----
 
@@ -278,6 +281,12 @@ export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
       itemId: p.episodeJf ?? p.titleJf,
     });
 
+    // T088, FR-602: an episode opens in VLC as a list of the rest of its season
+    const playlist =
+      p.episodeJf && p.seasonJf
+        ? externalLinks({ host, path: playlistPath(p.seasonJf, p.episodeJf), subtitlePath: null, title: displayName(p), kind: 'video', itemId: p.episodeJf })
+        : null;
+
     return reply.send({
       playId: streamGrant,
       route: decision.route,
@@ -295,6 +304,7 @@ export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
         srt: s.text ? `/s/${streamGrant}/sub/${s.index}.srt` : null,
       })),
       external,
+      playlist,
       next: nextEpisode(d.db, p),
       warnings: isHighBitrate(file.bitrate, policy.rate) ? ['high_bitrate'] : [],
       expiresAt: new Date(expires * 1000).toISOString(),
@@ -302,6 +312,8 @@ export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
       expiresInS: expires - nowS,
     });
   });
+
+  playlistRoutes(app, { ...d, now, limiter });
 
   // contract 3.10: navigator.sendBeacon when the player or the page closes. Always 204, whatever
   // the grant: the phone has nothing to do with the answer. sendBeacon sends a string as text/plain.
