@@ -32,7 +32,7 @@ const TONE: Record<AnnouncementKind, string> = {
   news: 'border-info/40 bg-info/10',
   maintenance: 'border-warn/50 bg-warn/15',
 };
-export const KIND_WORD: Record<AnnouncementKind, string> = { offer: 'عرض', news: 'خبر', maintenance: 'صيانة' };
+export const KIND_WORD: Record<AnnouncementKind, string> = { offer: 'عرض', news: 'تنويه', maintenance: 'صيانة' }; // news: shown as «تنويه» (owner, 2026-12-03)
 const WORD_TONE: Record<AnnouncementKind, string> = { offer: 'bg-accent text-accent-ink', news: 'bg-info text-bg', maintenance: 'bg-warn text-bg' };
 
 const inside = (link: string) => link.startsWith('/') && !link.startsWith('//');

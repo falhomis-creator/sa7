@@ -31,7 +31,7 @@ export interface AdminAnnouncement {
 export const TEXT_MAX = 300;
 export const SHOWN_MAX = 3;
 const KEY = [ADMIN_KEY, 'announcements'] as const;
-const KIND_LABEL: Record<Kind, string> = { offer: 'عرض', news: 'خبر', maintenance: 'صيانة (لا يُغلق)' };
+const KIND_LABEL: Record<Kind, string> = { offer: 'عرض', news: 'تنويه', maintenance: 'صيانة (لا يُغلق)' }; // the value stays news
 const STATE: Record<State, { label: string; tone: string }> = {
   live: { label: 'ظاهر الآن', tone: 'bg-ok/15 text-ok' },
   scheduled: { label: 'مجدول', tone: 'bg-info/15 text-info' },
@@ -102,7 +102,7 @@ export default function Announcements() {
       <header className="space-y-1">
         <h1 className="text-xl font-bold">الإعلانات</h1>
         <p className="text-sm text-muted">
-          تظهر أعلى كل صفحة عند المشتركين، أول {SHOWN_MAX} إعلانات ظاهرة بالترتيب الذي تضعه هنا. يستطيع المشترك إغلاق العرض والخبر، ولا يُغلق إعلان الصيانة. إذا عدّلت نص إعلان أُغلق، يظهر من جديد.
+          تظهر أعلى كل صفحة عند المشتركين، أول {SHOWN_MAX} إعلانات ظاهرة بالترتيب الذي تضعه هنا. يستطيع المشترك إغلاق العرض والتنويه، ولا يُغلق إعلان الصيانة. إذا عدّلت نص إعلان أُغلق، يظهر من جديد.
         </p>
       </header>
       {notice && (

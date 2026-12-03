@@ -62,6 +62,8 @@ describe('the bar on the subscribers\' pages', () => {
     const b = await bar();
     expect([...b.querySelectorAll('p')].map((p) => p.textContent)).toEqual(['صيانة الليلة من 2 إلى 4', 'عرض الأسبوع', 'مسلسل جديد']);
     expect(within(b).getByRole('alert').textContent).toContain('صيانة');
+    // the badge beside the text: news is shown as «تنويه» (owner, 2026-12-03)
+    expect([...b.querySelectorAll('span')].map((s) => s.textContent).filter((x) => ['صيانة', 'عرض', 'تنويه', 'خبر'].includes(x ?? ''))).toEqual(['صيانة', 'عرض', 'تنويه']);
     expect(within(b).getAllByRole('button').map((x) => x.getAttribute('aria-label'))).toEqual(['إغلاق: عرض الأسبوع', 'إغلاق: مسلسل جديد']);
   });
 
@@ -153,6 +155,8 @@ describe('the owner\'s page', () => {
     const f = form();
     const add = within(f).getByRole('button', { name: 'إضافة' });
     expect((add as HTMLButtonElement).disabled).toBe(true);
+    // «تنويه» on the page, news to the server
+    expect([...(within(f).getByRole('combobox', { name: 'نوع الإعلان' }) as HTMLSelectElement).options].map((o) => [o.value, o.textContent])).toEqual([['offer', 'عرض'], ['news', 'تنويه'], ['maintenance', 'صيانة (لا يُغلق)']]);
     change(within(f).getByRole('combobox', { name: 'نوع الإعلان' }), 'offer');
     change(within(f).getByRole('textbox', { name: 'نص الإعلان' }), '  عرض الأسبوع  ');
     change(within(f).getByRole('textbox', { name: 'الرابط (اختياري)' }), '/title/abc');
