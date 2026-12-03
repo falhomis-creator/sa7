@@ -301,3 +301,29 @@ export function homeCardSnoozedUntil(): number {
 export function snoozeHomeCard(days: number, now: number = Date.now()): void {
   updateDevice((d) => ({ ...d, a2hsUntil: Math.floor(now / 1000) + days * 86_400 }));
 }
+
+// ---------------------------------------------------------------- announcements (T094, FR-1302)
+export const DISMISSED_MAX = 50;
+
+function dismissedMap(d: DeviceData): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!isRecord(d.dismissed)) return out;
+  for (const [id, v] of Object.entries(d.dismissed)) if (/^\d{1,9}$/.test(id) && isCount(v)) out[id] = v;
+  return out;
+}
+
+/** This announcement, at this version, was closed on this phone. An edited text is a new version. */
+export function isDismissed(id: number, version: number): boolean {
+  return dismissedMap(readDevice())[String(id)] === version;
+}
+
+/** Closed on this phone; the oldest closings are forgotten past DISMISSED_MAX (those announcements are long gone). */
+export function dismissAnnouncement(id: number, version: number): void {
+  updateDevice((d) => {
+    const map = dismissedMap(d);
+    delete map[String(id)];
+    map[String(id)] = version;
+    const kept = Object.entries(map).slice(-DISMISSED_MAX);
+    return { ...d, dismissed: Object.fromEntries(kept) };
+  });
+}

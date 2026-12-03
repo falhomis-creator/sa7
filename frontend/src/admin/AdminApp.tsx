@@ -14,6 +14,7 @@ import { ApiError } from '../lib/api';
 import { ADMIN_KEY, adminApi, ME_KEY, ME_PATH, setUnauthorizedHandler, type AdminMe } from './api';
 import { Login } from './Login';
 import { ADMIN_PAGES, type AdminPage } from './nav';
+import Announcements from './Announcements';
 import Blocked from './Blocked';
 import Channels from './Channels';
 import Protection from './Protection';
@@ -21,7 +22,7 @@ import Scan from './Scan';
 import Sections from './Sections';
 
 /** Pages that are built; the others say which task builds them. */
-const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, blocked: () => <Blocked /> };
+const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, announcements: () => <Announcements />, blocked: () => <Blocked /> };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
 
