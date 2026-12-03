@@ -16,6 +16,7 @@ const META = {
   'stream.conn_per_client': { default: 3, min: 1, max: 10, unit: 'connections', reload: true, since: null as string | null },
   'stream.remux_max_sessions': { default: 10, min: 0, max: 40, unit: 'sessions', reload: false, since: null as string | null },
   'stream.blocked_agents': { default: AGENTS, min: 0, max: 200, unit: null, reload: false, since: null },
+  'trending.min_devices': { default: 3, min: 1, max: 50, unit: 'devices', reload: false, since: null },
   'maintenance.enabled': { default: false, min: null, max: null, unit: null, reload: false, since: null },
   'maintenance.message': { default: 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', min: 1, max: 300, unit: null, reload: false, since: null },
   'maintenance.live_exempt': { default: true, min: null, max: null, unit: null, reload: false, since: null },
@@ -27,7 +28,7 @@ let auditItems: unknown[];
 
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
 beforeEach(() => {
-  values = { 'stream.rate_factor': 1.5, 'stream.rate_min_kbps': 256, 'stream.rate_max_kbps': 2048, 'stream.burst_kb': 4096, 'stream.conn_per_client': 3, 'stream.remux_max_sessions': 10, 'stream.blocked_agents': ['wget', 'idm/'],
+  values = { 'stream.rate_factor': 1.5, 'stream.rate_min_kbps': 256, 'stream.rate_max_kbps': 2048, 'stream.burst_kb': 4096, 'stream.conn_per_client': 3, 'stream.remux_max_sessions': 10, 'stream.blocked_agents': ['wget', 'idm/'], 'trending.min_devices': 3,
     'maintenance.enabled': false, 'maintenance.message': 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', 'maintenance.live_exempt': true };
   calls = [];
   reply = null;
@@ -79,6 +80,21 @@ describe('the form', () => {
     expect(screen.getByText(/≈ 16 ميجابت\/ث/)).toBeTruthy();
     expect((agentsBox() as HTMLTextAreaElement).value).toBe('wget\nidm/');
     expect(saveBtn().disabled).toBe(true);
+  });
+
+  it('T105: the minimum of devices for the most-watched row, in its own group, saved like the rest', async () => {
+    await open();
+    const group = screen.getByRole('group', { name: 'الأكثر مشاهدة في الرئيسية' });
+    const f = within(group).getByLabelText(/أقل عدد أجهزة للعمل/) as HTMLInputElement;
+    expect(f.value).toBe('3');
+    expect(f.disabled).toBe(false);
+    expect(within(group).getByText('1–50 أجهزة')).toBeTruthy();
+    expect(within(group).getAllByRole('spinbutton')).toHaveLength(1);
+    expect(within(screen.getByRole('group', { name: 'الاتصالات والتحويل' })).getAllByRole('spinbutton')).toHaveLength(2);
+    fireEvent.change(f, { target: { value: '5' } });
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ changes: { 'trending.min_devices': 5 } });
   });
 
   it('a key not in use yet is shown disabled with its task', async () => {

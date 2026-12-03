@@ -48,6 +48,8 @@ export const FIELDS: { key: string; label: string; hint: string; step?: number }
   { key: 'stream.burst_kb', label: 'الدفعة الأولى السريعة', hint: 'تُرسل بلا سقف عند بدء التشغيل أو التقديم، ليمتلئ المخزن بسرعة. 0 يلغيها.' },
   { key: 'stream.conn_per_client', label: 'الاتصالات لكل مشترك', hint: 'عدد ملفات الفيديو المفتوحة في وقت واحد من عنوان واحد.' },
   { key: 'stream.remux_max_sessions', label: 'جلسات التحويل الخفيف', hint: 'أقصى عدد من المشاهدات بالمسار ب (MKV) في وقت واحد. 0 يوقف المسار ب.' },
+  // T105: the home page's "most watched" row
+  { key: 'trending.min_devices', label: 'أقل عدد أجهزة للعمل', hint: 'العمل يدخل صف «الأكثر مشاهدة» إذا شاهده هذا العدد من الأجهزة المختلفة خلال 24 ساعة. والصف يظهر حين تتأهل 3 أعمال.' },
 ];
 export const AGENTS = 'stream.blocked_agents';
 const LABELS: Record<string, string> = Object.fromEntries([
@@ -57,7 +59,7 @@ const LABELS: Record<string, string> = Object.fromEntries([
   ['maintenance.message', 'رسالة الصيانة'],
   ['maintenance.live_exempt', 'البث المباشر أثناء الصيانة'],
 ]);
-const UNIT: Record<string, string> = { 'KB/s': 'كيلوبايت/ث', KB: 'كيلوبايت', x: 'ضعف', sessions: 'جلسة', connections: 'اتصال' };
+const UNIT: Record<string, string> = { 'KB/s': 'كيلوبايت/ث', KB: 'كيلوبايت', x: 'ضعف', sessions: 'جلسة', connections: 'اتصال', devices: 'أجهزة' };
 const RESULT: Record<AuditItem['result'], string> = { applied: 'طُبّق', rejected: 'رُفض', rolled_back: 'رُفض من Nginx وأُعيد السابق' };
 
 /** "2048 كيلوبايت/ث ≈ 16 ميجابت/ث", so the owner can compare with the line speed. */
@@ -146,7 +148,12 @@ function Form({ data }: { data: Settings }) {
           ))}
         </Group>
         <Group title="الاتصالات والتحويل">
-          {FIELDS.slice(4).map((f) => (
+          {FIELDS.slice(4, 6).map((f) => (
+            <NumberField key={f.key} f={f} meta={data.meta[f.key]} value={draft[f.key] ?? ''} error={errors[f.key] ?? local[f.key]} onChange={(v) => setDraft({ ...draft, [f.key]: v })} />
+          ))}
+        </Group>
+        <Group title="الأكثر مشاهدة في الرئيسية">
+          {FIELDS.slice(6).map((f) => (
             <NumberField key={f.key} f={f} meta={data.meta[f.key]} value={draft[f.key] ?? ''} error={errors[f.key] ?? local[f.key]} onChange={(v) => setDraft({ ...draft, [f.key]: v })} />
           ))}
         </Group>

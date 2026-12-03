@@ -21,6 +21,10 @@ vi.mock('../src/components/AnnouncementBar', async (real) => ({ ...(await real<t
 // own (matches-card.test.tsx, with vi.unmock).
 vi.mock('../src/components/MatchesCard', () => ({ MatchesCard: () => null, MATCHES_KEY: ['matches', 'today'] }));
 
+// T105: the same for the most-watched row on the home page (/api/trending); tested on its own
+// (trending.test.tsx, with vi.unmock).
+vi.mock('../src/components/TrendingRow', () => ({ TrendingRow: () => null, TRENDING_KEY: ['trending'], TRENDING_TITLE: 'الأكثر مشاهدة في الشبكة اليوم' }));
+
 // T120: the notices ask the state of the phone's requests and reports on every page; tested on
 // their own (notices.test.tsx, with vi.unmock).
 vi.mock('../src/components/ResolvedNotices', () => ({ ResolvedNotices: () => null }));

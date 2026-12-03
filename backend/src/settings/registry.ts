@@ -7,7 +7,8 @@
 // `since`: a key whose effect does not exist yet is listed (so GET shows the whole table) but is
 // refused when saved, with the task that brings it. As each task lands it removes its keys there:
 //   T095/T096 community.*     T101 matches.enabled (done)
-//   T105  trending.min_devices T107 suggest.min_rating T109 dl.rate_kbps, dl.allowed_exts
+//   T105  trending.min_devices (done)     T107 suggest.min_rating
+//   T110  dl.rate_kbps (becomes dl.rate_mbps), dl.allowed_exts (goes): story 10 as rewritten on 2026-12-03
 
 import { DEFAULT_BLOCKED_AGENTS } from '../stream/blocklist.js';
 
@@ -101,7 +102,7 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('live.dir', null, folder, { reload: true }),
   def('badges.new_days', 14, int(1, 90), { min: 1, max: 90, unit: 'days' }),
   def('suggest.min_rating', 7.0, num(0, 10), { min: 0, max: 10, since: 'T107' }),
-  def('trending.min_devices', 3, int(1, 50), { min: 1, max: 50, unit: 'devices', since: 'T105' }),
+  def('trending.min_devices', 3, int(1, 50), { min: 1, max: 50, unit: 'devices' }),
   def('community.requests_per_day', 5, int(1, 50), { min: 1, max: 50, unit: 'per day' }),
   def('community.reports_per_day', 10, int(1, 50), { min: 1, max: 50, unit: 'per day' }),
   def('matches.enabled', false, bool),

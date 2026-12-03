@@ -9,6 +9,7 @@ import { AddToHomeCard } from '../components/AddToHome';
 import { ContinueRow } from '../components/ContinueRow';
 import { MatchesCard } from '../components/MatchesCard';
 import { PosterRow } from '../components/PosterRow';
+import { TrendingRow } from '../components/TrendingRow';
 import { tabLink } from '../lib/browse';
 import { SectionIcon } from '../lib/sectionIcons';
 import { Link } from 'react-router';
@@ -53,6 +54,8 @@ export default function Home() {
       <MatchesCard />
       {/* this phone's own row, above the sections (T085) */}
       <ContinueRow />
+      {/* T105: the most watched today, from its own route; nothing under the minimum */}
+      <TrendingRow />
       {rows.length === 0 ? (
         <EmptyState title="لا توجد أعمال بعد">الأقسام تظهر هنا حين يضيفها المشرف. عد بعد قليل.</EmptyState>
       ) : (

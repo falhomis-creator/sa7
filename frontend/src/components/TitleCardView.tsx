@@ -24,15 +24,18 @@ export function TitleCardView({
   className = 'w-28 sm:w-36',
   sizes,
   eager = false,
+  rank,
 }: {
   title: TitleCard;
   /** Width classes: fixed in a row, fluid in a grid. */
   className?: string;
   sizes?: string;
   eager?: boolean;
+  /** The card's place in a row whose order means something (T105): shown before the name. */
+  rank?: number;
 }) {
   const meta = metaText(title);
-  const label = [title.name, meta, ...badgeText(title.badges)].filter(Boolean).join('، ');
+  const label = [rank ? `رقم ${num(rank)}` : '', title.name, meta, ...badgeText(title.badges)].filter(Boolean).join('، ');
   return (
     <Link
       to={`/title/${title.id}`}
@@ -44,7 +47,10 @@ export function TitleCardView({
         <Poster id={title.id} tag={title.posterTag} name={title.name} sizes={sizes} eager={eager} />
         <BadgeChips badges={title.badges} />
       </div>
-      <p className="mt-1.5 line-clamp-2 text-sm font-medium leading-snug">{title.name}</p>
+      <p className="mt-1.5 line-clamp-2 text-sm font-medium leading-snug">
+        {rank !== undefined && <span className="me-1.5 font-bold text-accent">{num(rank)}</span>}
+        {title.name}
+      </p>
       {meta && <p className="text-xs text-muted">{meta}</p>}
     </Link>
   );

@@ -12,6 +12,7 @@ export function PosterRow({
   items,
   moreTo,
   eager = false,
+  ranked = false,
 }: {
   title: string;
   items: TitleCard[];
@@ -19,6 +20,8 @@ export function PosterRow({
   moreTo: string | null;
   /** The first row on the page: its first posters load at once. */
   eager?: boolean;
+  /** The order means something (T105, the most watched): each card shows its place. */
+  ranked?: boolean;
 }) {
   const strip = useRef<HTMLUListElement>(null);
   const headingId = useId();
@@ -64,7 +67,7 @@ export function PosterRow({
       >
         {items.map((t, i) => (
           <li key={t.id} className="snap-start">
-            <TitleCardView title={t} eager={eager && i < 4} />
+            <TitleCardView title={t} eager={eager && i < 4} rank={ranked ? i + 1 : undefined} />
           </li>
         ))}
       </ul>

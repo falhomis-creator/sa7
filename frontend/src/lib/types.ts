@@ -85,7 +85,12 @@ export interface Page<T> {
   nextOffset: number | null;
 }
 
-/** §3.2 GET /api/home. announcements (US7), matches (US8) and trending (US9) stay empty until their stories. */
+/** §3.12 GET /api/trending (T105): the most watched works of the last 24 hours, in order; empty under the minimum. */
+export interface TrendingResponse {
+  items: (TitleCard & { devices: number })[];
+}
+
+/** §3.2 GET /api/home. announcements (US7), matches (US8) and trending (US9) stay empty: each has its own route. */
 export interface HomeResponse {
   announcements: unknown[];
   matches: unknown | null;
