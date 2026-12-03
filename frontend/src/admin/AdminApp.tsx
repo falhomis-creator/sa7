@@ -18,11 +18,12 @@ import Announcements from './Announcements';
 import Blocked from './Blocked';
 import Channels from './Channels';
 import Protection from './Protection';
+import Requests from './Requests';
 import Scan from './Scan';
 import Sections from './Sections';
 
 /** Pages that are built; the others say which task builds them. */
-const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, announcements: () => <Announcements />, blocked: () => <Blocked /> };
+const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, blocked: () => <Blocked /> };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
 

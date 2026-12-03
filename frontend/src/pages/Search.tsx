@@ -12,7 +12,7 @@
 //   - The box takes the focus only when nothing is typed: coming back to results, the phone
 //     keyboard would cover them.
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { SearchBox } from '../app/SearchBox';
 import { EmptyState, ErrorState, POSTER_GRID, POSTER_GRID_SIZES, PosterGridSkeleton } from '../app/states';
 import { TitleCardView } from '../components/TitleCardView';
@@ -59,7 +59,13 @@ function Results({ data, q, busy }: { data: SearchResponse; q: string; busy: boo
     if (busy) return <PosterGridSkeleton />;
     return (
       <EmptyState title={<>لا نتائج للبحث عن «<bdi>{q}</bdi>»</>}>
-        تأكد من الاسم، أو جرّب جزءاً من الاسم، أو اكتبه بالإنجليزية.
+        <p>تأكد من الاسم، أو جرّب جزءاً من الاسم، أو اكتبه بالإنجليزية.</p>
+        <p className="mt-3">
+          لم تجده؟{' '}
+          <Link to={`/request?q=${encodeURIComponent(q)}`} className="font-medium text-accent underline underline-offset-4">
+            اطلبه منا
+          </Link>
+        </p>
       </EmptyState>
     );
   }

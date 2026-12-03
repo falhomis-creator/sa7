@@ -62,6 +62,7 @@ export async function main(): Promise<FastifyInstance> {
       syncRunning: () => sync.running !== null,
       nasHost: config.nasHost,
       grantSecret: config.secrets.grantSecret,
+      sessionSecret: config.secrets.sessionSecret,
       // the folder nginx serves at /apps/ (deploy/nginx/nginx.conf: {{ROOT}}/data/apps)
       apps: { dir: path.join(config.paths.root, 'data', 'apps') },
       // T071: "Save" in /admin writes nginx\conf\ and reloads the Sa7Nginx service (same account)

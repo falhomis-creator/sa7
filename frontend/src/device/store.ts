@@ -327,3 +327,24 @@ export function dismissAnnouncement(id: number, version: number): void {
     return { ...d, dismissed: Object.fromEntries(kept) };
   });
 }
+
+// ---------------------------------------------------------------- my requests (T095, FR-1104)
+export const MY_REQUESTS_MAX = 50;
+
+/** The numbers of the requests sent from this phone, the newest first. */
+export function myRequests(): number[] {
+  const r = readDevice().requests;
+  if (!Array.isArray(r)) return [];
+  const ok = r.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && x > 0 && x < 1e9);
+  return [...new Set(ok)].reverse();
+}
+
+/** Kept once, the oldest forgotten past MY_REQUESTS_MAX. 0 (nothing was written) is not kept. */
+export function addMyRequest(id: number): void {
+  if (!Number.isInteger(id) || id <= 0) return;
+  updateDevice((d) => {
+    const list = myRequests().reverse().filter((x) => x !== id);
+    list.push(id);
+    return { ...d, requests: list.slice(-MY_REQUESTS_MAX) };
+  });
+}

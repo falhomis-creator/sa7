@@ -20,6 +20,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
+import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
 
 export const TEXT_MAX = 300;
 export const LINK_MAX = 500;
@@ -208,11 +209,15 @@ const idParam = (v: string): number => {
 };
 const idList = z.object({ ids: z.array(z.number().int().positive()).max(1000) }).strict();
 
-export function announcementRoutes(app: FastifyInstance, d: { db: Db; now?: () => number }): void {
+export function announcementRoutes(app: FastifyInstance, d: { db: Db; now?: () => number; policy?: () => StreamPolicy }): void {
   const nowS = () => Math.floor((d.now ?? Date.now)() / 1000);
   const who = (req: { admin?: { username: string } | undefined }) => req.admin?.username;
 
-  app.get('/api/announcements', async () => ({ items: liveAnnouncements(d.db, nowS()) }));
+  app.get('/api/announcements', async () => {
+    // contract 1.7: every subscriber route answers 503 in maintenance (the pages are nginx's then)
+    if (d.policy?.().maintenance) throw maintenanceError(d.policy());
+    return { items: liveAnnouncements(d.db, nowS()) };
+  });
 
   app.get('/api/admin/announcements', async () => ({ items: listAnnouncements(d.db, nowS()) }));
   app.post('/api/admin/announcements', async (req, reply) => {

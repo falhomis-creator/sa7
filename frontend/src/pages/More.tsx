@@ -4,7 +4,7 @@ import { BUILD } from '../lib/api';
 
 const ITEMS: { label: string; note: string; to?: string }[] = [
   { label: 'مركز التحميل', note: 'برامج وتطبيقات للتحميل' },
-  { label: 'طلباتي', note: 'أفلام ومسلسلات طلبتها' },
+  { label: 'اطلب فيلماً أو مسلسلاً', note: 'وحالة طلباتي', to: '/request' },
   { label: 'تحميل VLC', note: 'لتشغيل الصيغ القديمة', to: '/get-vlc' },
   { label: 'المساعدة', note: 'كيف تشاهد، وامسح بياناتي', to: '/help' },
 ];

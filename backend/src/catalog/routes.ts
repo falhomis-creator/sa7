@@ -39,8 +39,8 @@ export interface TitleCard {
   episodeCount: number | null;
 }
 
-const CARD_COLUMNS = `t.id AS tid, t.jf_id, t.kind, t.name, t.year, t.rating, t.section_id, t.poster_tag, t.season_count, t.episode_count, ${BADGE_COLUMNS}`;
-interface CardRow extends BadgeRow {
+export const CARD_COLUMNS = `t.id AS tid, t.jf_id, t.kind, t.name, t.year, t.rating, t.section_id, t.poster_tag, t.season_count, t.episode_count, ${BADGE_COLUMNS}`;
+export interface CardRow extends BadgeRow {
   tid: number;
   jf_id: string;
   kind: TitleKind;
@@ -53,7 +53,7 @@ interface CardRow extends BadgeRow {
   episode_count: number;
 }
 
-function card(r: CardRow, nowS: number, newDays: number): TitleCard {
+export function card(r: CardRow, nowS: number, newDays: number): TitleCard {
   const series = r.kind === 'series';
   return {
     id: r.jf_id,

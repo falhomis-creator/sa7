@@ -24,6 +24,8 @@ import { adminScanRoutes, type ScanDeps } from './admin/scan.js';
 import { adminBlockedRoutes } from './admin/blocked.js';
 import { BlockedLog } from './stream/blocked.js';
 import { announcementRoutes } from './community/announcements.js';
+import { requestRoutes } from './community/requests.js';
+import { clientHasher } from './lib/clientHash.js';
 import { liveDirOf, liveRoutes } from './live/channels.js';
 
 export interface AppDeps {
@@ -36,6 +38,8 @@ export interface AppDeps {
   nas?: () => Promise<ProbeState>;
   /** NAS_HOST from .env, for turning catalogued paths into /_nas/ paths. */
   nasHost?: string;
+  /** SA7_SESSION_SECRET: the key behind client_hash (data-model). Without it a random key per process. */
+  sessionSecret?: string;
   /** SA7_GRANT_SECRET. Without it the /s/ routes are not registered (tests of other routes). */
   grantSecret?: string;
   /** Test hooks for /s/ (clock, settings, burst memory, refusal log). */
@@ -131,7 +135,8 @@ export function buildApp(d: AppDeps): FastifyInstance {
   // /api/admin/*: from the server only, X-Sa7-Admin on changes, a session (contract 6, T067).
   adminAuthRoutes(app, { ...d.admin, db: d.db });
   adminSectionRoutes(app, { ...d.admin, db: d.db });
-  announcementRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
+  announcementRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
+  requestRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash: clientHasher(d.sessionSecret) });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
   if (d.live) {
