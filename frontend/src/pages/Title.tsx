@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { BackIcon, PlayIcon } from '../app/icons';
 import { EmptyState, ErrorState, Skeleton } from '../app/states';
+import { FavoriteButton } from '../components/FavoriteButton';
 import { HIGH_BITRATE, HighBitrateMark, HighBitrateNote } from '../components/HighBitrate';
 import { badgeText, VlcCone } from '../components/BadgeChips';
 import { imageUrl, Poster } from '../components/Poster';
@@ -153,6 +154,7 @@ function TitleView({ t }: { t: TitleDetail }) {
               </ul>
             )}
             {(t.artist || t.album) && <p className="text-sm text-muted">{[t.artist, t.album].filter(Boolean).join(' · ')}</p>}
+            <FavoriteButton titleId={t.id} />
           </div>
         </div>
       </div>

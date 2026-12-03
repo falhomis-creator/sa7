@@ -226,6 +226,12 @@ export function isFavorite(titleId: string): boolean {
   return favoriteList(readDevice()).includes(titleId);
 }
 
+/** A favourite that is no longer in the catalogue leaves the phone (contract 3.6). */
+export function removeFavorite(titleId: string): void {
+  if (!isFavorite(titleId)) return;
+  updateDevice((d) => ({ ...d, favorites: favoriteList(d).filter((f) => f !== titleId) }));
+}
+
 /** The heart: adds or removes, and says whether the work is a favourite now. */
 export function toggleFavorite(titleId: string): boolean {
   if (!isId(titleId)) return false;

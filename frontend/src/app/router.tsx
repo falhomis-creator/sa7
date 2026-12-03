@@ -8,7 +8,7 @@ import Home from '../pages/Home';
 import Live from '../pages/Live';
 import More from '../pages/More';
 import NotFound from '../pages/NotFound';
-import { Placeholder } from '../pages/Placeholder';
+import Favorites from '../pages/Favorites';
 import Search from '../pages/Search';
 import Section from '../pages/Section';
 import Title from '../pages/Title';
@@ -31,7 +31,7 @@ export const routes = [
       { path: 'search', element: <Search /> },
       { path: 'live', element: <Live /> },
       { path: 'live/:id', element: <LivePlayer /> },
-      { path: 'favorites', element: <Placeholder title="مفضلتي" text="الأعمال التي تضيفها للمفضلة تظهر هنا، محفوظة على جهازك." /> },
+      { path: 'favorites', element: <Favorites /> },
       { path: 'more', element: <More /> },
       { path: 'section/:id', element: <Section /> },
       { path: 'title/:id', element: <Title /> },
