@@ -730,6 +730,12 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `PUT /api/admin/titles/{id}/override` | `{ "langBadge": "dubbed" \| "subbed" \| "none" \| null, "hidden": bool, "hiddenUntil": "…Z" \| null, "hiddenReason": … }` | `200` |
 | `DELETE /api/admin/titles/{id}/override` | — | `204` |
 
+*(T096، قرارات b7 وb9 اعتمدها المالك 2026-12-03)* ما بُني فعلاً (`backend/src/admin/titles.ts`):
+
+- `GET /api/admin/titles?q=…` ← `{ "items": [{ id, name, kind, year, section, visible }] }`، 30 على الأكثر، **المخفي أيضاً**، بالاسم المطبَّع أو بالمعرّف.
+- `GET /api/admin/titles/{id}` ← **شكل أخف من `TitleDetail`** (b7): `{ id, name, kind, year, posterTag, section: { id, name, status, langBadge }, badges, visible, override: { langBadge, hidden, hiddenUntil: "…Z" | null, hiddenReason, updatedAt } | null, derived: { lang, langSource, compat }, files: [FileInfo + fileName] (للفيلم؛ [] للمسلسل), openReports }`. بلا الوصف والتصنيفات والمواسم.
+- `PUT …/override` أي جزء من الحقول. `hiddenUntil` بتوقيت ISO مع المنطقة، بعد الآن، و90 يوماً على الأكثر. `hiddenReason` حتى 200 حرف ويُمسح حين لا إخفاء. إن لم يبقَ تصحيح (لا شارة ولا إخفاء) يُحذف الصف. كل تعديل يرفع `updated_at` ولو مرتين في الثانية، فيتغيّر وسم الفهرس (ETag).
+
 ### 6.7 مسارات الإدارة للقصص اللاحقة
 
 نفس الأعراف (`GET` قائمة، `POST` إضافة `201`، `PUT /{id}` تعديل، `DELETE /{id}` حذف `204`، `PUT …/order` ترتيب). الحقول هي أعمدة الجدول المذكور في `data-model.md` بأسماء camelCase.
@@ -741,12 +747,30 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | مجلد البث | ضمن `PUT /api/admin/settings` بالمفتاح `live.dir` | T079 | يُرفض إن لم يكن المجلد موجوداً. |
 | الإعلانات | `/api/admin/announcements`، `/api/admin/announcements/order` | T094 | التفصيل والقرارات e1–e8 تحت الجدول. |
 | الطلبات | `GET /api/admin/requests?status=`، `PUT /api/admin/requests/{id}` (`status`، `linkedTitleId`، `adminNote`)، `POST /api/admin/requests/{id}/merge` (`{ "into": 12 }`) | T095 | `done` يتطلب `linkedTitleId`. التفصيل والقرارات v1–v9 تحت الجدول. |
-| البلاغات | `GET /api/admin/reports?status=open` (مجمّعة بالعمل)، `POST /api/admin/reports/resolve` (`{ "titleId" }`) | T096 | الإخفاء المؤقت عبر §6.6. |
+| البلاغات | `GET /api/admin/reports?status=open` (مجمّعة بالعمل)، `POST /api/admin/reports/resolve` (`{ "titleId" }`) | T096 | الإخفاء المؤقت عبر §6.6. التفصيل والقرارات b1–b9 تحت الجدول. |
 | المباريات | `/api/admin/matches` (يدوي)، `/api/admin/competitions`، `/api/admin/name-map`، `/api/admin/match-rules`، `POST /api/admin/matches/refresh` | T101 | |
 | المختارات | `/api/admin/picks`، `/api/admin/picks/order` | T106 | |
 | التنزيلات | `/api/admin/download-roots`، `PUT /api/admin/download-dirs/{id}` (`{ "hidden" }`)، `POST /api/admin/download-roots/{id}/index` | T109 | إضافة جذر أو حذفه تمر بخطوات §6.4 (توليد `sa7-dynamic-dl.conf` و`nginx -t`). |
 | الإحصاءات | `GET /api/admin/stats?range=today\|7d\|30d` ← `{ "watchingNow", "devices": {…}, "routes": {…}, "topIncompatible": [{ title, compat, views }], "connRejected": n }` | T113 | `connRejected` من سجل Nginx (رفض `429`). |
 | التصنيفات | `GET /api/admin/genres`، `PUT /api/admin/genres/{id}` (`label`، `suggest`) | T107 | |
+
+#### البلاغات (T096، قرارات b1–b9 اعتمدها المالك 2026-12-03)
+
+- `POST /api/reports` (§3.12): `itemId` عمل (فيلم، مقطع، صوت، أو مسلسل كله) أو حلقة؛ غير ذلك `404`. الرد `201 { "id" }`، و`id = 0` لما تجاوز الحد اليومي (`community.reports_per_day`، 10) ولم يُكتب. 503 في الصيانة، و300 في الدقيقة للعنوان.
+- `GET /api/admin/reports?status=open|resolved` ← `{ "items": [{ titleId, name, kind, section, count, devices, kinds: { <kind>: n }, firstAt, lastAt, hidden, hiddenUntil: "…Z" | null, reports: [{ id, kind, note, episode: { id, name, season, number } | null, device, route, tech, createdAt, resolvedAt }] }], "counts": { open, resolved } }` (عدد الأعمال). `POST /api/admin/reports/resolve` `{ "titleId" }` ← `{ "resolved": n }`.
+- `GET /api/admin/me`: `alerts.reports` عدد الأعمال التي لها بلاغات مفتوحة، و`alerts.requests` الطلبات الجديدة غير المدموجة.
+
+| # | القرار |
+|---|---|
+| b1 | الزر أسفل صفحة العمل (للمسلسل: المسلسل كله)، وتحت المشغّل، وفي صفحة VLC، وتحت رسالة الخطأ حين لا يبدأ التشغيل. لا زر في كل صف من قائمة الحلقات: بلاغ الحلقة من مشغّلها. |
+| b2 | ستة أسباب. «شيء آخر» يحتاج كتابة المشكلة، والبقية ملاحظتها اختيارية، حتى 500 حرف. |
+| b3 | الملف المُرفق هو الذي كان يعمل إن كان من العنصر نفسه، وإلا النسخة الأولى. `tech`: اسم الملف، الحاوية، الترميز وعمق اللون والأبعاد، مسارات الصوت والترجمة، التوافق، الدقيقة لحظة فتح اللوحة، ووكيل المتصفح. نوع الجهاز من وكيل المتصفح، والآيباد يُحسب حاسوباً. |
+| b4 | 10 بلاغات جديدة في اليوم لكل جهاز (بتوقيت اليمن)، والزائد يأخذ رسالة الشكر نفسها. لا خانة له في صفحة «البلاغات» بعد، ويُغيَّر من مسار الإعدادات. |
+| b5 | تحت كل عمل أحدث 20 بلاغاً، والأعمال بالأكثر بلاغات ثم الأحدث (والمحلولة بالأحدث حلاً). الصفحة تسأل كل 10 ثوانٍ (SC-011). «تم الحل» يغلق المفتوح فقط، وبلاغ جديد بعده يعيد العمل إلى «مفتوحة». |
+| b6 | «أخفه مؤقتاً» يوم أو 3 أيام أو أسبوع بسبب «بلاغات» (90 يوماً أقصى ما يقبله المسار)، ويعود العمل وحده بعد المدة. المخفي لا يظهر في التصفح والبحث ولا يُشغَّل. |
+| b7 | صفحة العمل للمدير أخف من `TitleDetail`، وبحث المدير يجد المخفي (التفصيل في §6.6). |
+| b8 | عدّادا البلاغات والطلبات في `/api/admin/me`، وعرضهما في رأس اللوحة مع T097. |
+| b9 | التنظيف الليلي يحذف البلاغات المحلولة الأقدم من 180 يوماً. |
 
 #### الطلبات (T095، قرارات v1–v9 اعتمدها المالك 2026-12-03)
 
