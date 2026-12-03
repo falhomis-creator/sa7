@@ -6,8 +6,12 @@
 // - Per section: show/hide, display name, icon, kind, tab, default language badge, home row,
 //   trending exclusion. Per tab: name, icon, show/hide, order, delete when empty, add.
 // Nothing here writes to the NAS or to Jellyfin (FR-1605): only the portal's own tables change.
-// The editor sends only the fields that changed, so a later per-section option (the owner's note on
-// a download button, after Phase 12) is one more field in Editor and in the backend's patch.
+// The editor sends only the fields that changed.
+//
+// T109 (FR-1503; contract 6.2): the first two levels of the download permission. A switch on each
+// tab (on or off for everything under it), and in each section's editor a list of three: follow the
+// tab, on, or off ("مخفي": no button), with what that gives now, so the owner sees the effect of
+// what a section follows. One title or one episode is set from its own correction (Reports.tsx).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
@@ -22,7 +26,9 @@ export interface AdminTab {
   icon: string | null;
   visible: boolean;
   sortOrder: number;
+  download: boolean;
 }
+export type DownloadChoice = 'inherit' | 'on' | 'off';
 export interface AdminSection {
   id: number;
   jfName: string;
@@ -38,12 +44,13 @@ export interface AdminSection {
   itemCount: number;
   collectionType: string | null;
   lastSyncedAt: string | null;
+  download: DownloadChoice;
 }
 interface Data {
   tabs: AdminTab[];
   sections: AdminSection[];
 }
-type Patch = Partial<Pick<AdminSection, 'displayName' | 'icon' | 'kind' | 'tabId' | 'langBadge' | 'homeRow' | 'trendingExcluded'>> & { status?: 'active' | 'hidden' };
+type Patch = Partial<Pick<AdminSection, 'displayName' | 'icon' | 'kind' | 'tabId' | 'langBadge' | 'homeRow' | 'trendingExcluded' | 'download'>> & { status?: 'active' | 'hidden' };
 
 const KEY = [ADMIN_KEY, 'sections'] as const;
 export const KIND_LABEL: Record<AdminSection['kind'], string> = { movies: 'أفلام', series: 'مسلسلات', clips: 'مقاطع ومنوعات', audio: 'صوتيات' };
@@ -51,6 +58,11 @@ export const STATUS_LABEL: Record<AdminSection['status'], string> = { pending: '
 const STATUS_CLASS: Record<AdminSection['status'], string> = { pending: 'bg-warn/15 text-warn', active: 'bg-ok/15 text-ok', hidden: 'bg-surface-2 text-muted', gone: 'bg-danger/10 text-danger' };
 const LANG_LABEL: Record<string, string> = { '': 'من الملف نفسه', subbed: 'مترجم', dubbed: 'مدبلج', none: 'بلا شارة' };
 const name = (s: AdminSection) => s.displayName ?? s.jfName;
+
+/** Do the titles of a section that follow it get a download button? Its own choice, else its tab's; in no tab: no. */
+export function sectionDownloads(choice: DownloadChoice, tab: Pick<AdminTab, 'download'> | null | undefined): boolean {
+  return choice === 'inherit' ? tab?.download === true : choice === 'on';
+}
 const count = (n: number) => (n === 1 ? 'عمل واحد' : n === 2 ? 'عملان' : n >= 3 && n <= 10 ? `${n} أعمال` : `${n} عملاً`);
 
 /** Sections of each tab in order, tabs in their order, then those without a tab (null). */
@@ -265,6 +277,7 @@ export default function Sections() {
                     >
                       <Row
                         s={s}
+                        downloads={sectionDownloads(s.download, t)}
                         busy={busy}
                         first={i === 0}
                         last={i === list.length - 1}
@@ -301,7 +314,7 @@ function Btn({ children, onClick, disabled, primary, label }: { children: ReactN
   );
 }
 
-function Row({ s, busy, first, last, onStep, onStatus, onEdit }: { s: AdminSection; busy: boolean; first: boolean; last: boolean; onStep: (by: -1 | 1) => void; onStatus: (st: 'active' | 'hidden') => void; onEdit: () => void }) {
+function Row({ s, downloads, busy, first, last, onStep, onStatus, onEdit }: { s: AdminSection; downloads: boolean; busy: boolean; first: boolean; last: boolean; onStep: (by: -1 | 1) => void; onStatus: (st: 'active' | 'hidden') => void; onEdit: () => void }) {
   const n = name(s);
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
@@ -316,6 +329,7 @@ function Row({ s, busy, first, last, onStep, onStatus, onEdit }: { s: AdminSecti
           {KIND_LABEL[s.kind]} · {count(s.itemCount)}
           {!s.homeRow && ' · ليس في الرئيسية'}
           {s.langBadge && ` · ${LANG_LABEL[s.langBadge]}`}
+          {downloads && <span className="text-ok"> · يُحمَّل</span>}
         </span>
       </span>
       <span className={`rounded-full px-2.5 py-0.5 text-xs ${STATUS_CLASS[s.status]}`}>{STATUS_LABEL[s.status]}</span>
@@ -369,7 +383,11 @@ function Editor({ s, tabs, busy, onSave, onCancel }: { s: AdminSection; tabs: Ad
     langBadge: s.langBadge,
     homeRow: s.homeRow,
     trendingExcluded: s.trendingExcluded,
+    download: s.download,
   });
+  // what the choice gives, in the tab chosen in this form (not yet saved)
+  const tab = tabs.find((t) => t.id === v.tabId) ?? null;
+  const downloads = sectionDownloads(v.download, tab);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const p: Patch = {};
@@ -381,6 +399,7 @@ function Editor({ s, tabs, busy, onSave, onCancel }: { s: AdminSection; tabs: Ad
     if (v.langBadge !== s.langBadge) p.langBadge = v.langBadge;
     if (v.homeRow !== s.homeRow) p.homeRow = v.homeRow;
     if (v.trendingExcluded !== s.trendingExcluded) p.trendingExcluded = v.trendingExcluded;
+    if (v.download !== s.download) p.download = v.download;
     if (Object.keys(p).length === 0) return onCancel();
     onSave(p);
   };
@@ -431,6 +450,20 @@ function Editor({ s, tabs, busy, onSave, onCancel }: { s: AdminSection; tabs: Ad
         <input type="checkbox" checked={v.trendingExcluded} onChange={(e) => setV({ ...v, trendingExcluded: e.target.checked })} className="size-4 accent-accent" />
         <span>لا يدخل «الأكثر مشاهدة»</span>
       </label>
+      <div className="space-y-1 sm:col-span-2">
+        <label className="block space-y-1">
+          <span className="text-sm text-muted">تحميل الفيديوهات</span>
+          <select value={v.download} onChange={(e) => setV({ ...v, download: e.target.value as DownloadChoice })} className={field}>
+            <option value="inherit">{tab ? `يتبع القسم الرئيسي «${tab.name}» (${tab.download ? 'مفعّل' : 'موقوف'})` : 'يتبع القسم الرئيسي (بلا تبويب: موقوف)'}</option>
+            <option value="on">مفعّل</option>
+            <option value="off">مخفي</option>
+          </select>
+        </label>
+        <p className={`text-sm ${downloads ? 'text-ok' : 'text-muted'}`} data-testid="download-result">
+          {downloads ? 'النتيجة: يُحمَّل. زر «تحميل» يظهر في أعمال هذا القسم.' : 'النتيجة: لا يُحمَّل. لا يظهر زر التحميل في هذا القسم.'}
+        </p>
+        <p className="text-xs text-faint">عمل بعينه يخالف قسمه من «البلاغات» ← «صحّح عملاً آخر».</p>
+      </div>
       <div className="flex gap-2 sm:col-span-2">
         <button type="submit" disabled={busy} className="rounded-full bg-accent px-5 py-2 font-medium text-accent-ink disabled:opacity-50">
           حفظ
@@ -464,6 +497,18 @@ function TabHeader({ tab, count: n, first, last, busy, onMove, onEdit, onDelete 
         <h2 className="font-medium">{tab.name}</h2>
         {!tab.visible && <span className="rounded-full bg-surface-2 px-2.5 py-0.5 text-xs text-muted">مخفي عن المشتركين</span>}
         <span className="ms-auto flex flex-wrap gap-2">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={tab.download}
+            aria-label={`التحميل في تبويب ${tab.name}`}
+            title="زر «تحميل» لكل أقسام هذا التبويب التي تتبعه"
+            disabled={busy}
+            onClick={() => onEdit({ download: !tab.download })}
+            className={`rounded-full px-3 py-1.5 text-sm disabled:opacity-40 ${tab.download ? 'bg-ok/15 font-medium text-ok' : 'bg-surface-2 text-muted hover:bg-line'}`}
+          >
+            التحميل: {tab.download ? 'مفعّل' : 'موقوف'}
+          </button>
           <Btn disabled={busy || first} onClick={() => onMove(-1)} label={`تبويب ${tab.name}: أعلى`}>
             ↑
           </Btn>

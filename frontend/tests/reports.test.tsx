@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorLines, techLine, type AdminTitle, type ReportGroup } from '../src/admin/Reports';
+import { downloadResult, episodeLabel, type TitleDownloadState } from '../src/admin/TitleDownload';
 import { routes } from '../src/app/router';
 import { ReportSheet, type ReportTarget } from '../src/components/ReportSheet';
 import { ApiError } from '../src/lib/api';
@@ -32,7 +33,7 @@ beforeEach(() => {
   HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve()) as unknown as HTMLMediaElement['play'];
   HTMLMediaElement.prototype.pause = vi.fn();
   HTMLMediaElement.prototype.load = vi.fn();
-  title = { id: FILM, name: 'الرسالة', kind: 'movie', year: 1976, section: { id: 3, name: 'أفلام', status: 'active', langBadge: null }, badges: { lang: 'subbed' }, visible: true, override: null, derived: { lang: 'subbed', langSource: 'tracks', compat: 'web' }, files: [{ sourceId: 's', fileName: 'Risala.mkv', container: 'mkv' }], openReports: 2 };
+  title = { id: FILM, name: 'الرسالة', kind: 'movie', year: 1976, section: { id: 3, name: 'أفلام', status: 'active', langBadge: null }, badges: { lang: 'subbed' }, visible: true, override: null, derived: { lang: 'subbed', langSource: 'tracks', compat: 'web' }, files: [{ sourceId: 's', fileName: 'Risala.mkv', container: 'mkv' }], openReports: 2, download: { own: 'inherit', inherited: false, effective: false, blocked: null }, episodes: [] };
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -223,7 +224,7 @@ describe('the owner\'s page', () => {
   it('any title, hidden ones too, from the search at the top', async () => {
     found = [{ id: FILM, name: 'الرسالة', kind: 'movie', year: 1976, section: 'أفلام', visible: false }];
     await openAdmin();
-    fireEvent.click(screen.getByText('صحّح عملاً آخر (شارة اللغة أو الإخفاء)'));
+    fireEvent.click(screen.getByText('صحّح عملاً آخر (شارة اللغة أو الإخفاء أو التحميل)'));
     fireEvent.change(screen.getByRole('textbox', { name: 'اسم العمل' }), { target: { value: 'رسالة' } });
     fireEvent.submit(screen.getByRole('search', { name: 'ابحث عن عمل لتصحيحه' }));
     const res = await screen.findByRole('list', { name: 'نتائج المكتبة' });
@@ -231,6 +232,86 @@ describe('the owner\'s page', () => {
     fireEvent.click(within(res).getByRole('button'));
     expect(await screen.findByRole('group', { name: 'تصحيح «الرسالة»' })).toBeTruthy();
     expect(calls.some((c) => c.url === '/api/admin/titles?q=%D8%B1%D8%B3%D8%A7%D9%84%D8%A9')).toBe(true);
+  });
+
+  // ---- T109: the download permission of one title and of an episode (FR-1503, contract 6.6) ----
+  const openFix = async () => {
+    found = [{ id: FILM, name: title.name, kind: title.kind, year: 1976, section: 'أفلام', visible: true }];
+    await openAdmin();
+    fireEvent.click(screen.getByText('صحّح عملاً آخر (شارة اللغة أو الإخفاء أو التحميل)'));
+    fireEvent.change(screen.getByRole('textbox', { name: 'اسم العمل' }), { target: { value: 'x' } });
+    fireEvent.submit(screen.getByRole('search', { name: 'ابحث عن عمل لتصحيحه' }));
+    fireEvent.click(within(await screen.findByRole('list', { name: 'نتائج المكتبة' })).getByRole('button'));
+    return screen.findByRole('group', { name: `تحميل «${title.name}»` });
+  };
+
+  it('T109: a film follows its section, or is on or off by itself; each choice is saved alone', async () => {
+    const box = await openFix();
+    const select = within(box).getByRole('combobox', { name: 'التحميل' }) as HTMLSelectElement;
+    expect(select.value).toBe('inherit');
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ['inherit', 'يتبع القسم (موقوف)'],
+      ['on', 'مفعّل'],
+      ['off', 'مخفي'],
+    ]);
+    expect(within(box).getByTestId('title-download-result').textContent).toBe('لا زر تحميل.');
+    expect(within(box).queryByRole('list')).toBeNull(); // a film has no episodes
+    title = { ...title, download: { own: 'on', inherited: false, effective: true, blocked: null } };
+    fireEvent.change(select, { target: { value: 'on' } });
+    await waitFor(() => expect(posts().at(-1)).toEqual({ method: 'PUT', url: `/api/admin/titles/${FILM}/override`, body: { download: 'on' } }));
+    // the title is read again after the save: the answer of the server is what shows
+    await waitFor(() => expect(within(screen.getByRole('group', { name: 'تحميل «الرسالة»' })).getByTestId('title-download-result').textContent).toBe('زر «تحميل» ظاهر للمشتركين.'));
+    expect((await screen.findByRole('status')).textContent).toContain('حُفظ إعداد التحميل لـ«الرسالة».');
+    const again = within(screen.getByRole('group', { name: 'تحميل «الرسالة»' })).getByRole('combobox', { name: 'التحميل' }) as HTMLSelectElement;
+    expect(again.value).toBe('on');
+    fireEvent.change(again, { target: { value: 'off' } });
+    await waitFor(() => expect(posts().at(-1)?.body).toEqual({ download: 'off' }));
+    fireEvent.change(again, { target: { value: 'inherit' } });
+    await waitFor(() => expect(posts().at(-1)?.body).toEqual({ download: 'inherit' }));
+  });
+
+  it('T109: a series: its setting for all its episodes, and one episode against it', async () => {
+    const ep = (n: number, own: 'inherit' | 'on' | 'off', effective: boolean, blocked: 'no_file' | null = null) => ({ id: `${n}`.repeat(32), seasonNumber: 1, number: n, name: `الحلقة ${n}`, download: { own, effective, blocked } });
+    title = { ...title, name: 'باب الحارة', kind: 'series', files: [], download: { own: 'inherit', inherited: true, effective: true, blocked: null }, episodes: [ep(1, 'inherit', true), ep(2, 'off', false), ep(3, 'inherit', false, 'no_file')] };
+    const box = await openFix();
+    expect((within(box).getByRole('combobox', { name: 'التحميل' }) as HTMLSelectElement).options[0]?.textContent).toBe('يتبع القسم (مفعّل)');
+    expect(within(box).getByTestId('title-download-result').textContent).toBe('حلقاته تُحمَّل، إلا ما استثنيته منها.');
+    expect(within(box).getByText(/حلقة بعينها تخالف المسلسل \(3 حلقات، منها 1 بإعداد خاص\)/)).toBeTruthy();
+    const list = within(box).getByRole('list', { name: 'حلقات «باب الحارة»' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(rows.map((r) => r.getAttribute('aria-label'))).toEqual(['م1 ح1 · الحلقة 1', 'م1 ح2 · الحلقة 2', 'م1 ح3 · الحلقة 3']);
+    expect(rows.map((r) => (within(r).getByRole('combobox') as HTMLSelectElement).value)).toEqual(['inherit', 'off', 'inherit']);
+    expect(rows[0]?.textContent).toContain('تُحمَّل');
+    expect(rows[0]?.textContent).not.toContain('لا تُحمَّل');
+    expect(rows[1]?.textContent).toContain('لا تُحمَّل');
+    expect(rows[2]?.textContent).toContain('لا تُحمَّل: ملفها ليس على الـ NAS');
+    const second = within(rows[1] as HTMLElement).getByRole('combobox', { name: 'تحميل م1 ح2 · الحلقة 2' }) as HTMLSelectElement;
+    expect([...second.options].map((o) => [o.value, o.textContent])).toEqual([['inherit', 'تتبع المسلسل'], ['on', 'مفعّل'], ['off', 'مخفي']]);
+    fireEvent.change(second, { target: { value: 'inherit' } });
+    await waitFor(() => expect(posts().at(-1)).toEqual({ method: 'PUT', url: `/api/admin/episodes/${'2'.repeat(32)}/download`, body: { download: 'inherit' } }));
+    expect((await screen.findByRole('status')).textContent).toContain('حُفظ إعداد التحميل لـ«م1 ح2 · الحلقة 2».');
+    // the series itself, in the same panel
+    fireEvent.change(within(screen.getByRole('group', { name: 'تحميل «باب الحارة»' })).getByRole('combobox', { name: 'التحميل' }), { target: { value: 'off' } });
+    await waitFor(() => expect(posts().at(-1)).toEqual({ method: 'PUT', url: `/api/admin/titles/${FILM}/override`, body: { download: 'off' } }));
+  });
+
+  it('T109: the line beside the choice says what the subscriber gets, and why not when a setting that says yes is stopped', () => {
+    const d = (own: TitleDownloadState['own'], inherited: boolean, effective: boolean, blocked: TitleDownloadState['blocked'] = null): TitleDownloadState => ({ own, inherited, effective, blocked });
+    expect(downloadResult(false, d('on', false, true))).toBe('زر «تحميل» ظاهر للمشتركين.');
+    expect(downloadResult(false, d('off', true, false))).toBe('لا زر تحميل.');
+    expect(downloadResult(false, d('inherit', false, false))).toBe('لا زر تحميل.');
+    expect(downloadResult(false, d('on', false, false, 'hidden'))).toBe('لا زر تحميل: غير ظاهر للمشتركين.');
+    expect(downloadResult(false, d('inherit', true, false, 'no_file'))).toBe('لا زر تحميل: ملفه ليس على الـ NAS.');
+    // the settings say no anyway: the reason would mislead (fixing it would bring no button)
+    expect(downloadResult(false, d('off', true, false, 'no_file'))).toBe('لا زر تحميل.');
+    expect(downloadResult(false, d('inherit', false, false, 'hidden'))).toBe('لا زر تحميل.');
+    expect(downloadResult(true, d('on', false, true))).toBe('حلقاته تُحمَّل، إلا ما استثنيته منها.');
+    expect(downloadResult(true, d('inherit', false, false))).toBe('حلقاته لا تُحمَّل، إلا ما فعّلته منها.');
+    expect(downloadResult(true, d('on', false, false, 'hidden'))).toBe('لا تُحمَّل حلقاته: غير ظاهر للمشتركين.');
+    expect(episodeLabel({ seasonNumber: 2, number: 14, name: 'الحلقة 14' })).toBe('م2 ح14 · الحلقة 14');
+    expect(episodeLabel({ seasonNumber: null, number: 3, name: 'الوداع' })).toBe('ح3 · الوداع');
+    expect(episodeLabel({ seasonNumber: 1, number: null, name: 'حلقة خاصة' })).toBe('م1 · حلقة خاصة');
+    expect(episodeLabel({ seasonNumber: null, number: null, name: 'حلقة خاصة' })).toBe('حلقة خاصة');
   });
 
   it('none: said so; helpers', async () => {

@@ -14,12 +14,17 @@
 //
 // Only the portal's own tables change: nothing is written to the NAS or to Jellyfin's libraries
 // (FR-1605). A section Jellyfin no longer has ("gone") keeps its settings but cannot be activated.
-// The section editor takes any subset of fields, so later options (a download button per section,
-// see the owner's note in tasks.md) are one more optional field here and one more control there.
+//
+// T109 (FR-1503; data-model.md "006_downloads"): the first two levels of the download permission.
+// A tab's "download" is on or off for everything under it; a section follows its tab ("inherit"),
+// or is "on" or "off" by itself. What a title or an episode adds is in admin/titles.ts, and the rule
+// that reads them all in downloads/permission.ts. Both fields are part of the catalogue's version,
+// so a button appears or goes on the phones within two seconds of a save.
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
+import { DOWNLOAD_CHOICES, type DownloadChoice } from '../downloads/permission.js';
 import { AppError } from '../lib/errors.js';
 
 /** Icon names the front end can draw (frontend/src/lib/sectionIcons.tsx has the same list). */
@@ -37,6 +42,8 @@ export interface AdminTab {
   icon: string | null;
   visible: boolean;
   sortOrder: number;
+  /** T109: downloads on or off for every section of the tab that follows it. */
+  download: boolean;
 }
 export interface AdminSection {
   id: number;
@@ -53,11 +60,13 @@ export interface AdminSection {
   itemCount: number;
   collectionType: string | null;
   lastSyncedAt: string | null;
+  /** T109: inherit = as its tab says (no tab: off). */
+  download: DownloadChoice;
 }
 
 // ------------------------------------------------------------------ reading
 const SECTION_COLUMNS = `s.id, s.jf_name, s.display_name, s.icon, s.kind, s.tab_id, s.sort_order, s.status, s.lang_badge,
-  s.home_row, s.trending_excluded, s.jf_collection_type, s.last_synced_at, (SELECT count(*) FROM titles t WHERE t.section_id = s.id) AS titles`;
+  s.home_row, s.trending_excluded, s.jf_collection_type, s.last_synced_at, s.download, (SELECT count(*) FROM titles t WHERE t.section_id = s.id) AS titles`;
 
 interface SectionRow {
   id: number;
@@ -73,6 +82,7 @@ interface SectionRow {
   trending_excluded: number;
   jf_collection_type: string | null;
   last_synced_at: number | null;
+  download: DownloadChoice;
   titles: number;
 }
 
@@ -92,15 +102,16 @@ function section(r: SectionRow): AdminSection {
     itemCount: Number(r.titles),
     collectionType: r.jf_collection_type,
     lastSyncedAt: r.last_synced_at === null ? null : new Date(Number(r.last_synced_at) * 1000).toISOString(),
+    download: r.download,
   };
 }
 
-function tab(r: { id: number; name: string; icon: string | null; visible: number; sort_order: number }): AdminTab {
-  return { id: Number(r.id), name: r.name, icon: r.icon, visible: r.visible === 1, sortOrder: Number(r.sort_order) };
+function tab(r: { id: number; name: string; icon: string | null; visible: number; sort_order: number; download: number }): AdminTab {
+  return { id: Number(r.id), name: r.name, icon: r.icon, visible: r.visible === 1, sortOrder: Number(r.sort_order), download: r.download === 1 };
 }
 
 export function listTabs(db: Db): AdminTab[] {
-  return (db.prepare('SELECT id, name, icon, visible, sort_order FROM tabs ORDER BY sort_order, id').all() as never[]).map(tab);
+  return (db.prepare('SELECT id, name, icon, visible, sort_order, download FROM tabs ORDER BY sort_order, id').all() as never[]).map(tab);
 }
 export function listAdminSections(db: Db): AdminSection[] {
   return (db.prepare(`SELECT ${SECTION_COLUMNS} FROM sections s ORDER BY s.sort_order, s.id`).all() as unknown as SectionRow[]).map(section);
@@ -142,13 +153,15 @@ const sectionPatch = z
     langBadge: nul(z.enum(LANG_BADGES)),
     homeRow: z.boolean(),
     trendingExcluded: z.boolean(),
+    download: z.enum(DOWNLOAD_CHOICES),
   })
   .partial()
   .strict()
   .refine((o) => Object.keys(o).length > 0, 'nothing to change');
 
 const tabBody = z.object({ name: plainText(TAB_NAME_MAX).pipe(z.string().min(1)), icon: nul(icon).optional(), visible: z.boolean().optional() }).strict();
-const tabPatch = tabBody.partial().strict().refine((o) => Object.keys(o).length > 0, 'nothing to change');
+// a new tab starts with downloads off (ش2): the switch is on the tab once it exists
+const tabPatch = tabBody.extend({ download: z.boolean() }).partial().strict().refine((o) => Object.keys(o).length > 0, 'nothing to change');
 const sectionOrder = z.object({ tabs: z.array(z.object({ id: nul(z.number().int().positive()), sectionIds: z.array(z.number().int().positive()).max(1000) }).strict()).max(200) }).strict();
 const tabOrder = z.object({ ids: z.array(z.number().int().positive()).max(200) }).strict();
 
@@ -187,6 +200,7 @@ export function updateSection(db: Db, id: number, patch: SectionPatch, now: numb
     if ('langBadge' in patch) cols.push(['lang_badge', patch.langBadge ?? null]);
     if (patch.homeRow !== undefined) cols.push(['home_row', patch.homeRow ? 1 : 0]);
     if (patch.trendingExcluded !== undefined) cols.push(['trending_excluded', patch.trendingExcluded ? 1 : 0]);
+    if (patch.download) cols.push(['download', patch.download]);
     db.prepare(`UPDATE sections SET ${cols.map(([c]) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(cols.map(([, v]) => v) as never[]), now, id);
     // A section moved to another tab goes to the end of that tab.
     if ('tabId' in patch && (patch.tabId ?? null) !== cur.tabId) {
@@ -233,7 +247,7 @@ export function createTab(db: Db, body: { name: string; icon?: string | null | u
   });
 }
 
-export function updateTab(db: Db, id: number, patch: { name?: string | undefined; icon?: string | null | undefined; visible?: boolean | undefined }): AdminTab {
+export function updateTab(db: Db, id: number, patch: { name?: string | undefined; icon?: string | null | undefined; visible?: boolean | undefined; download?: boolean | undefined }): AdminTab {
   return db.tx(() => {
     if (!tabExists(db, id)) throw new AppError('NOT_FOUND', { message: 'لا يوجد تبويب بهذا الرقم.' });
     if (patch.name !== undefined && db.prepare('SELECT 1 FROM tabs WHERE name = ? AND id <> ?').get(patch.name, id))
@@ -241,6 +255,7 @@ export function updateTab(db: Db, id: number, patch: { name?: string | undefined
     if (patch.name !== undefined) db.prepare('UPDATE tabs SET name = ? WHERE id = ?').run(patch.name, id);
     if (patch.icon !== undefined) db.prepare('UPDATE tabs SET icon = ? WHERE id = ?').run(patch.icon, id);
     if (patch.visible !== undefined) db.prepare('UPDATE tabs SET visible = ? WHERE id = ?').run(patch.visible ? 1 : 0, id);
+    if (patch.download !== undefined) db.prepare('UPDATE tabs SET download = ? WHERE id = ?').run(patch.download ? 1 : 0, id);
     return listTabs(db).find((t) => t.id === id) as AdminTab;
   });
 }
@@ -287,7 +302,7 @@ export function adminSectionRoutes(app: FastifyInstance, d: SectionsDeps): void 
     const id = idParam(req.params.id);
     const patch = parse(sectionPatch, req.body);
     const s = updateSection(d.db, id, patch, nowS());
-    req.log.info({ admin: req.admin?.username, section: id, fields: Object.keys(patch) }, 'section changed');
+    req.log.info({ admin: req.admin?.username, section: id, fields: Object.keys(patch), ...(patch.download ? { download: patch.download } : {}) }, 'section changed');
     return s;
   });
 
@@ -302,7 +317,13 @@ export function adminSectionRoutes(app: FastifyInstance, d: SectionsDeps): void 
     return both();
   });
 
-  app.put<{ Params: { id: string } }>('/api/admin/tabs/:id', async (req) => updateTab(d.db, idParam(req.params.id), parse(tabPatch, req.body)));
+  app.put<{ Params: { id: string } }>('/api/admin/tabs/:id', async (req) => {
+    const id = idParam(req.params.id);
+    const patch = parse(tabPatch, req.body);
+    const t = updateTab(d.db, id, patch);
+    req.log.info({ admin: req.admin?.username, tab: id, fields: Object.keys(patch), ...(patch.download !== undefined ? { download: patch.download } : {}) }, 'tab changed');
+    return t;
+  });
 
   app.delete<{ Params: { id: string } }>('/api/admin/tabs/:id', async (req, reply) => {
     deleteTab(d.db, idParam(req.params.id));

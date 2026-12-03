@@ -5,15 +5,15 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { groupSections, moveSection, type AdminSection, type AdminTab } from '../src/admin/Sections';
+import { groupSections, moveSection, sectionDownloads, type AdminSection, type AdminTab } from '../src/admin/Sections';
 import { routes } from '../src/app/router';
 import { makeQueryClient } from '../src/lib/queryClient';
 import { ICON_NAMES } from '../src/lib/sectionIcons';
 
-const tab = (id: number, name: string, sortOrder: number, o: Partial<AdminTab> = {}): AdminTab => ({ id, name, icon: null, visible: true, sortOrder, ...o });
+const tab = (id: number, name: string, sortOrder: number, o: Partial<AdminTab> = {}): AdminTab => ({ id, name, icon: null, visible: true, sortOrder, download: false, ...o });
 const sec = (id: number, jfName: string, tabId: number | null, sortOrder: number, o: Partial<AdminSection> = {}): AdminSection => ({
   id, jfName, displayName: null, icon: null, kind: 'movies', tabId, sortOrder, status: 'active', langBadge: null, homeRow: true,
-  trendingExcluded: false, itemCount: 12, collectionType: 'movies', lastSyncedAt: null, ...o,
+  trendingExcluded: false, itemCount: 12, collectionType: 'movies', lastSyncedAt: null, download: 'inherit', ...o,
 });
 
 interface Call {
@@ -122,6 +122,15 @@ describe('helpers', () => {
       { id: 2, sectionIds: [4, 5] },
       { id: 3, sectionIds: [1] },
     ]);
+  });
+  it('T109: a section downloads by its own choice, else by its tab; in no tab it does not', () => {
+    expect(sectionDownloads('inherit', { download: true })).toBe(true);
+    expect(sectionDownloads('inherit', { download: false })).toBe(false);
+    expect(sectionDownloads('inherit', null)).toBe(false);
+    expect(sectionDownloads('inherit', undefined)).toBe(false);
+    expect(sectionDownloads('on', { download: false })).toBe(true);
+    expect(sectionDownloads('on', null)).toBe(true);
+    expect(sectionDownloads('off', { download: true })).toBe(false);
   });
   it('the icon names are the backend\'s list', () => {
     const src = readFileSync(path.resolve(import.meta.dirname, '../../backend/src/admin/sections.ts'), 'utf8');
@@ -306,5 +315,87 @@ describe('waiting for the server', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: 'إخفاء المسلسلات' }) as HTMLButtonElement).disabled).toBe(true));
     await act(async () => release());
     await waitFor(() => expect((screen.getByRole('button', { name: 'إخفاء المسلسلات' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+});
+
+describe('T109: the download permission of tabs and sections (FR-1503, contract 6.2)', () => {
+  const row = (id: number) => document.querySelector(`li[data-section="${id}"]`) as HTMLElement;
+  const tabSwitch = (n: string) => screen.getByRole('switch', { name: `التحميل في تبويب ${n}` });
+
+  it('off everywhere at first: every switch off, no section marked', async () => {
+    await open();
+    for (const n of ['أفلام', 'مسلسلات', 'منوعات']) {
+      expect(tabSwitch(n).getAttribute('aria-checked')).toBe('false');
+      expect(tabSwitch(n).textContent).toBe('التحميل: موقوف');
+    }
+    expect(screen.queryByText(/يُحمَّل/)).toBeNull();
+  });
+
+  it('the switch of a tab: on for the sections that follow it, not for one that says off; and off again', async () => {
+    data.sections = data.sections.map((x) => (x.id === 3 ? { ...x, download: 'off' } : x.id === 4 ? { ...x, download: 'on' } : x));
+    await open();
+    // a section that is on under a tab that is off is marked already
+    expect(row(4).textContent).toContain('· يُحمَّل');
+    expect(row(1).textContent).not.toContain('يُحمَّل');
+    fireEvent.click(tabSwitch('أفلام'));
+    await waitFor(() => expect(tabSwitch('أفلام').getAttribute('aria-checked')).toBe('true'));
+    expect(changes()).toEqual([{ url: '/api/admin/tabs/1', method: 'PUT', admin: '1', body: { download: true } }]);
+    expect(tabSwitch('أفلام').textContent).toBe('التحميل: مفعّل');
+    expect(row(1).textContent).toContain('· يُحمَّل');
+    expect(row(3).textContent).not.toContain('يُحمَّل'); // بوليوود says off
+    expect(tabSwitch('مسلسلات').getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(tabSwitch('أفلام'));
+    await waitFor(() => expect(tabSwitch('أفلام').getAttribute('aria-checked')).toBe('false'));
+    expect(changes()[1]?.body).toEqual({ download: false });
+    expect(row(1).textContent).not.toContain('يُحمَّل');
+  });
+
+  it('a section: follow the tab, on or off, with what each gives before saving; only the choice is sent', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل أفلام عربية' }));
+    const form = screen.getByRole('form', { name: 'تعديل أفلام عربية' });
+    const select = within(form).getByLabelText('تحميل الفيديوهات') as HTMLSelectElement;
+    const result = () => within(form).getByTestId('download-result').textContent;
+    expect(select.value).toBe('inherit');
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ['inherit', 'يتبع القسم الرئيسي «أفلام» (موقوف)'],
+      ['on', 'مفعّل'],
+      ['off', 'مخفي'],
+    ]);
+    expect(result()).toContain('النتيجة: لا يُحمَّل');
+    fireEvent.change(select, { target: { value: 'on' } });
+    expect(result()).toContain('النتيجة: يُحمَّل');
+    expect(changes()).toEqual([]); // nothing is sent before "حفظ"
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ' }));
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'تعديل أفلام عربية' })).toBeNull());
+    expect(changes()).toEqual([{ url: '/api/admin/sections/1', method: 'PUT', admin: '1', body: { download: 'on' } }]);
+    expect(row(1).textContent).toContain('· يُحمَّل');
+    expect(row(3).textContent).not.toContain('يُحمَّل');
+  });
+
+  it('a section that says off under a tab that is on; the choice follows the tab chosen in the same form', async () => {
+    data.tabs = data.tabs.map((t) => (t.id === 1 ? { ...t, download: true } : t));
+    await open();
+    expect(row(1).textContent).toContain('· يُحمَّل');
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل أفلام عربية' }));
+    const form = screen.getByRole('form', { name: 'تعديل أفلام عربية' });
+    const select = within(form).getByLabelText('تحميل الفيديوهات') as HTMLSelectElement;
+    const result = () => within(form).getByTestId('download-result').textContent;
+    expect(select.options[0]?.textContent).toBe('يتبع القسم الرئيسي «أفلام» (مفعّل)');
+    expect(result()).toContain('النتيجة: يُحمَّل');
+    // moved, in the form, to a tab that is off: what following gives changes with it
+    fireEvent.change(within(form).getByLabelText('التبويب'), { target: { value: '2' } });
+    expect(select.options[0]?.textContent).toBe('يتبع القسم الرئيسي «مسلسلات» (موقوف)');
+    expect(result()).toContain('النتيجة: لا يُحمَّل');
+    fireEvent.change(within(form).getByLabelText('التبويب'), { target: { value: '' } });
+    expect(select.options[0]?.textContent).toBe('يتبع القسم الرئيسي (بلا تبويب: موقوف)');
+    expect(result()).toContain('النتيجة: لا يُحمَّل');
+    fireEvent.change(within(form).getByLabelText('التبويب'), { target: { value: '1' } });
+    fireEvent.change(select, { target: { value: 'off' } });
+    expect(result()).toContain('النتيجة: لا يُحمَّل');
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ' }));
+    await waitFor(() => expect(changes()).toHaveLength(1));
+    expect(changes()[0]?.body).toEqual({ download: 'off' });
+    await waitFor(() => expect(row(1).textContent).not.toContain('يُحمَّل'));
   });
 });

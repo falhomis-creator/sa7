@@ -20,6 +20,7 @@ import type { TitleKind } from '../jellyfin/mapping.js';
 import { clientKey } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
 import { RateLimiter } from '../lib/rateLimit.js';
+import { DOWNLOAD_COLUMNS, episodeAllows, onNas, titleAllows, type DownloadChoice, type DownloadLevels } from '../downloads/permission.js';
 import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
 import { BADGE_COLUMNS, FILE_INFO_COLUMNS, badges, episodeFileBadges, fileInfo, readNewDays, type BadgeRow, type Badges, type FileInfoRow } from './badges.js';
 import { VISIBLE_JOINS, VISIBLE_SQL } from './visibility.js';
@@ -74,6 +75,9 @@ export function card(r: CardRow, nowS: number, newDays: number): TitleCard {
 /**
  * Everything the answers depend on, read in one small query and kept 2 seconds. No new table: the
  * sync records what it changed, and the owner's edits stamp updated_at on their rows.
+ * T109: the download permission of every level is part of it by its value (tabs have no updated_at,
+ * and an exception removed and another added in the same second leave count and max as they were).
+ * The download speed policy is not: nothing of it reaches the subscriber.
  */
 export class CatalogVersion {
   private readonly db: Db;
@@ -98,12 +102,14 @@ export class CatalogVersion {
            (SELECT coalesce(max(id), 0) FROM sync_runs WHERE items_changed > 0 OR items_removed > 0) AS sync,
            (SELECT coalesce(group_concat(id || ':' || items_seen), '') FROM sync_runs WHERE status = 'running') AS running,
            (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || status || ':' || sort_order || ':' || coalesce(tab_id, '') || ':' || kind || ':' || home_row || ':'
-              || coalesce(lang_badge, '') || ':' || coalesce(icon, '') || ':' || coalesce(display_name, '') || ':' || updated_at AS v FROM sections ORDER BY id)) AS sections,
+              || coalesce(lang_badge, '') || ':' || coalesce(icon, '') || ':' || coalesce(display_name, '') || ':' || download || ':' || updated_at AS v FROM sections ORDER BY id)) AS sections,
            (SELECT coalesce(max(updated_at), 0) || ':' || count(*) FROM title_overrides) AS overrides,
            (SELECT coalesce(min(hidden_until), 0) FROM title_overrides WHERE hidden_until > ?) AS unhide,
            (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT key || '=' || value AS v FROM settings ORDER BY key)) AS settings,
-           (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || name || ':' || coalesce(icon, '') || ':' || sort_order || ':' || visible AS v FROM tabs ORDER BY id)) AS tabs,
-           (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || coalesce(label, '') || ':' || suggest AS v FROM genres ORDER BY id)) AS genres`,
+           (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || name || ':' || coalesce(icon, '') || ':' || sort_order || ':' || visible || ':' || download AS v FROM tabs ORDER BY id)) AS tabs,
+           (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || coalesce(label, '') || ':' || suggest AS v FROM genres ORDER BY id)) AS genres,
+           (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT title_jf_id || ':' || download AS v FROM title_overrides WHERE download <> 'inherit' ORDER BY title_jf_id)) AS title_downloads,
+           (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT episode_jf_id || ':' || download AS v FROM episode_overrides WHERE download <> 'inherit' ORDER BY episode_jf_id)) AS episode_downloads`,
       )
       .get(nowS) as Record<string, string | number>;
     this.value = [this.build, Math.floor(nowS / 3600), ...Object.values(r)].join('|');
@@ -160,6 +166,8 @@ export interface CatalogDeps {
   now?: () => number;
   /** contract 1.6: 300 a minute per address for the rest of /api/*. */
   limiter?: RateLimiter;
+  /** NAS_HOST: only a file nginx reads from the NAS has a download button (T109, ش4). */
+  nasHost: string;
 }
 
 export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
@@ -353,11 +361,11 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
       ? (db
           .prepare(
             `SELECT ${CARD_COLUMNS}, t.original_title, t.overview, t.runtime_s, t.official_rating, t.premiere_date, t.backdrop_tag, t.album, t.artist,
-                    ${sectionName} AS section_name
+                    ${sectionName} AS section_name, ${DOWNLOAD_COLUMNS}
              FROM titles t ${VISIBLE_JOINS} WHERE t.jf_id = ? AND ${VISIBLE_SQL}`,
           )
           .get(id, g.nowS) as
-          | (CardRow & {
+          | (CardRow & DownloadLevels & {
               original_title: string | null; overview: string | null; runtime_s: number | null; official_rating: string | null;
               premiere_date: string | null; backdrop_tag: string | null; album: string | null; artist: string | null; section_name: string;
             })
@@ -374,6 +382,12 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
       : (db.prepare(`SELECT ${FILE_INFO_COLUMNS} FROM media_files WHERE title_id = ? AND episode_id IS NULL ORDER BY version_index`).all(r.tid) as unknown as FileInfoRow[]).map(
           (f) => fileInfo(f, policy.rate),
         );
+    // T109: the button of the film, clip or audio file (its first version, the one a download gives).
+    // A series has none: each episode has its own (contract 2).
+    const download =
+      !series &&
+      titleAllows(r) &&
+      onNas((db.prepare('SELECT nas_path FROM media_files WHERE title_id = ? AND episode_id IS NULL ORDER BY version_index LIMIT 1').get(r.tid) as { nas_path: string | null } | undefined)?.nas_path ?? null, d.nasHost);
     const seasons = series
       ? (
           db.prepare('SELECT jf_id, name, number, episode_count, poster_tag FROM seasons WHERE title_id = ? ORDER BY number IS NULL, number, id').all(r.tid) as {
@@ -395,6 +409,7 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
       seasons,
       album: r.album,
       artist: r.artist,
+      download,
     });
   });
 
@@ -406,27 +421,29 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
     const season = id
       ? (db
           .prepare(
-            `SELECT se.id AS sid, se.jf_id, se.name, se.number, se.episode_count, se.poster_tag, t.jf_id AS title_jf
+            `SELECT se.id AS sid, se.jf_id, se.name, se.number, se.episode_count, se.poster_tag, t.jf_id AS title_jf, ${DOWNLOAD_COLUMNS}
              FROM seasons se JOIN titles t ON t.id = se.title_id ${VISIBLE_JOINS} WHERE se.jf_id = ? AND ${VISIBLE_SQL}`,
           )
-          .get(id, g.nowS) as { sid: number; jf_id: string; name: string; number: number | null; episode_count: number; poster_tag: string | null; title_jf: string } | undefined)
+          .get(id, g.nowS) as
+          | ({ sid: number; jf_id: string; name: string; number: number | null; episode_count: number; poster_tag: string | null; title_jf: string } & DownloadLevels)
+          | undefined)
       : undefined;
     if (!season) throw new AppError('NOT_FOUND');
     const rate = d.policy().rate;
     const eps = db
       .prepare(
-        `SELECT e.id, e.jf_id, e.season_no, e.number, e.number_end, e.name, e.overview, e.runtime_s, e.image_tag
-         FROM episodes e WHERE e.season_id = ? ORDER BY e.sort_key, e.id`,
+        `SELECT e.id, e.jf_id, e.season_no, e.number, e.number_end, e.name, e.overview, e.runtime_s, e.image_tag, COALESCE(eo.download, 'inherit') AS dl_episode
+         FROM episodes e LEFT JOIN episode_overrides eo ON eo.episode_jf_id = e.jf_id WHERE e.season_id = ? ORDER BY e.sort_key, e.id`,
       )
       .all(season.sid) as {
       id: number; jf_id: string; season_no: number | null; number: number | null; number_end: number | null;
-      name: string; overview: string | null; runtime_s: number | null; image_tag: string | null;
+      name: string; overview: string | null; runtime_s: number | null; image_tag: string | null; dl_episode: DownloadChoice;
     }[];
     // The first version of each episode, in one query.
-    const firsts = new Map<number, { quality: string | null; compat: string; bitrate: number | null }>();
+    const firsts = new Map<number, { quality: string | null; compat: string; bitrate: number | null; nas_path: string | null }>();
     for (const f of db
-      .prepare('SELECT episode_id, quality, compat, bitrate FROM media_files WHERE episode_id IN (SELECT id FROM episodes WHERE season_id = ?) ORDER BY version_index DESC')
-      .all(season.sid) as { episode_id: number; quality: string | null; compat: string; bitrate: number | null }[])
+      .prepare('SELECT episode_id, quality, compat, bitrate, nas_path FROM media_files WHERE episode_id IN (SELECT id FROM episodes WHERE season_id = ?) ORDER BY version_index DESC')
+      .all(season.sid) as { episode_id: number; quality: string | null; compat: string; bitrate: number | null; nas_path: string | null }[])
       firsts.set(f.episode_id, f);
     return reply.send({
       season: { id: season.jf_id, name: season.name, number: season.number, episodeCount: season.episode_count, posterTag: season.poster_tag },
@@ -443,6 +460,8 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
         runtimeS: e.runtime_s,
         imageTag: e.image_tag,
         ...episodeFileBadges(firsts.get(e.id), rate),
+        // T109: this episode's button: its own setting, else its series'; and its first file on the NAS
+        download: episodeAllows(season, e.dl_episode) && onNas(firsts.get(e.id)?.nas_path ?? null, d.nasHost),
       })),
     });
   });

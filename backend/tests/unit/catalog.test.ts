@@ -264,6 +264,7 @@ describe('GET /api/titles/{id} (contract 3.5)', () => {
         audio: [{ index: 1, lang: 'ara', label: 'العربية' }], subtitles: [{ index: 2, lang: 'eng', label: 'الإنجليزية', text: true }],
       }],
       seasons: [], album: null, artist: null,
+      download: false, // T109: off everywhere until the owner turns it on (download-permission.test.ts)
     });
     const text = (await get(s, `/api/titles/${hex(1)}`)).body;
     expect(text).not.toContain('secret');
@@ -327,11 +328,11 @@ describe('GET /api/seasons/{id}/episodes (contract 3.7)', () => {
     expect(b.items).toEqual([
       {
         id: hex(2, 'e'), titleId: hex(40), seasonId: hex(1, 'c'), seasonNumber: 1, number: 1, numberEnd: null, name: 'الحلقة 1', overview: null,
-        runtimeS: 2580, imageTag: null, quality: '1080p', compat: 'remux', highBitrate: true,
+        runtimeS: 2580, imageTag: null, quality: '1080p', compat: 'remux', highBitrate: true, download: false,
       },
       {
         id: hex(1, 'e'), titleId: hex(40), seasonId: hex(1, 'c'), seasonNumber: 1, number: 2, numberEnd: null, name: 'الحلقة 2', overview: null,
-        runtimeS: 2600, imageTag: null, quality: null, compat: 'unknown', highBitrate: false,
+        runtimeS: 2600, imageTag: null, quality: null, compat: 'unknown', highBitrate: false, download: false,
       },
     ]);
   });

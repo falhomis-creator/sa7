@@ -5,7 +5,8 @@
 // the reports themselves with what the backend attached (episode, file, codecs, device, route,
 // minute). "تم الحل" closes them all. "أخفه مؤقتاً" hides the title from the subscribers for a day,
 // three days or a week (it comes back by itself); "صحّح العمل" opens the correction of contract 6.6:
-// its language badge, and hiding it for good. The same correction for any title from the search at
+// its language badge, hiding it for good, and (T109) its download permission and that of each
+// episode of a series (TitleDownload.tsx). The same correction for any title from the search at
 // the top, hidden ones included.
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -14,6 +15,7 @@ import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { duration } from '../lib/format';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
+import { TitleDownload, type AdminEpisode, type TitleDownloadState } from './TitleDownload';
 
 export type ReportKind = 'no_audio' | 'subtitles' | 'not_playing' | 'stutter' | 'wrong_file' | 'other';
 export interface ReportItem {
@@ -57,6 +59,9 @@ export interface AdminTitle {
   derived: { lang: string | null; langSource: string | null; compat: string };
   files: { sourceId: string; fileName: string; container: string | null }[];
   openReports: number;
+  /** T109: the title's download permission; `episodes` for a series, [] for anything else. */
+  download: TitleDownloadState;
+  episodes: AdminEpisode[];
 }
 
 const KEY = [ADMIN_KEY, 'reports'] as const;
@@ -239,7 +244,7 @@ function Group({ g, open, busy, run }: { g: ReportGroup; open: boolean; busy: bo
   );
 }
 
-/** Contract 6.6: the language badge and hiding a title for good, for one title. */
+/** Contract 6.6: the language badge, hiding a title for good and its download permission, for one title. */
 export function TitleFix({ id, busy, run }: { id: string; busy: boolean; run: Run }) {
   const q = useQuery({ queryKey: [ADMIN_KEY, 'title', id], queryFn: () => adminApi.get<AdminTitle>(`/api/admin/titles/${id}`) });
   if (q.isPending) return <Spinner />;
@@ -281,6 +286,7 @@ export function TitleFix({ id, busy, run }: { id: string; busy: boolean; run: Ru
         )}
         {t.section.status !== 'active' && <span className="text-xs text-warn">قسمه غير ظاهر للمشتركين أصلاً.</span>}
       </div>
+      <TitleDownload id={id} name={t.name} series={t.kind === 'series'} download={t.download} episodes={t.episodes} busy={busy} run={run} />
       {t.files.length > 0 && (
         <ul className="space-y-0.5 text-xs text-faint" aria-label="ملفاته">
           {t.files.map((f) => (
@@ -306,7 +312,7 @@ function FindTitle({ busy, run }: { busy: boolean; run: Run }) {
   });
   return (
     <details className="rounded-card bg-surface p-3">
-      <summary className="cursor-pointer font-medium">صحّح عملاً آخر (شارة اللغة أو الإخفاء)</summary>
+      <summary className="cursor-pointer font-medium">صحّح عملاً آخر (شارة اللغة أو الإخفاء أو التحميل)</summary>
       <form
         role="search"
         aria-label="ابحث عن عمل لتصحيحه"

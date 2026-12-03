@@ -139,11 +139,12 @@ export function buildApp(d: AppDeps): FastifyInstance {
     nas: cached(d.nas ?? nasProbe(d.db), 30_000),
     syncRunning: d.syncRunning,
   });
-  probeRoutes(app, { db: d.db, nasHost: d.nasHost ?? '192.168.50.233' });
+  const nasHost = d.nasHost ?? '192.168.50.233';
+  probeRoutes(app, { db: d.db, nasHost });
   // One settings cache for /s/, /api/play and the catalogue, so a change from /admin reaches all at once.
   const cache = new PolicyCache(d.db, { now: d.stream?.now });
   const policy = d.stream?.policy ?? (() => cache.get());
-  catalogRoutes(app, { db: d.db, build: d.build, policy, now: d.stream?.now });
+  catalogRoutes(app, { db: d.db, build: d.build, policy, now: d.stream?.now, nasHost });
   searchRoutes(app, { db: d.db, policy, now: d.stream?.now });
   vlcRoutes(app, d.apps ?? { dir: '' });
   // /api/admin/*: from the server only, X-Sa7-Admin on changes, a session (contract 6, T067).
@@ -153,7 +154,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   const hash = clientHasher(d.sessionSecret);
   requestRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
   reportRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
-  adminTitleRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
+  adminTitleRoutes(app, { db: d.db, policy, nasHost, now: d.admin?.now ?? d.stream?.now });
   pickRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
   adminGenreRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
   matchRoutes(app, { db: d.db, policy, providers: d.matches?.providers ?? [], now: d.admin?.now ?? d.stream?.now });
@@ -204,7 +205,6 @@ export function buildApp(d: AppDeps): FastifyInstance {
     },
   });
   if (d.grantSecret) {
-    const nasHost = d.nasHost ?? '192.168.50.233';
     streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy, blocked });
     playRoutes(app, { remux: null, now: d.stream?.now, ...d.play, db: d.db, grantSecret: d.grantSecret, nasHost, policy, hash });
   }
