@@ -7,13 +7,14 @@
 //   sync_runs       beyond the last 500
 //   reports         resolved more than 180 days ago (T096)
 //   matches         kicked off more than 7 days ago (T100)
-// then PRAGMA optimize and the search index's own optimize. Tables that later tasks add
-// (view_events) join this list with their tasks.
+//   view_events     and live_views: started more than 30 days ago (FR-803, T104)
+// then PRAGMA optimize and the search index's own optimize.
 // Never throws: a failed clean-up must not stop the backend; it is tried again the next night.
 
 import { yemenClock } from '../jellyfin/schedule.js';
 import type { Db } from './db.js';
 import { deleteOldMatches } from '../matches/store.js';
+import { deleteOldViews } from '../stats/views.js';
 
 export const BLOCKED_KEEP_DAYS = 30;
 const SESSION_IDLE_S = 12 * 3600;
@@ -26,11 +27,13 @@ export interface Housekeeping {
   syncRuns: number;
   reports: number;
   matches: number;
+  /** T104: viewing events of titles and live channels. */
+  views: number;
   error: string | null;
 }
 
 export function nightlyCleanup(db: Db, nowMs: number = Date.now()): Housekeeping {
-  const out: Housekeeping = { blocked: 0, sessions: 0, syncRuns: 0, reports: 0, matches: 0, error: null };
+  const out: Housekeeping = { blocked: 0, sessions: 0, syncRuns: 0, reports: 0, matches: 0, views: 0, error: null };
   try {
     const cutoffDay = yemenClock(nowMs - BLOCKED_KEEP_DAYS * 86_400_000).day;
     const nowS = Math.floor(nowMs / 1000);
@@ -42,6 +45,7 @@ export function nightlyCleanup(db: Db, nowMs: number = Date.now()): Housekeeping
       );
       out.reports = Number(db.prepare("DELETE FROM reports WHERE status = 'resolved' AND resolved_at < ?").run(nowS - REPORTS_KEEP_DAYS * 86_400).changes);
       out.matches = deleteOldMatches(db, nowS);
+      out.views = deleteOldViews(db, nowS);
     });
     db.raw.exec('PRAGMA optimize');
     db.raw.exec("INSERT INTO titles_fts (titles_fts) VALUES ('optimize')");

@@ -14,6 +14,7 @@ import { VISIBLE_JOINS, VISIBLE_SQL } from '../catalog/visibility.js';
 import { normalizeJellyfinId } from '../config.js';
 import type { Db } from '../db/db.js';
 import type { TitleKind } from '../jellyfin/mapping.js';
+import { clientHasher, type ClientHasher } from '../lib/clientHash.js';
 import { clientKey } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
 import { RateLimiter } from '../lib/rateLimit.js';
@@ -25,6 +26,7 @@ import { grantTtl, issueGrant, verifyGrant } from './grants.js';
 import { trackLabel } from './labels.js';
 import { isHighBitrate } from './rate.js';
 import { playlistPath, playlistRoutes } from './playlist.js';
+import { recordView } from '../stats/views.js';
 
 // ---- Route b, filled in by T043 ----
 
@@ -196,12 +198,15 @@ export interface PlayDeps {
   now?: () => number;
   /** contract 1.6: 30 a minute per address. */
   limiter?: RateLimiter;
+  /** T104: the address disguised for the viewing events (the app's one hasher). */
+  hash?: ClientHasher;
 }
 
 export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
   const now = d.now ?? Date.now;
   const fileCheck = d.fileCheck ?? nasFileCheck();
   const limiter = d.limiter ?? new RateLimiter(30, { now });
+  const hash = d.hash ?? clientHasher();
 
   app.post<{ Params: { id: string } }>('/api/play/:id', async (req, reply) => {
     const ip = clientKey(req);
@@ -286,6 +291,15 @@ export function playRoutes(app: FastifyInstance, d: PlayDeps): void {
       p.episodeJf && p.seasonJf
         ? externalLinks({ host, path: playlistPath(p.seasonJf, p.episodeJf), subtitlePath: null, title: displayName(p), kind: 'video', itemId: p.episodeJf })
         : null;
+
+    // T104: a viewing of the title (the series for an episode), once in 30 minutes per address.
+    // Only here, once everything above has passed: an error is no viewing, and a failure to
+    // write it is no reason to refuse the film.
+    try {
+      recordView(d.db, { titleJf: p.titleJf, episodeJf: p.episodeJf, client: hash(ip), device: body.caps.device, route: decision.route, nowS });
+    } catch (err) {
+      req.log.warn({ err }, 'viewing not recorded');
+    }
 
     return reply.send({
       playId: streamGrant,

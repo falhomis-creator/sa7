@@ -20,7 +20,7 @@ describe('nightlyCleanup', () => {
   it('keeps today and the 30 days before it (Yemen days) in blocked_log', () => {
     const db = fresh();
     for (const d of ['2026-10-31', '2026-11-01', '2026-11-02', '2026-11-03', '2026-12-02']) blocked(db, d);
-    expect(nightlyCleanup(db, NOW)).toEqual({ blocked: 2, sessions: 0, syncRuns: 0, reports: 0, matches: 0, error: null });
+    expect(nightlyCleanup(db, NOW)).toEqual({ blocked: 2, sessions: 0, syncRuns: 0, reports: 0, matches: 0, views: 0, error: null });
     expect(db.prepare('SELECT day FROM blocked_log ORDER BY day').all().map((r) => (r as { day: string }).day)).toEqual(['2026-11-02', '2026-11-03', '2026-12-02']);
   });
 
@@ -62,6 +62,20 @@ describe('nightlyCleanup', () => {
     add.run('open', null);
     expect(nightlyCleanup(db, NOW).reports).toBe(1);
     expect(db.prepare('SELECT status, resolved_at FROM reports ORDER BY id').all()).toEqual([{ status: 'resolved', resolved_at: S - 179 * 86_400 }, { status: 'open', resolved_at: null }]);
+  });
+
+  it('removes viewings of titles and live channels started more than 30 days ago (FR-803, T104)', () => {
+    const db = fresh();
+    const title = db.prepare("INSERT INTO view_events (title_jf_id, client_hash, device, route, started_at) VALUES (?, 'h', 'ios', 'a', ?)");
+    title.run('old', S - 30 * 86_400 - 1);
+    title.run('edge', S - 30 * 86_400);
+    title.run('new', S - 3600);
+    const live = db.prepare("INSERT INTO live_views (channel_id, client_hash, device, started_at) VALUES (?, 'h', 'android', ?)");
+    live.run(1, S - 31 * 86_400);
+    live.run(2, S - 29 * 86_400);
+    expect(nightlyCleanup(db, NOW).views).toBe(2);
+    expect(db.prepare('SELECT title_jf_id FROM view_events ORDER BY id').all()).toEqual([{ title_jf_id: 'edge' }, { title_jf_id: 'new' }]);
+    expect(db.prepare('SELECT channel_id FROM live_views').all()).toEqual([{ channel_id: 2 }]);
   });
 
   it('never throws: a database it cannot use gives the error back', () => {

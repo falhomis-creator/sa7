@@ -109,7 +109,7 @@ export async function main(): Promise<FastifyInstance> {
       housekeeping: () => {
         const h = nightlyCleanup(db);
         if (h.error) log.warn(`database clean-up failed: ${h.error}`);
-        else log.info(`database clean-up: ${h.blocked} refused-attempt rows, ${h.sessions} admin sessions, ${h.syncRuns} sync runs, ${h.reports} reports, ${h.matches} matches removed`);
+        else log.info(`database clean-up: ${h.blocked} refused-attempt rows, ${h.sessions} admin sessions, ${h.syncRuns} sync runs, ${h.reports} reports, ${h.matches} matches, ${h.views} viewings removed`);
       },
     });
 

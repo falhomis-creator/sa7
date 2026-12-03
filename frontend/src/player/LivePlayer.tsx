@@ -13,12 +13,15 @@
 // - A channel that does not play says so, with a way to try again; the other channels stay there.
 // - The guards of the film player (no download, no picture in picture, no casting: FR-207) are not
 //   put here: a live channel is no file to keep, and a small window or the TV is how it is watched.
+// - T104: a channel that starts (its picture plays, or VLC is opened with it) is told to the backend
+//   once for the statistics (POST /api/events/view). Nothing waits for the answer or shows it.
 
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { EmptyState, ErrorState, Spinner } from '../app/states';
 import { setLastChannel } from '../device/store';
+import { api } from '../lib/api';
 import type { Caps, LiveChannel } from '../lib/types';
 import { isStopped, liveQuery } from '../pages/Live';
 import { useAudio } from './AudioPlayer';
@@ -36,6 +39,11 @@ export function vlcLinks(channel: Pick<LiveChannel, 'url' | 'name'>, origin: str
   return { url: u.href, android, ios: `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(u.href)}`, subtitle: null };
 }
 
+/** T104: one viewing of a channel for the statistics (contract 3.12); the backend counts it once in 30 minutes. */
+export function liveViewed(channelId: number): void {
+  api.post('/api/events/view', { kind: 'live', channelId }).catch(() => undefined);
+}
+
 /** The channels before and after one, in the order of the list; none at the ends. */
 export function neighbours(channels: LiveChannel[], id: number): { prev: LiveChannel | null; next: LiveChannel | null } {
   const i = channels.findIndex((c) => c.id === id);
@@ -48,6 +56,13 @@ function Screen({ channel, caps }: { channel: LiveChannel; caps: Caps }) {
   const [failed, setFailed] = useState(false);
   const [needsTap, setNeedsTap] = useState(false);
   const viaHlsJs = caps.hls === 'mse';
+  // once per channel opened (the Screen is new for every channel): pauses and "try again" are not new viewings
+  const counted = useRef(false);
+  const playing = () => {
+    if (counted.current) return;
+    counted.current = true;
+    liveViewed(channel.id);
+  };
 
   const start = useCallback(() => {
     const v = video.current;
@@ -128,6 +143,7 @@ function Screen({ channel, caps }: { channel: LiveChannel; caps: Caps }) {
         className="aspect-video w-full"
         aria-label={channel.name}
         onCanPlay={start}
+        onPlaying={playing}
         onError={() => setFailed(true)}
       />
       {needsTap && (
@@ -152,6 +168,7 @@ function OpenInVlc({ channel, caps }: { channel: LiveChannel; caps: Caps }) {
         onClick={() => {
           setNoApp(false);
           if (openExternal(links, caps.device, () => setNoApp(true)) === 'copy') setShow(true);
+          else liveViewed(channel.id);
         }}
         className="rounded-full bg-surface-2 px-5 py-2 text-sm font-medium hover:bg-line"
       >
@@ -169,7 +186,12 @@ function OpenInVlc({ channel, caps }: { channel: LiveChannel; caps: Caps }) {
         <div className="space-y-2">
           <p className="text-sm text-muted">انسخ الرابط وافتحه في VLC على الحاسوب: الوسائط ← فتح بث شبكي، ثم الصق الرابط.</p>
           <input readOnly aria-label="رابط القناة لـ VLC" value={links.url} dir="ltr" onFocus={(e) => e.currentTarget.select()} className="h-11 w-full rounded-card border border-line bg-surface px-3 text-sm text-ink" />
-          <button type="button" onClick={() => void copyText(links.url).then(setCopied)} className="rounded-full bg-accent px-5 py-2 text-sm font-bold text-accent-ink">
+          <button type="button" onClick={() =>
+              void copyText(links.url).then((ok) => {
+                setCopied(ok);
+                if (ok) liveViewed(channel.id);
+              })
+            } className="rounded-full bg-accent px-5 py-2 text-sm font-bold text-accent-ink">
             {copied ? 'نُسخ الرابط' : 'انسخ الرابط'}
           </button>
           {copied === false && <p className="text-sm text-muted">لم يُنسخ وحده: اضغط على الرابط وانسخه.</p>}

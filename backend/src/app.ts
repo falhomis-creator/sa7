@@ -28,6 +28,7 @@ import { reportRoutes } from './community/reports.js';
 import { requestRoutes } from './community/requests.js';
 import { adminTitleRoutes } from './admin/titles.js';
 import { clientHasher } from './lib/clientHash.js';
+import { viewEventRoutes } from './stats/views.js';
 import { liveDirOf, liveRoutes } from './live/channels.js';
 import { matchRoutes } from './matches/routes.js';
 import { matchAdminRoutes } from './matches/admin.js';
@@ -148,6 +149,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   reportRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
   adminTitleRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
   matchRoutes(app, { db: d.db, policy, providers: d.matches?.providers ?? [], now: d.admin?.now ?? d.stream?.now });
+  viewEventRoutes(app, { db: d.db, policy, hash, now: d.admin?.now ?? d.stream?.now });
   matchAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, ...(d.matches?.refresh ? { refresh: d.matches.refresh } : {}) });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
@@ -194,7 +196,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   if (d.grantSecret) {
     const nasHost = d.nasHost ?? '192.168.50.233';
     streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy, blocked });
-    playRoutes(app, { remux: null, now: d.stream?.now, ...d.play, db: d.db, grantSecret: d.grantSecret, nasHost, policy });
+    playRoutes(app, { remux: null, now: d.stream?.now, ...d.play, db: d.db, grantSecret: d.grantSecret, nasHost, policy, hash });
   }
 
   return app;

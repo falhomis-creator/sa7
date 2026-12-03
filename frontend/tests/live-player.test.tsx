@@ -380,6 +380,82 @@ describe('"افتح في VLC" (FR-1406)', () => {
   });
 });
 
+describe('a viewing for the statistics (T104, contract 3.12)', () => {
+  const fetchMock = () => fetch as unknown as ReturnType<typeof vi.fn>;
+  const events = () =>
+    fetchMock()
+      .mock.calls.filter((c) => c[0] === '/api/events/view')
+      .map((c) => {
+        const init = c[1] as RequestInit;
+        return { method: init.method, body: JSON.parse(String(init.body)) as unknown };
+      });
+
+  it('once the picture plays: one POST with the channel; pauses, a second "playing" or "try again" are not new viewings', async () => {
+    open();
+    await screen.findByRole('heading', { name: 'beIN 1' });
+    expect(events()).toEqual([]); // not before it plays
+    const v = video() as HTMLVideoElement;
+    fireEvent.playing(v);
+    fireEvent.pause(v);
+    fireEvent.playing(v);
+    await waitFor(() => expect(events()).toEqual([{ method: 'POST', body: { kind: 'live', channelId: 3 } }]));
+    act(() => hls()[0]?.emit({ fatal: true, type: 'networkError' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'حاول مرة أخرى' }));
+    fireEvent.playing(video() as HTMLVideoElement);
+    expect(events()).toHaveLength(1);
+  });
+
+  it('another channel is another viewing', async () => {
+    open();
+    await screen.findByRole('heading', { name: 'beIN 1' });
+    fireEvent.playing(video() as HTMLVideoElement);
+    fireEvent.click(screen.getByRole('button', { name: 'القناة التالية: الجزيرة' }));
+    await screen.findByRole('heading', { name: 'الجزيرة' });
+    fireEvent.playing(video() as HTMLVideoElement);
+    await waitFor(() => expect(events().map((e) => e.body)).toEqual([{ kind: 'live', channelId: 3 }, { kind: 'live', channelId: 1 }]));
+  });
+
+  it('a refused or lost answer shows nothing and stops nothing', async () => {
+    open(); // the fetch mock answers 404 to everything but the list
+    await screen.findByRole('heading', { name: 'beIN 1' });
+    fireEvent.playing(video() as HTMLVideoElement);
+    await waitFor(() => expect(events()).toHaveLength(1));
+    fetchMock().mockImplementation(async (url: string) => {
+      if (url === '/api/live/channels') return answer();
+      throw new TypeError('network');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'القناة التالية: الجزيرة' }));
+    await screen.findByRole('heading', { name: 'الجزيرة' });
+    fireEvent.playing(video() as HTMLVideoElement);
+    await waitFor(() => expect(events()).toHaveLength(2));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(video()).not.toBeNull();
+  });
+
+  it('VLC opened on a phone is a viewing; on a computer, once the address is copied', async () => {
+    open();
+    await screen.findByRole('heading', { name: 'beIN 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'افتح في VLC' }));
+    await waitFor(() => expect(events().map((e) => e.body)).toEqual([{ kind: 'live', channelId: 3 }]));
+  });
+
+  it('a computer: showing the address is not a viewing, a refused copy neither, a copy is', async () => {
+    caps = DESKTOP;
+    const exec = vi.fn(() => false);
+    Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
+    open();
+    await screen.findByRole('heading', { name: 'beIN 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'افتح في VLC' }));
+    fireEvent.click(screen.getByRole('button', { name: 'انسخ الرابط' }));
+    await screen.findByText(/لم يُنسخ وحده/);
+    expect(events()).toEqual([]);
+    exec.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'انسخ الرابط' }));
+    await screen.findByRole('button', { name: 'نُسخ الرابط' });
+    await waitFor(() => expect(events().map((e) => e.body)).toEqual([{ kind: 'live', channelId: 3 }]));
+  });
+});
+
 describe('neighbours', () => {
   it('the one before and the one after in the list; none at the ends or for an unknown channel', () => {
     const l = DATA.channels;

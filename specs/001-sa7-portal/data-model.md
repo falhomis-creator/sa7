@@ -55,7 +55,7 @@
    مرتبطة بمعرّف Jellyfin نصاً (د5):
    title_overrides · picks · view_events · reports · requests.linked_title_jf_id
 
-   مستقلة: settings · settings_audit · sync_runs · admin_users · admin_sessions · blocked_log
+   مستقلة: settings · settings_audit · sync_runs · admin_users · admin_sessions · blocked_log · live_views
            channel_groups · channels · channel_health · announcements · requests · request_votes
            competitions · matches · name_map · match_rules · provider_state
            download_roots · download_dirs · download_files
@@ -69,7 +69,7 @@
 | `002_live.sql` | T079 (US4) | `channel_groups`، `channels`، `channel_health` |
 | `003_community.sql` | T094–T096 (US7) | `announcements`، `requests`، `request_votes`، `reports` |
 | `004_matches.sql` | T100 (US8) | `competitions`، `matches`، `name_map`، `match_rules`، `provider_state` |
-| `005_stats.sql` | T104 (US9) | `view_events`، `picks` |
+| `005_stats.sql` | T104 (US9) | `view_events`، `live_views`، `picks` |
 | `006_downloads.sql` | T109 (US10) | `download_roots`، `download_dirs`، `download_files`، `download_files_fts` |
 
 `admin_users` و`admin_sessions` و`blocked_log` في الأساس رغم أن مهامها في US2 وUS3، لأن الإدارة والحماية من أولوية P1 وتُنشر قبل الانتقال للمنفذ 80.
@@ -789,6 +789,16 @@ CREATE TABLE view_events (
 CREATE INDEX view_events_time  ON view_events (started_at);
 CREATE INDEX view_events_title ON view_events (title_jf_id, started_at);
 
+CREATE TABLE live_views (
+  id          INTEGER PRIMARY KEY,
+  channel_id  INTEGER NOT NULL,          -- بلا REFERENCES: حذف القناة لا يمحو مشاهداتها من الإحصاءات
+  client_hash TEXT    NOT NULL,
+  device      TEXT    NOT NULL CHECK (device IN ('android', 'ios', 'desktop', 'other')),
+  started_at  INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE INDEX live_views_time    ON live_views (started_at);
+CREATE INDEX live_views_channel ON live_views (channel_id, started_at);
+
 CREATE TABLE picks (
   id          INTEGER PRIMARY KEY,
   title_jf_id TEXT    NOT NULL UNIQUE,
@@ -799,7 +809,8 @@ CREATE TABLE picks (
 ) STRICT;
 ```
 
-- **متى يُسجَّل الحدث**: عند `POST /api/play` الناجح، مرة واحدة لكل (`client_hash`، `title_jf_id`) كل 30 دقيقة، حتى لا يُحسب التقديم وإعادة المحاولة مشاهدات جديدة.
+- **متى يُسجَّل الحدث**: عند `POST /api/play` الناجح، مرة واحدة لكل (`client_hash`، `title_jf_id`) كل 30 دقيقة، حتى لا يُحسب التقديم وإعادة المحاولة مشاهدات جديدة. (التفاصيل في العقد §3.9.)
+- **`live_views`** *(T104)*: مشاهدات البث المباشر من `POST /api/events/view` (العقد §3.12)، مرة لكل (`client_hash`، `channel_id`) كل 30 دقيقة. جدول مستقل لأن القناة ليست عملاً ولا مسار تشغيل لها، فلا تدخل «الأكثر مشاهدة» ولا الاقتراح، وتقرؤها لوحة الإحصاءات (T113) وحدها.
 - **«الأكثر مشاهدة»**: `COUNT(DISTINCT client_hash)` لكل `title_jf_id` في آخر 24 ساعة، مع استبعاد الأقسام `trending_excluded`، ولا يظهر الصف تحت `trending.min_devices`.
 - **الحذف**: ما تجاوز 30 يوماً، في المهمة الليلية (FR-803).
 - **«المشاهدون الآن»** (FR-009) لا تُقرأ من هنا. تُحسب من الذاكرة: العملاء الذين طلبوا `/s/` خلال آخر دقيقتين.
@@ -1027,11 +1038,11 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 
 ## الصيانة الدورية للقاعدة
 
-مهمة في الخلفية بعد المزامنة الليلية (أياً كانت نتيجتها) وعند الإقلاع (`backend/src/db/housekeeping.ts`، T060). المنفَّذ الآن: `blocked_log` و`admin_sessions` و`sync_runs` و`optimize`؛ والبقية تنضم مع مهام جداولها:
+مهمة في الخلفية بعد المزامنة الليلية (أياً كانت نتيجتها) وعند الإقلاع (`backend/src/db/housekeeping.ts`، T060). المنفَّذ الآن كل ما في الجدول:
 
 | ما يُحذف | الشرط |
 |---|---|
-| `view_events` | أقدم من 30 يوماً (FR-803) |
+| `view_events` و`live_views` | أقدم من 30 يوماً (FR-803، T104) |
 | `blocked_log` | أقدم من 30 يوماً: يبقى اليوم والأيام الثلاثون قبله بتوقيت اليمن (T060) |
 | `admin_sessions` | منتهية: بعد `expires_at` أو 12 ساعة بلا نشاط (T060) |
 | `sync_runs` | ما زاد على آخر 500 |
@@ -1050,7 +1061,7 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 | العمل | `titles`، `seasons`، `episodes`، `genres`، `title_genres`، `title_overrides`، `titles_fts` |
 | ملف الوسائط | `media_files` |
 | إذن التشغيل | لا جدول: رابط موقّع (العقد §4) |
-| حدث مشاهدة | `view_events` |
+| حدث مشاهدة | `view_events`، و`live_views` للبث المباشر |
 | القناة | `channels`، `channel_groups`، `channel_health` |
 | المباراة | `matches`، `competitions`، `name_map`، `match_rules`، `provider_state` |
 | الإعلان | `announcements` |
