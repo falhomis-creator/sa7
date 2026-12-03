@@ -29,6 +29,8 @@ import { requestRoutes } from './community/requests.js';
 import { adminTitleRoutes } from './admin/titles.js';
 import { clientHasher } from './lib/clientHash.js';
 import { pickRoutes } from './stats/picks.js';
+import { suggestRoutes } from './stats/suggest.js';
+import { adminGenreRoutes } from './admin/genres.js';
 import { trendingRoutes } from './stats/trending.js';
 import { viewEventRoutes } from './stats/views.js';
 import { liveDirOf, liveRoutes } from './live/channels.js';
@@ -42,6 +44,8 @@ export interface AppDeps {
   /** true if Jellyfin answers (JellyfinClient.ping). */
   jellyfinUp: () => Promise<boolean>;
   syncRunning: () => boolean;
+  /** T107: the draw of "اقترح لي سهرة" (Math.random unless a test fixes it). */
+  random?: () => number;
   /** Defaults to checking the folder of a catalogued NAS file. */
   nas?: () => Promise<ProbeState>;
   /** NAS_HOST from .env, for turning catalogued paths into /_nas/ paths. */
@@ -151,9 +155,11 @@ export function buildApp(d: AppDeps): FastifyInstance {
   reportRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
   adminTitleRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
   pickRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
+  adminGenreRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
   matchRoutes(app, { db: d.db, policy, providers: d.matches?.providers ?? [], now: d.admin?.now ?? d.stream?.now });
   viewEventRoutes(app, { db: d.db, policy, hash, now: d.admin?.now ?? d.stream?.now });
   trendingRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
+  suggestRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, random: d.random });
   matchAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, ...(d.matches?.refresh ? { refresh: d.matches.refresh } : {}) });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });

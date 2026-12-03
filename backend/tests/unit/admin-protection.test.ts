@@ -75,7 +75,8 @@ describe('GET /api/admin/settings', () => {
     expect(b.meta['maintenance.enabled']).toMatchObject({ since: null });
     expect(b.meta['matches.enabled']).toMatchObject({ since: null }); // T101
     expect(b.meta['trending.min_devices']).toMatchObject({ since: null }); // T105
-    expect(b.meta['suggest.min_rating']).toMatchObject({ since: 'T107' });
+    expect(b.meta['suggest.min_rating']).toMatchObject({ since: null }); // T107
+    expect(b.meta['dl.rate_kbps']).toMatchObject({ since: 'T109' });
   });
 
   it('a stored value that is no longer valid shows (and runs) the default', async () => {
@@ -131,7 +132,8 @@ describe('PUT /api/admin/settings', () => {
       ['stream.conn_per_client', 4], // nginx is not managed by this test backend
       ['maintenance.enabled', true], // the maintenance files are not managed by this test backend
       ['trending.min_devices', 0],
-      ['suggest.min_rating', 6.5], // not in use before T107
+      ['suggest.min_rating', 10.5],
+      ['dl.rate_kbps', 512], // not in use before story 10
       ['nope', 1],
       ['constructor', 1],
     ];
@@ -147,7 +149,7 @@ describe('PUT /api/admin/settings', () => {
     expect(audit().map((a) => [a.key, a.result])).toEqual(bad.map(([k]) => [k, 'rejected']));
     expect(audit().find((a) => a.key === 'stream.conn_per_client')?.message).toContain('nginx is not managed');
     expect(audit().find((a) => a.key === 'maintenance.enabled')?.message).toContain('maintenance files are not managed');
-    expect(audit().find((a) => a.key === 'suggest.min_rating')?.message).toContain('T107');
+    expect(audit().find((a) => a.key === 'dl.rate_kbps')?.message).toContain('T109');
   });
 
   it('one bad value refuses the whole save; the good keys are logged as not saved (m2)', async () => {

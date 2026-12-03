@@ -90,6 +90,22 @@ export interface TrendingResponse {
   items: (TitleCard & { devices: number })[];
 }
 
+/** §3.12 GET /api/suggest/options (T107). */
+export interface SuggestOptions {
+  total: number;
+  genres: { id: number; label: string; count: number }[];
+  sections: { id: number; name: string; count: number }[];
+}
+/** §3.12 GET /api/suggest (T107): why it was offered, and the owner's line for a pick. */
+export interface SuggestItem extends TitleCard {
+  because: 'pick' | 'trending' | 'rating';
+  note: string | null;
+}
+export interface SuggestResponse {
+  item: SuggestItem | null;
+  poolSize: number;
+}
+
 /** §3.2 GET /api/home. announcements (US7), matches (US8) and trending (US9) stay empty: each has its own route. */
 export interface HomeResponse {
   announcements: unknown[];

@@ -349,6 +349,26 @@ export function addMyRequest(id: number): void {
   });
 }
 
+// ---------------------------------------------------------------- suggest me an evening (T107, FR-901)
+export const SUGGESTED_MAX = 50;
+
+/** The works "اقترح لي سهرة" offered on this phone, the newest first: what it asks not to be offered again. */
+export function suggestedIds(): string[] {
+  const r = readDevice().suggested;
+  if (!Array.isArray(r)) return [];
+  return [...new Set(r.filter(isId))].reverse();
+}
+
+/** Kept once (again: moved to the newest), the oldest forgotten past SUGGESTED_MAX. */
+export function addSuggested(id: string): void {
+  if (!isId(id)) return;
+  updateDevice((d) => {
+    const list = suggestedIds().reverse().filter((x) => x !== id);
+    list.push(id);
+    return { ...d, suggested: list.slice(-SUGGESTED_MAX) };
+  });
+}
+
 // ---------------------------------------------------------------- the matches card (T102, FR-405)
 /** The subscriber folded "مباريات اليوم" on this phone (data-model: prefs.matchesCollapsed). */
 export function matchesCollapsed(): boolean {

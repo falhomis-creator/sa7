@@ -17,6 +17,7 @@ const META = {
   'stream.remux_max_sessions': { default: 10, min: 0, max: 40, unit: 'sessions', reload: false, since: null as string | null },
   'stream.blocked_agents': { default: AGENTS, min: 0, max: 200, unit: null, reload: false, since: null },
   'trending.min_devices': { default: 3, min: 1, max: 50, unit: 'devices', reload: false, since: null },
+  'suggest.min_rating': { default: 7, min: 0, max: 10, unit: null, reload: false, since: null },
   'maintenance.enabled': { default: false, min: null, max: null, unit: null, reload: false, since: null },
   'maintenance.message': { default: 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', min: 1, max: 300, unit: null, reload: false, since: null },
   'maintenance.live_exempt': { default: true, min: null, max: null, unit: null, reload: false, since: null },
@@ -28,7 +29,7 @@ let auditItems: unknown[];
 
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
 beforeEach(() => {
-  values = { 'stream.rate_factor': 1.5, 'stream.rate_min_kbps': 256, 'stream.rate_max_kbps': 2048, 'stream.burst_kb': 4096, 'stream.conn_per_client': 3, 'stream.remux_max_sessions': 10, 'stream.blocked_agents': ['wget', 'idm/'], 'trending.min_devices': 3,
+  values = { 'stream.rate_factor': 1.5, 'stream.rate_min_kbps': 256, 'stream.rate_max_kbps': 2048, 'stream.burst_kb': 4096, 'stream.conn_per_client': 3, 'stream.remux_max_sessions': 10, 'stream.blocked_agents': ['wget', 'idm/'], 'trending.min_devices': 3, 'suggest.min_rating': 7,
     'maintenance.enabled': false, 'maintenance.message': 'الاستراحة متوقفة مؤقتاً للصيانة، نعود قريباً.', 'maintenance.live_exempt': true };
   calls = [];
   reply = null;
@@ -95,6 +96,20 @@ describe('the form', () => {
     fireEvent.click(saveBtn());
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(puts()[0]?.body).toEqual({ changes: { 'trending.min_devices': 5 } });
+  });
+
+  it('T107: the lowest rating for the suggestion, in its own group, by tenths', async () => {
+    await open();
+    const group = screen.getByRole('group', { name: 'اقترح لي سهرة' });
+    const f = within(group).getByLabelText(/أقل تقييم للاقتراح/) as HTMLInputElement;
+    expect(f.value).toBe('7');
+    expect(f.step).toBe('0.1');
+    expect(within(group).getAllByRole('spinbutton')).toHaveLength(1);
+    expect(within(screen.getByRole('group', { name: 'الأكثر مشاهدة في الرئيسية' })).getAllByRole('spinbutton')).toHaveLength(1);
+    fireEvent.change(f, { target: { value: '6.5' } });
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ changes: { 'suggest.min_rating': 6.5 } });
   });
 
   it('a key not in use yet is shown disabled with its task', async () => {

@@ -89,7 +89,7 @@ describe('GET /api/home (contract 3.2)', () => {
     const r = await get(s, '/api/home');
     expect(r.statusCode).toBe(200);
     const b = r.json();
-    expect(b).toMatchObject({ announcements: [], matches: null, trending: null, suggestEnabled: false });
+    expect(b).toMatchObject({ announcements: [], matches: null, trending: null, suggestEnabled: true });
     expect(b.rows.map((x: { section: { id: number } }) => x.section)).toEqual([
       { id: 2, name: 'مسلسلات', kind: 'series' },
       { id: 1, name: 'الأفلام العربية', kind: 'movies' },

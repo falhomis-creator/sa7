@@ -21,6 +21,7 @@ import Blocked from './Blocked';
 import Channels from './Channels';
 import Matches from './Matches';
 import Picks from './Picks';
+import Genres from './Genres';
 import Protection from './Protection';
 import Reports from './Reports';
 import Requests from './Requests';
@@ -28,7 +29,7 @@ import Scan from './Scan';
 import Sections from './Sections';
 
 /** Pages that are built; the others say which task builds them. */
-const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, blocked: () => <Blocked /> };
+const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked /> };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
 

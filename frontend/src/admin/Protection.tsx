@@ -50,6 +50,8 @@ export const FIELDS: { key: string; label: string; hint: string; step?: number }
   { key: 'stream.remux_max_sessions', label: 'جلسات التحويل الخفيف', hint: 'أقصى عدد من المشاهدات بالمسار ب (MKV) في وقت واحد. 0 يوقف المسار ب.' },
   // T105: the home page's "most watched" row
   { key: 'trending.min_devices', label: 'أقل عدد أجهزة للعمل', hint: 'العمل يدخل صف «الأكثر مشاهدة» إذا شاهده هذا العدد من الأجهزة المختلفة خلال 24 ساعة. والصف يظهر حين تتأهل 3 أعمال.' },
+  // T107: "اقترح لي سهرة"
+  { key: 'suggest.min_rating', label: 'أقل تقييم للاقتراح', hint: 'يُقترح العمل المقيَّم بهذا التقييم أو أعلى (من 10). الأعمال بلا تقييم تدخل من «المختارات» و«الأكثر مشاهدة».', step: 0.1 },
 ];
 export const AGENTS = 'stream.blocked_agents';
 const LABELS: Record<string, string> = Object.fromEntries([
@@ -153,7 +155,12 @@ function Form({ data }: { data: Settings }) {
           ))}
         </Group>
         <Group title="الأكثر مشاهدة في الرئيسية">
-          {FIELDS.slice(6).map((f) => (
+          {FIELDS.slice(6, 7).map((f) => (
+            <NumberField key={f.key} f={f} meta={data.meta[f.key]} value={draft[f.key] ?? ''} error={errors[f.key] ?? local[f.key]} onChange={(v) => setDraft({ ...draft, [f.key]: v })} />
+          ))}
+        </Group>
+        <Group title="اقترح لي سهرة">
+          {FIELDS.slice(7).map((f) => (
             <NumberField key={f.key} f={f} meta={data.meta[f.key]} value={draft[f.key] ?? ''} error={errors[f.key] ?? local[f.key]} onChange={(v) => setDraft({ ...draft, [f.key]: v })} />
           ))}
         </Group>

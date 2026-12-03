@@ -9,6 +9,7 @@ import { AddToHomeCard } from '../components/AddToHome';
 import { ContinueRow } from '../components/ContinueRow';
 import { MatchesCard } from '../components/MatchesCard';
 import { PosterRow } from '../components/PosterRow';
+import { SuggestButton } from '../components/SuggestSheet';
 import { TrendingRow } from '../components/TrendingRow';
 import { tabLink } from '../lib/browse';
 import { SectionIcon } from '../lib/sectionIcons';
@@ -54,6 +55,8 @@ export default function Home() {
       <MatchesCard />
       {/* this phone's own row, above the sections (T085) */}
       <ContinueRow />
+      {/* T107: "اقترح لي سهرة"; the sheet asks the backend only when opened */}
+      {home.data.suggestEnabled && <SuggestButton />}
       {/* T105: the most watched today, from its own route; nothing under the minimum */}
       <TrendingRow />
       {rows.length === 0 ? (

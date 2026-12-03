@@ -3,6 +3,7 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { minRating } from '../../src/stats/suggest.js';
 import { minDevices } from '../../src/stats/trending.js';
 import { describe, expect, it } from 'vitest';
 import { readNewDays } from '../../src/catalog/badges.js';
@@ -80,6 +81,7 @@ describe('the readers take what the registry lets through, and nothing else', ()
     'maintenance.message': (db) => readStreamPolicy(db).maintenanceMessage,
     'badges.new_days': readNewDays,
     'trending.min_devices': minDevices,
+    'suggest.min_rating': minRating,
     'sync.interval_min': (db) => scheduler(db).settings().intervalMin,
     'sync.nightly_at': (db) => scheduler(db).settings().nightlyAt,
   };

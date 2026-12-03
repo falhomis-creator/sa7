@@ -103,7 +103,7 @@ export class CatalogVersion {
            (SELECT coalesce(min(hidden_until), 0) FROM title_overrides WHERE hidden_until > ?) AS unhide,
            (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT key || '=' || value AS v FROM settings ORDER BY key)) AS settings,
            (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || name || ':' || coalesce(icon, '') || ':' || sort_order || ':' || visible AS v FROM tabs ORDER BY id)) AS tabs,
-           (SELECT count(*) FROM genres) AS genres`,
+           (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || coalesce(label, '') || ':' || suggest AS v FROM genres ORDER BY id)) AS genres`,
       )
       .get(nowS) as Record<string, string | number>;
     this.value = [this.build, Math.floor(nowS / 3600), ...Object.values(r)].join('|');
@@ -203,7 +203,7 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
       .filter((r) => r.items.length > 0);
     // T113: the tabs, for the way into browsing at the top of the page (still one request, SC-001)
     const tabs = browseTabs().map(({ id, name, icon, sectionIds }) => ({ id, name, icon, sectionIds }));
-    return reply.send({ announcements: [], matches: null, trending: null, suggestEnabled: false, tabs, rows });
+    return reply.send({ announcements: [], matches: null, trending: null, suggestEnabled: true, tabs, rows });
   });
 
   /** T113: visible tabs with at least one active section, each with its sections in the owner's order. */
