@@ -4,6 +4,7 @@
 //   GET /api/admin/me   401 -> the sign-in page
 //                       403 -> "from the server only" with the address to open (decision d3)
 //                       ok  -> the frame: header (name, alerts, sign out), the pages of Phase 5
+// T097: the alerts (Alerts.tsx) are asked again every 10 seconds.
 // Any admin call that answers 401 later (the session ended) brings the sign-in page back.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -14,6 +15,7 @@ import { ApiError } from '../lib/api';
 import { ADMIN_KEY, adminApi, ME_KEY, ME_PATH, setUnauthorizedHandler, type AdminMe } from './api';
 import { Login } from './Login';
 import { ADMIN_PAGES, type AdminPage } from './nav';
+import { countFor, HeaderAlerts, ME_EVERY_MS, NavCount, OverviewAlerts, titleWith } from './Alerts';
 import Announcements from './Announcements';
 import Blocked from './Blocked';
 import Channels from './Channels';
@@ -34,8 +36,11 @@ export default function AdminApp() {
     queryKey: ME_KEY,
     queryFn: () => adminApi.get<AdminMe>(ME_PATH),
     retry: false,
-    staleTime: 30_000,
-    refetchInterval: 60_000, // the alert counters; a 401 here also notices an ended session
+    staleTime: 5_000,
+    // the alert counters (T097, SC-011: within 10 seconds), in a background tab too; a 401 here
+    // also notices an ended session
+    refetchInterval: ME_EVERY_MS,
+    refetchIntervalInBackground: true,
   });
 
   useEffect(() => {
@@ -45,6 +50,11 @@ export default function AdminApp() {
       document.title = before;
     };
   }, []);
+  // T097: what waits, counted in the tab's title
+  const data = me.data;
+  useEffect(() => {
+    document.title = data ? titleWith(TITLE, data) : TITLE;
+  }, [data]);
 
   // A 401 from any admin call: drop what was loaded and ask for the session again.
   useEffect(
@@ -92,31 +102,14 @@ function Frame({ me }: { me: AdminMe }) {
       void qc.resetQueries({ queryKey: ME_KEY });
     },
   });
-  const pending = me.alerts.pendingSections;
-  const down = me.alerts.channelsDown;
-
   return (
     <div className="min-h-dvh">
       <header className="sticky top-0 z-20 border-b border-line bg-bg/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4">
+        <div className="no-scrollbar mx-auto flex h-14 max-w-6xl items-center gap-3 overflow-x-auto px-4">
           <Link to="/admin" className="shrink-0 font-bold">
             لوحة الإدارة <span className="text-accent">نت صح</span>
           </Link>
-          {me.maintenance && (
-            <Link to="/admin/protection" className="rounded-full bg-danger/15 px-3 py-1 text-sm text-danger">
-              الصيانة مفعّلة
-            </Link>
-          )}
-          {down > 0 && (
-            <Link to="/admin/channels" className="rounded-full bg-danger/15 px-3 py-1 text-sm text-danger" aria-label={`قنوات توقفت: ${down}`}>
-              قنوات توقفت: {down}
-            </Link>
-          )}
-          {pending > 0 && (
-            <Link to="/admin/sections" className="rounded-full bg-warn/15 px-3 py-1 text-sm text-warn" aria-label={`أقسام جديدة بانتظار التفعيل: ${pending}`}>
-              أقسام جديدة: {pending}
-            </Link>
-          )}
+          <HeaderAlerts me={me} />
           <div className="ms-auto flex items-center gap-3 text-sm">
             <span className="text-muted">
               <bdi>{me.username}</bdi>
@@ -141,6 +134,7 @@ function Frame({ me }: { me: AdminMe }) {
                   className={({ isActive }) => `block rounded-lg px-3 py-2 text-sm ${isActive ? 'bg-surface-2 text-ink' : 'text-muted hover:text-ink'}`}
                 >
                   {p.label}
+                  <NavCount n={countFor(me, p.path)} />
                 </NavLink>
               </li>
             ))}
@@ -174,22 +168,7 @@ function Page({ title, children }: { title: string; children?: ReactNode }) {
 function Overview({ me }: { me: AdminMe }) {
   return (
     <Page title="لوحة الإدارة">
-      {me.alerts.channelsDown > 0 && (
-        <p role="alert" className="rounded-lg bg-danger/10 px-4 py-3 text-sm text-danger">
-          {me.alerts.channelsDown === 1 ? 'قناة مباشرة توقفت' : `${me.alerts.channelsDown} قنوات مباشرة توقفت`} ولم تطّلع عليها بعد.{' '}
-          <Link to="/admin/channels" className="underline underline-offset-4">
-            القنوات المباشرة
-          </Link>
-        </p>
-      )}
-      {me.alerts.pendingSections > 0 && (
-        <p role="status" className="rounded-lg bg-warn/10 px-4 py-3 text-sm text-warn">
-          {me.alerts.pendingSections === 1 ? 'قسم جديد' : `${me.alerts.pendingSections} أقسام جديدة`} من Jellyfin بانتظار التفعيل.{' '}
-          <Link to="/admin/sections" className="underline underline-offset-4">
-            إلى الأقسام
-          </Link>
-        </p>
-      )}
+      <OverviewAlerts me={me} />
       <ul className="grid gap-3 sm:grid-cols-2">
         {ADMIN_PAGES.map((p) => (
           <li key={p.path}>

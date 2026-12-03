@@ -208,6 +208,10 @@ describe('the owner', () => {
       expect(code(await admin('POST', `/api/admin/requests/${id}/merge`, body)), JSON.stringify([id, body])).toBe('VALIDATION');
     }
     expect((await admin('POST', '/api/admin/requests/99/merge', { into: 2 })).statusCode).toBe(404);
+    // the header counts the new ones only, merged ones aside (T097)
+    await admin('PUT', '/api/admin/requests/2', { status: 'in_progress' });
+    await asked('10.9.5.3', 'فيلم جديد');
+    expect((await admin('GET', '/api/admin/me')).json().alerts.requests).toBe(1);
   });
 
   it('from a phone the owner\'s routes are refused', async () => {

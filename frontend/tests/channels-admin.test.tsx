@@ -295,7 +295,7 @@ describe('channels that stopped (T080)', () => {
     );
     const badge = await screen.findByRole('link', { name: 'قنوات توقفت: 2' });
     expect(badge.getAttribute('href')).toBe('/admin/channels');
-    expect(screen.getByText(/2 قنوات مباشرة توقفت/)).toBeTruthy();
+    expect(screen.getByText(/قناتان مباشرتان توقفتا/)).toBeTruthy();
   });
 
   it('no badge when none stopped', async () => {

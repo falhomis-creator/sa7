@@ -11,7 +11,7 @@ import { useState, type FormEvent } from 'react';
 import { ErrorState, Spinner } from '../app/states';
 import { api, ApiError } from '../lib/api';
 import type { SearchResponse } from '../lib/types';
-import { ADMIN_KEY, adminApi } from './api';
+import { ADMIN_KEY, adminApi, ME_KEY } from './api';
 
 export type Status = 'new' | 'in_progress' | 'done' | 'rejected';
 export type Filter = 'open' | Status | 'all';
@@ -99,7 +99,10 @@ export default function Requests() {
     mutationFn: (a: { run: () => Promise<unknown>; done?: string }) => a.run().then(() => a.done ?? null),
     onSuccess: (done) => setNotice(done ? { ok: true, lines: [done] } : null),
     onError: (e) => setNotice({ ok: false, lines: errorLines(e) }),
-    onSettled: () => qc.invalidateQueries({ queryKey: KEY }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: KEY });
+      void qc.invalidateQueries({ queryKey: ME_KEY }); // the header's count of new requests
+    },
   });
   const run: Run = (fn, done) => act.mutate({ run: fn, ...(done ? { done } : {}) });
 
