@@ -436,8 +436,8 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 *(T082، قرارات r1–r5 اعتمدها المالك 2026-12-02)* صفحة `/live/<id>` (`frontend/src/player/LivePlayer.tsx`): تأخذ القناة من `GET /api/live/channels` نفسها، ثم يُشغَّل عنوانها مباشرة من Nginx (أو من عنوانها الخارجي): المتصفح نفسه حيث يشغّل HLS (الآيفون وSafari)، و`hls.js` في غيره. لا طلب للخلفية عند التشغيل ولا إذن ولا حد اتصالات (FR-1405، FR-1406). فتح قناة يوقف قائمة الصوتيات مؤقتاً كما يفعل مشغل الأفلام. **r1** تحت الصورة شريط بكل القنوات الظاهرة بترتيب المدير (لا قنوات المجموعة وحدها) وزرّا «السابقة» و«التالية»؛ التنقل بينها يستبدل الصفحة في سجل المتصفح، فزر الرجوع يعيد إلى قائمة القنوات لا إلى القناة السابقة، و«كل القنوات» يعيد إلى تبويب مجموعة القناة. **r2** آخر قناة فُتحت تُحفظ على الجوال نفسه (`sa7.device` ← `live.lastChannelId`) وتُعرض أول صفحة `/live` بزر «تابع»؛ لا تُفتح وحدها، ولا تُعرض إن حُذفت أو أُخفيت. **r3** «افتح في VLC» على كل قناة، يُبنى في المتصفح من عنوان القناة الكامل بصيغ §5.7 نفسها: أندرويد `intent://…;package=org.videolan.vlc;…` مع الرجوع إلى `/get-vlc` إن لم يكن VLC مثبتاً، والآيفون `vlc-x-callback://x-callback-url/stream?url=…` ثم تلميح التثبيت إن بقيت الصفحة، والحاسوب يُعرض له العنوان لينسخه. **r4** تحصين مشغل الأفلام (FR-207: لا تنزيل، لا صورة داخل صورة، لا بث إلى التلفاز) لا يُطبَّق على البث المباشر. **r5** القناة التي لا تعمل: رسالة («القناة متوقفة الآن» إن كان الفاحص وجدها متوقفة، وإلا «تعذّر تشغيل القناة») مع «حاول مرة أخرى»، وبقية القنوات تبقى تحتها؛ لا إعادة محاولة تلقائية غير ما يفعله `hls.js` وحده ومحاولة إصلاح واحدة لخطأ الصورة. المتصفح الذي لا يشغّل HLS إطلاقاً يُدَلّ على VLC. تسجيل المشاهدات للإحصاءات ليس هنا (T104).
 | `POST /api/events/view` | T104 | `{ "kind": "live", "channelId": 2 }` | `204`. لمشاهدات البث في الإحصاءات فقط؛ مشاهدات الأعمال تُسجَّل من `POST /api/play`. |
 | `GET /api/announcements` | T094 · FR-1301 | — | `{ "items": [{ "id", "kind": "offer" \| "news" \| "maintenance", "text", "link" \| null, "version": "<updated_at>", "dismissible": bool }] }` |
-| `POST /api/requests` | T095 · FR-1101، FR-1102 | `{ "title": 1–120 حرفاً, "kind": "movie" \| "series" \| "other", "note": ≤300 \| null }` | `201 { "id", "merged": bool, "status": "new" }`. المطابقات الموجودة تعرضها الواجهة قبل الإرسال من `/api/search`. |
-| `GET /api/requests/status?ids=1,2` | T095 · FR-1104 | حتى 50 رقماً | `{ "items": [{ "id", "status", "title": TitleCard \| null }] }` |
+| `POST /api/requests` | T095 · FR-1101، FR-1102 | `{ "title": 1–120 حرفاً, "kind": "movie" \| "series" \| "other", "note": ≤300 \| null }` | `201 { "id", "merged": bool, "status" }` (`status` حالة الطلب الذي انضم إليه؛ `id = 0` لما تجاوز الحد اليومي ولم يجد طلباً مفتوحاً، قرار v3). المطابقات الموجودة تعرضها الواجهة قبل الإرسال من `/api/search`. |
+| `GET /api/requests/status?ids=1,2` | T095 · FR-1104 | حتى 50 رقماً | `{ "items": [{ "id", "status", "text", "kind", "title": TitleCard \| null }] }` (قرار v4) |
 | `POST /api/reports` | T096 · FR-1201، FR-1202 | `{ "itemId", "kind": "no_audio" \| "subtitles" \| "not_playing" \| "stutter" \| "wrong_file" \| "other", "note": ≤500 \| null, "route": "a" \| "b" \| "c" \| null, "sourceId": … \| null, "positionS": … \| null }` | `201 { "id" }`. الخلفية ترفق الحاوية والترميزات ونوع الجهاز بنفسها. |
 | `GET /api/matches/today` | T100 · FR-401، FR-402 | — | `{ "hidden": bool, "updatedAt", "stale": bool, "matches": [{ "id", "competition", "home", "away", "kickoff": "…Z", "kickoffLocal": "21:45", "status": "scheduled" \| "live" \| "finished" \| "postponed" \| "cancelled", "score": { "home", "away" } \| null, "channelId" \| null }] }` |
 | `GET /api/trending` | T105 · FR-801، FR-802 | — | `{ "items": [TitleCard + "devices": n] }`؛ `[]` تحت الحد الأدنى |
@@ -740,13 +740,31 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | مجموعات القنوات | `/api/admin/channel-groups` | T079 | |
 | مجلد البث | ضمن `PUT /api/admin/settings` بالمفتاح `live.dir` | T079 | يُرفض إن لم يكن المجلد موجوداً. |
 | الإعلانات | `/api/admin/announcements`، `/api/admin/announcements/order` | T094 | التفصيل والقرارات e1–e8 تحت الجدول. |
-| الطلبات | `GET /api/admin/requests?status=`، `PUT /api/admin/requests/{id}` (`status`، `linkedTitleId`، `adminNote`)، `POST /api/admin/requests/{id}/merge` (`{ "into": 12 }`) | T095 | `done` يتطلب `linkedTitleId`. |
+| الطلبات | `GET /api/admin/requests?status=`، `PUT /api/admin/requests/{id}` (`status`، `linkedTitleId`، `adminNote`)، `POST /api/admin/requests/{id}/merge` (`{ "into": 12 }`) | T095 | `done` يتطلب `linkedTitleId`. التفصيل والقرارات v1–v9 تحت الجدول. |
 | البلاغات | `GET /api/admin/reports?status=open` (مجمّعة بالعمل)، `POST /api/admin/reports/resolve` (`{ "titleId" }`) | T096 | الإخفاء المؤقت عبر §6.6. |
 | المباريات | `/api/admin/matches` (يدوي)، `/api/admin/competitions`، `/api/admin/name-map`، `/api/admin/match-rules`، `POST /api/admin/matches/refresh` | T101 | |
 | المختارات | `/api/admin/picks`، `/api/admin/picks/order` | T106 | |
 | التنزيلات | `/api/admin/download-roots`، `PUT /api/admin/download-dirs/{id}` (`{ "hidden" }`)، `POST /api/admin/download-roots/{id}/index` | T109 | إضافة جذر أو حذفه تمر بخطوات §6.4 (توليد `sa7-dynamic-dl.conf` و`nginx -t`). |
 | الإحصاءات | `GET /api/admin/stats?range=today\|7d\|30d` ← `{ "watchingNow", "devices": {…}, "routes": {…}, "topIncompatible": [{ title, compat, views }], "connRejected": n }` | T113 | `connRejected` من سجل Nginx (رفض `429`). |
 | التصنيفات | `GET /api/admin/genres`، `PUT /api/admin/genres/{id}` (`label`، `suggest`) | T107 | |
+
+#### الطلبات (T095، قرارات v1–v9 اعتمدها المالك 2026-12-03)
+
+- `GET /api/admin/requests?status=open|new|in_progress|done|rejected|all` (الافتراضي `open`) ← `{ "items": [{ id, title, kind, status, votes, notes: [{ text, at }] (أحدث 5), linkedTitle: { id, name, kind } | null, adminNote, merged: [{ id, title }], createdAt, updatedAt, lastVoteAt }], "counts": { new, in_progress, done, rejected } }`، الأكثر أصواتاً ثم الأحدث صوتاً، 500 على الأكثر، بلا المدموج.
+- `PUT /{id}` أي جزء من `{ status, linkedTitleId: jf_id | null, adminNote: ≤300 | null }`. `POST /{id}/merge` `{ "into" }` ← الطلب الباقي. المدموج لا يُعدَّل ولا يُدمج فيه.
+- كل مسارات المشترك (الطلبات والإعلانات منها) ترد `503 MAINTENANCE` في الصيانة كما في §1.7، و300 في الدقيقة للعنوان.
+
+| # | القرار |
+|---|---|
+| v1 | الطلب لنفس العمل: جذور كلماته متطابقة بأي ترتيب (`requestKey`) ونوعه نفسه. النوع الآخر طلب منفصل. طلب عمل انتهى طلبه («تم» أو «مرفوض») يفتح طلباً جديداً. |
+| v2 | صوت واحد لكل جهاز في كل طلب (`client_hash`). تكرار الجهاز للطلب نفسه لا يزيد الأصوات ولا يُحسب من حده. الحد اليومي (`community.requests_per_day`، يغيّره المدير من صفحة «الطلبات») يعدّ الأصوات الجديدة منذ منتصف الليل بتوقيت اليمن. |
+| v3 | ما زاد على الحد: رد النجاح نفسه. إن وُجد طلب مفتوح للعمل فرقمه بلا صوت، وإلا `id = 0` ولا يُكتب شيء، والجوال لا يحفظ 0. الصفحة تقول للمشترك ما تقوله لأي طلب. |
+| v4 | رد الحالة يحمل `text` (ما كتبه أول من طلب) و`kind`، فيكفي الجوال حفظ الأرقام (`sa7.device` ← `requests`، 50 على الأكثر). أي رقم يمكن السؤال عنه، والرد اسم عمل فقط بلا شيء عن الطالب. |
+| v5 | `title` (البطاقة) يُعاد فقط حين الحالة `done` والعمل ظاهر للمشترك. |
+| v6 | الدمج: تنتقل الأصوات (واحد لكل جهاز)، ويختفي المدموج من القائمة، ورقمه يجيب بحالة الباقي، والدمج المتتابع يُتبَع، ومن يطلب لاحقاً بكلمات المدموج يُضاف صوته إلى الباقي. لا تراجع عن الدمج ولا حذف للطلبات. |
+| v7 | «تم» يحتاج العمل من المكتبة (يُختار من البحث، فأعمال الأقسام المخفية لا تُربط من الصفحة). إعادة فتح طلب منتهٍ والعمل مفتوح في طلب آخر تُرفض، والمطلوب الدمج. |
+| v8 | `client_hash` كما في `data-model.md` من `SA7_SESSION_SECRET`. تغيير هذا السر يغيّر بصمات الأجهزة: يبدأ عدّ الحد من جديد، ولا يُعرف أن الجهاز صوّت من قبل. |
+| v9 | اقتراحات «قد يكون موجوداً الآن» من حرفين، بعد توقف الكتابة 350 مللي ثانية، 6 أعمال. الصفحة `/request`: من «المزيد»، ومن البحث الفارغ (`?q=` بالاسم)، وفي «المساعدة» فقرة عنها. |
 
 #### الإعلانات (T094، قرارات e1–e8 اعتمدها المالك 2026-12-03)
 
