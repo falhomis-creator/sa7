@@ -65,7 +65,8 @@ describe('the heart on a work\'s page', () => {
     expect(heart.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(heart);
     expect(isFavorite(id(5))).toBe(true);
-    expect(JSON.parse(localStorage.getItem(DEVICE_KEY) as string)).toEqual({ v: 1, favorites: [id(5)] });
+    // beside the visits the portal counts on this phone (T092)
+    expect(JSON.parse(localStorage.getItem(DEVICE_KEY) as string)).toMatchObject({ v: 1, favorites: [id(5)] });
     const on = screen.getByRole('button', { name: 'في مفضلتي' });
     expect(on.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(on);

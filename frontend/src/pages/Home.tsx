@@ -5,6 +5,7 @@
 // favourites kept on the phone (US5), today's matches (US8), trending (US9).
 import { useQuery } from '@tanstack/react-query';
 import { EmptyState, ErrorState, PosterRowSkeleton } from '../app/states';
+import { AddToHomeCard } from '../components/AddToHome';
 import { ContinueRow } from '../components/ContinueRow';
 import { PosterRow } from '../components/PosterRow';
 import { api } from '../lib/api';
@@ -40,6 +41,8 @@ export default function Home() {
   return (
     <div className="space-y-8">
       <h1 className="sr-only">الرئيسية</h1>
+      {/* the way to put the portal on the phone's home screen, from the second visit (T092) */}
+      <AddToHomeCard />
       {/* this phone's own row, above the sections (T085) */}
       <ContinueRow />
       {rows.length === 0 ? (

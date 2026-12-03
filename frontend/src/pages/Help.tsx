@@ -3,6 +3,7 @@
 // messages of the player mean. Only what the portal does today; later stories add their parts.
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
+import { AddToHomeSteps } from '../components/AddToHome';
 import { ClearDeviceData } from '../components/ClearDeviceData';
 
 function Part({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -46,6 +47,15 @@ export default function Help() {
         <p>
           لا يُحفظ شيء من ذلك على السيرفر: جهاز آخر لا يرى شيئاً منه، و<strong>مسح بيانات المتصفح أو التصفح الخفي يضيّعه</strong>. ما يُشاهَد في VLC يتذكر VLC دقيقته بنفسه.
         </p>
+      </Part>
+
+      <Part id="help-home" title="أضف «نت صح» إلى شاشتك الرئيسية">
+        <p>تُفتح البوابة من أيقونتها مثل أي تطبيق: على الآيفون بملء الشاشة، وعلى الأندرويد في المتصفح.</p>
+        <h3 className="pt-1 font-medium text-ink">الآيفون (من Safari)</h3>
+        <AddToHomeSteps way="ios" />
+        <h3 className="pt-1 font-medium text-ink">الأندرويد</h3>
+        <AddToHomeSteps way="android" />
+        <p className="text-sm">في متصفح سامسونج: زر القائمة أسفل الشاشة ← «إضافة صفحة إلى» ← «الشاشة الرئيسية».</p>
       </Part>
 
       <Part id="help-live" title="البث المباشر">

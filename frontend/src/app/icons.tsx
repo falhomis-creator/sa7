@@ -52,3 +52,15 @@ export const MissingIcon = (p: P) => (
 export const AlertIcon = (p: P) => (
   <svg {...base(p)}><path d="M12 3 2.5 20h19z" /><path d="M12 10v4" /><circle cx="12" cy="17" r="0.6" fill="currentColor" /></svg>
 );
+/** The share sign of iPhones: a box with an arrow going up out of it (drawn here, generic). */
+export const ShareIcon = (p: P) => (
+  <svg {...base(p)}><path d="M12 3v12" /><path d="m7.5 7.5 4.5-4.5 4.5 4.5" /><path d="M8 10H6a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-2" /></svg>
+);
+/** A plus in a rounded square: "add to home screen". */
+export const AddSquareIcon = (p: P) => (
+  <svg {...base(p)}><rect x="3.5" y="3.5" width="17" height="17" rx="4" /><path d="M12 8v8M8 12h8" /></svg>
+);
+/** Three dots one above the other: the browser's menu on Android. */
+export const DotsIcon = (p: P) => (
+  <svg {...base(p)}><circle cx="12" cy="5" r="1.4" fill="currentColor" /><circle cx="12" cy="12" r="1.4" fill="currentColor" /><circle cx="12" cy="19" r="1.4" fill="currentColor" /></svg>
+);

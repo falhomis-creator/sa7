@@ -263,3 +263,41 @@ export function playerPref(): 'auto' | 'vlc' {
 export function setPlayerPref(player: 'auto' | 'vlc'): void {
   updateDevice((d) => ({ ...d, prefs: { ...(isRecord(d.prefs) ? d.prefs : {}), player } }));
 }
+
+// ---------------------------------------------------------------- "أضف للشاشة الرئيسية" (T092)
+const VISIT_KEY = 'sa7.visit';
+let visitCounted = false;
+
+/** Counts this visit once (a visit: the portal opened in a tab; reloading it is the same visit). */
+export function countVisit(): void {
+  if (visitCounted) return;
+  visitCounted = true;
+  try {
+    if (sessionStorage.getItem(VISIT_KEY)) return;
+    sessionStorage.setItem(VISIT_KEY, '1');
+  } catch {
+    // no session storage: every load is a visit
+  }
+  updateDevice((d) => ({ ...d, visits: Math.min(visits() + 1, 1_000_000) }));
+}
+/** For tests: forget that this page counted its visit. */
+export function forgetVisitCounted(): void {
+  visitCounted = false;
+}
+
+/** Visits of the portal on this phone. */
+export function visits(): number {
+  const v = readDevice().visits;
+  return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0;
+}
+
+/** Until when (seconds since 1970) the card is not shown; 0 when it may be. */
+export function homeCardSnoozedUntil(): number {
+  const u = readDevice().a2hsUntil;
+  return typeof u === 'number' && Number.isFinite(u) && u > 0 ? u : 0;
+}
+
+/** The card is put away for so many days. */
+export function snoozeHomeCard(days: number, now: number = Date.now()): void {
+  updateDevice((d) => ({ ...d, a2hsUntil: Math.floor(now / 1000) + days * 86_400 }));
+}

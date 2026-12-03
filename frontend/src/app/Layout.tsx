@@ -1,6 +1,8 @@
 // T028 — The frame of every page: top bar, content, bottom bar on phones.
 // T057: the audio player lives here, outside every page, so a playlist goes on while browsing.
+import { useEffect } from 'react';
 import { Outlet, ScrollRestoration } from 'react-router';
+import { countVisit } from '../device/store';
 import { AudioBar, AudioProvider, useAudioState } from '../player/AudioPlayer';
 import { BottomNav } from './BottomNav';
 import { OfflineBanner } from './OfflineBanner';
@@ -15,6 +17,8 @@ export function Layout() {
 }
 
 function Frame() {
+  // T092: the portal opened once more on this phone (the home-screen card shows from the second)
+  useEffect(countVisit, []);
   // the audio bar takes about 4.5rem above the bottom bar: the page ends above it
   const audio = useAudioState().items.length > 0;
   return (
