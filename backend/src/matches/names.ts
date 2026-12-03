@@ -25,6 +25,11 @@ export class NameMap {
     }
   }
 
+  /** Whether the dictionary has an Arabic name for it (the admin's list of missing names, T101). */
+  has(kind: NameKind, source: string): boolean {
+    return this.map.has(`${kind}\u0000${nameKey(source)}`);
+  }
+
   /** The Arabic name, or the source's own (trimmed) when the dictionary has none. */
   ar(kind: NameKind, source: string): string {
     return this.map.get(`${kind}\u0000${nameKey(source)}`) ?? source.trim();

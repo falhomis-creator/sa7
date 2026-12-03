@@ -60,6 +60,7 @@ export async function main(): Promise<FastifyInstance> {
     // T100: without the token the card shows the admin's manual matches only (configNotices says so)
     const token = config.secrets.footballDataToken;
     const matchProvider = token ? new FootballDataProvider({ token }) : null;
+    const matches = matchProvider ? new MatchScheduler({ db, provider: matchProvider, log: syncLog }) : null;
 
     app = buildApp({
       db,
@@ -79,7 +80,8 @@ export async function main(): Promise<FastifyInstance> {
       scan: { scanner, sync },
       // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
-      matches: { providers: matchProvider ? [matchProvider.id] : [] },
+      // T101: "تحديث الآن" on the matches page is the scheduler's own fetch
+      matches: { providers: matchProvider ? [matchProvider.id] : [], ...(matches ? { refresh: () => matches.refresh() } : {}) },
       stream: { hls: remux },
       play: { remux },
       logger: {
@@ -119,7 +121,6 @@ export async function main(): Promise<FastifyInstance> {
 
     // T080: a look at every live channel's playlist once a minute; a stop opens an alert in /admin
     const liveHealth = new LiveHealth({ db, liveDir: () => liveDirOf(db, config.paths.liveDirInitial), log: syncLog });
-    const matches = matchProvider ? new MatchScheduler({ db, provider: matchProvider, log: syncLog }) : null;
 
     app.addHook('onClose', async () => {
       scheduler.stop();

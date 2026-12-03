@@ -6,7 +6,7 @@
 //
 // `since`: a key whose effect does not exist yet is listed (so GET shows the whole table) but is
 // refused when saved, with the task that brings it. As each task lands it removes its keys there:
-//   T095/T096 community.*     T101 matches.enabled
+//   T095/T096 community.*     T101 matches.enabled (done)
 //   T105  trending.min_devices T107 suggest.min_rating T109 dl.rate_kbps, dl.allowed_exts
 
 import { DEFAULT_BLOCKED_AGENTS } from '../stream/blocklist.js';
@@ -104,7 +104,7 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('trending.min_devices', 3, int(1, 50), { min: 1, max: 50, unit: 'devices', since: 'T105' }),
   def('community.requests_per_day', 5, int(1, 50), { min: 1, max: 50, unit: 'per day' }),
   def('community.reports_per_day', 10, int(1, 50), { min: 1, max: 50, unit: 'per day' }),
-  def('matches.enabled', false, bool, { since: 'T101' }),
+  def('matches.enabled', false, bool),
   def('sync.interval_min', 15, int(5, 120), { min: 5, max: 120, unit: 'minutes' }),
   def('sync.nightly_at', '04:00', clock),
   def('remux.temp_max_gb', 50, int(5, 500), { min: 5, max: 500, unit: 'GB' }),

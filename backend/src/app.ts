@@ -30,6 +30,8 @@ import { adminTitleRoutes } from './admin/titles.js';
 import { clientHasher } from './lib/clientHash.js';
 import { liveDirOf, liveRoutes } from './live/channels.js';
 import { matchRoutes } from './matches/routes.js';
+import { matchAdminRoutes } from './matches/admin.js';
+import type { RunResult } from './matches/scheduler.js';
 
 export interface AppDeps {
   db: Db;
@@ -66,7 +68,7 @@ export interface AppDeps {
   /** T079: the live channels. dataDir holds the logos; liveDirInitial is SA7_LIVE_DIR, used until live.dir is set. */
   live?: { dataDir: string; liveDirInitial: string };
   /** T100: the match providers that fetch on this server (['football-data'] with FOOTBALL_DATA_TOKEN). Without it, manual matches only. */
-  matches?: { providers: readonly string[] };
+  matches?: { providers: readonly string[]; refresh?: () => Promise<RunResult> };
 }
 
 /** Grants travel in /s/<grant>/ and /dl/<grant>/ paths: logs show only their start. */
@@ -146,6 +148,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   reportRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
   adminTitleRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
   matchRoutes(app, { db: d.db, policy, providers: d.matches?.providers ?? [], now: d.admin?.now ?? d.stream?.now });
+  matchAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, ...(d.matches?.refresh ? { refresh: d.matches.refresh } : {}) });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
   if (d.live) {
