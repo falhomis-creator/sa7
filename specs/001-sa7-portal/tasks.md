@@ -258,7 +258,7 @@ description: "قائمة مهام تنفيذ بوابة «استراحة نت ص
 
 **Independent Test**: مطابقة الكارت لجدول اليوم الفعلي، ثم قطع الإنترنت عن السيرفر وبقاء الكارت بختم «آخر تحديث».
 
-- [ ] T099 [P] [US8] [كود] اختبار تحويل التوقيت ومطابقة قواعد الربط والقاموس في `backend/tests/unit/matches.test.ts`.
+- [x] T099 [P] [US8] [كود] اختبار تحويل التوقيت ومطابقة قواعد الربط والقاموس في `backend/tests/unit/matches.test.ts`. *(اكتمل 2026-12-03، `85cbdf1`: الدوال نفسها كُتبت مع الاختبار في `backend/src/matches/` (`time.ts` و`rules.ts` و`names.ts`) بقرار المالك حتى يبقى `main` أخضر. القرارات t1–t7 في `data-model.md` § `004_matches`)*
 - [ ] T100 [US8] [كود] مصادر المباريات والجدولة والتخزين المؤقت: `backend/src/matches/providers/`، `backend/src/matches/scheduler.ts` (كل 15 دقيقة، و5 أثناء مباراة جارية) (FR-402، FR-406).
 - [ ] T101 [US8] [كود] إدارة المباريات `frontend/src/admin/Matches.tsx` و`backend/src/matches/admin.ts`: اختيار البطولات، القاموس العربي، قواعد بطولة ← قناة، إضافة وتعديل يدوي، إخفاء الشريط (FR-403 إلى FR-405).
 - [ ] T102 [US8] [كود] كارت المباريات في الرئيسية `frontend/src/components/MatchesCard.tsx` مع الطي والانتقال للقناة (FR-401، FR-404).
