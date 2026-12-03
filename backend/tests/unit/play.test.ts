@@ -417,6 +417,10 @@ describe('helpers', () => {
     expect(urlName('???', 'm p4')).toBe('video.mp4');
     expect(urlName(`x${String.fromCharCode(0, 10, 127)}y`, '')).toBe('xy.bin');
     expect(decodeURIComponent(urlName('ب'.repeat(200), 'mp4'))).toHaveLength(84);
+    // an emoji across the 80th place: kept whole or left out, never half of it (that threw, and the request failed)
+    expect(decodeURIComponent(urlName(`${'ب'.repeat(79)}🎬مم`, 'mp4'))).toBe(`${'ب'.repeat(79)}🎬.mp4`);
+    expect(decodeURIComponent(urlName(`${'ب'.repeat(80)}🎬`, 'mp4'))).toBe(`${'ب'.repeat(80)}.mp4`);
+    expect(urlName(`فيلم${'🎬'.slice(0, 1)}`, 'mkv')).toBe(`${encodeURIComponent('فيلم')}.mkv`);
   });
 
   it('isSafeHost: host and port only', () => {

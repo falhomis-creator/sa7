@@ -255,6 +255,35 @@ describe('GET /dl/{grant}/{name} (contract 5.2 to 5.4)', () => {
     expect(ep.headers['content-disposition']).toBe(`attachment; filename*=UTF-8''${encodeURIComponent('باب الحارة - الحلقة 1')}.mp4`);
   });
 
+  it('a long Arabic title, and one with an emoji where the name is cut: the link, the type and a name that keeps the extension', async () => {
+    const LONG = 'حصريا _ تحميل ومشاهدة اون لاين فيلم الأكشن والمغامرات والخيال العلمي الجزء الثالث مترجم للعربية بجودة عالية نسخة أصلية كاملة بدون حذف من موقع الأفلام العربية الأول';
+    expect([...LONG].length).toBeGreaterThan(130);
+    const t = db.prepare(`INSERT INTO titles (id, jf_id, section_id, kind, name, sort_name, added_at, search_text, seen_run, quality, compat, runtime_s) VALUES (?, ?, 1, 'movie', ?, 'z', ${NOW}, 'x', 1, '720p', 'web', 6000)`);
+    const f = db.prepare(`INSERT INTO media_files (id, jf_source_id, jf_item_id, title_id, version_index, file_name, nas_path, container, quality, compat, size, duration_s, seen_run) VALUES (?, ?, ?, ?, 0, ?, ?, 'mp4', '720p', 'web', ?, 6000, 1)`);
+    const emoji = `${'ا'.repeat(79)}🎬${'ب'.repeat(39)}🎬 تتمة`; // a pair across the 80th place (the URL) and the 120th (the name)
+    for (const [n, name] of [[60, LONG], [61, emoji]] as const) {
+      t.run(n, hex(n), name);
+      f.run(n, hex(n, 'f'), hex(n), n, `${name}.mp4`, nas(`الافلام\\${name}.mp4`), 700 * MB);
+    }
+    for (const [n, name] of [[60, LONG], [61, emoji]] as const) {
+      const b = await link(hex(n));
+      expect(b.name.endsWith('.mp4'), b.name).toBe(true);
+      expect(name.startsWith(b.name.slice(0, -4))).toBe(true);
+      expect(Buffer.byteLength(b.name)).toBeLessThanOrEqual(200);
+      expect(b.url.endsWith('.mp4')).toBe(true);
+      expect(() => decodeURIComponent(b.url)).not.toThrow();
+      const r = await fetchDl(b.url);
+      expect(r.statusCode, r.body).toBe(200);
+      expect(r.headers['content-type']).toBe('video/mp4');
+      const cd = String(r.headers['content-disposition']);
+      expect(cd.startsWith("attachment; filename*=UTF-8''")).toBe(true);
+      expect(decodeURIComponent(cd.slice("attachment; filename*=UTF-8''".length))).toBe(b.name);
+      expect(cd.endsWith('.mp4')).toBe(true);
+      // the file itself is asked from nginx under its own, whole name
+      expect(decodeURIComponent(String(r.headers['x-accel-redirect']))).toBe(`/_dln/sa7-02/الافلام/${name}.mp4`);
+    }
+  });
+
   it('a viewing link does not download and a download link does not play (check 1)', async () => {
     const f = issueGrant(SECRET, { kind: 'f', ip: PHONE, expires: nowS() + 3600, id: 1, extra: 0 });
     const h = issueGrant(SECRET, { kind: 'h', ip: PHONE, expires: nowS() + 3600, id: 1, extra: 1 });

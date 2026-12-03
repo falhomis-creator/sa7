@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accelHeaders, contentTypeFor, dlAccelUri, downloadFileName, jfStaticUri, nasAccelUri, splitNasPath } from '../../src/stream/accel.js';
+import { accelHeaders, contentTypeFor, cutText, dlAccelUri, DOWNLOAD_NAME_BYTES, DOWNLOAD_NAME_CHARS, downloadFileName, jfStaticUri, nasAccelUri, printable, splitNasPath } from '../../src/stream/accel.js';
 
 const NAS = '192.168.50.233';
 
@@ -69,6 +69,72 @@ describe('accelHeaders', () => {
     expect(downloadFileName('tab\there\u0000', 'rmvb')).toBe('tabhere.rmvb');
     expect(downloadFileName('a   b', 'm p.4')).toBe('a b.mp4');
     expect(downloadFileName('///', '')).toBe('video.bin');
-    expect(downloadFileName('ن'.repeat(300), 'mkv')).toBe(`${'ن'.repeat(120)}.mkv`);
+  });
+
+  // The owner's report of 2026-12-04: a film with a long Arabic name saved without its extension on a phone.
+  const bytes = (s: string) => Buffer.byteLength(s);
+  const LONG = 'حصريا _ تحميل ومشاهدة اون لاين فيلم الأكشن والمغامرات والخيال العلمي الجزء الثالث مترجم للعربية بجودة عالية نسخة أصلية كاملة بدون حذف من موقع الأفلام العربية الأول';
+
+  it('a long title: only the title is shortened, the extension comes after the cut, whole', () => {
+    expect(DOWNLOAD_NAME_CHARS).toBe(120);
+    expect(DOWNLOAD_NAME_BYTES).toBe(200);
+    expect([...LONG].length).toBeGreaterThan(130);
+    for (const ext of ['mp4', 'mkv', 'rmvb', 'ts', 'webm']) {
+      const name = downloadFileName(LONG, ext);
+      expect(name.endsWith(`.${ext}`), name).toBe(true);
+      expect(LONG.startsWith(name.slice(0, -ext.length - 1)), name).toBe(true); // the start of the title, nothing else
+      expect(bytes(name)).toBeLessThanOrEqual(200);
+    }
+    expect(downloadFileName(LONG, 'mp4').startsWith('حصريا _ تحميل ومشاهدة اون لاين')).toBe(true);
+  });
+
+  it('the limit is in bytes too: what a phone can store under one name, with room for the browser\'s own additions', () => {
+    // Arabic letters are two bytes each: 98 of them and ".mkv" are 200 bytes
+    expect(downloadFileName('ن'.repeat(300), 'mkv')).toBe(`${'ن'.repeat(98)}.mkv`);
+    expect(bytes(downloadFileName('ن'.repeat(300), 'mkv'))).toBe(200);
+    // a longer extension takes its bytes from the title, never the other way round
+    expect(downloadFileName('ن'.repeat(300), 'rmvb')).toBe(`${'ن'.repeat(97)}.rmvb`);
+    expect(downloadFileName('ن'.repeat(300), 'ts')).toBe(`${'ن'.repeat(98)}.ts`);
+    // Latin letters are one byte: the 120 characters decide
+    expect(downloadFileName('a'.repeat(300), 'mp4')).toBe(`${'a'.repeat(120)}.mp4`);
+    // three bytes each (Chinese, or Arabic with marks): 65 and ".mp4" are 199
+    expect(downloadFileName('中'.repeat(300), 'mp4')).toBe(`${'中'.repeat(65)}.mp4`);
+    // a title that fits is left as it is
+    expect(downloadFileName('ن'.repeat(98), 'mkv')).toBe(`${'ن'.repeat(98)}.mkv`);
+    expect(downloadFileName('a'.repeat(120), 'mkv')).toBe(`${'a'.repeat(120)}.mkv`);
+  });
+
+  it('the cut never leaves half a character (an emoji is a pair), nor a space before the extension', () => {
+    const film = '🎬';
+    expect(film).toHaveLength(2);
+    // the pair would sit across the 120th place: it is left out whole
+    const name = downloadFileName(`${'a'.repeat(119)}${film}zz`, 'mp4');
+    expect(name).toBe(`${'a'.repeat(119)}${film}.mp4`); // 120 characters: the emoji is one of them
+    expect(() => encodeURIComponent(name)).not.toThrow();
+    // across the byte limit (an emoji is four bytes): 97 letters are 194 bytes, the emoji does not fit in 196
+    expect(downloadFileName(`${'ن'.repeat(97)}${film}`, 'mkv')).toBe(`${'ن'.repeat(97)}.mkv`);
+    // half a pair in the title itself (cut by another program) is dropped, not sent
+    const half = `فيلم ${film.slice(0, 1)} جميل ${film.slice(1)}`;
+    expect(downloadFileName(half, 'mp4')).toBe('فيلم جميل.mp4');
+    expect(() => accelHeaders({ uri: '/x', rate: 0, burst: 0, contentType: 'video/mp4', downloadName: downloadFileName(half, 'mp4') })).not.toThrow();
+    // the cut falls after a space: no "name .mp4"
+    expect(downloadFileName(`${'a'.repeat(119)} bcd`, 'mp4')).toBe(`${'a'.repeat(119)}.mp4`);
+  });
+
+  it('cutText: whole characters, at most so many and so many bytes', () => {
+    expect(cutText('abcdef', 4)).toBe('abcd');
+    expect(cutText('abcdef', 10)).toBe('abcdef');
+    expect(cutText('abcdef', 0)).toBe('');
+    expect(cutText('نننن', 10, 5)).toBe('نن');
+    expect(cutText('نننن', 3, 100)).toBe('ننن');
+    expect(cutText('a🎬b', 2)).toBe('a🎬');
+    expect(cutText('a🎬b', 10, 4)).toBe('a');
+    expect(cutText('a🎬b', 10, 5)).toBe('a🎬');
+    expect(cutText('', 5, 5)).toBe('');
+  });
+
+  it('printable: no control characters, no half pairs', () => {
+    expect(['a', 'ن', ' ', '🎬', '~'].every(printable)).toBe(true);
+    expect([String.fromCharCode(0), String.fromCharCode(31), String.fromCharCode(127), '🎬'.slice(0, 1), '🎬'.slice(1), '\n'].some(printable)).toBe(false);
   });
 });

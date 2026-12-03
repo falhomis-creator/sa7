@@ -40,6 +40,13 @@ const FILE = 'عائلة زيزي 1963.mkv';
 const TITLE = 'عائلة زيزي';
 const SECRET = 'g'.repeat(64);
 const ITEM = 'a'.repeat(32);
+// The owner's report of 2026-12-04: a film whose Arabic title is longer than 130 characters, an MP4.
+// Its file on the "NAS" has a long Arabic name too, as long as this disk takes (255 bytes a name on
+// Linux; the real NAS takes more, which only the server can show).
+const LONG_ITEM = 'c'.repeat(32);
+const LONG_TITLE = 'حصريا _ تحميل ومشاهدة اون لاين فيلم الأكشن والمغامرات والخيال العلمي الجزء الثالث مترجم للعربية بجودة عالية نسخة أصلية كاملة بدون حذف من موقع الأفلام العربية الأول';
+const LONG_FILE = `${[...LONG_TITLE].slice(0, 125).join('')}.mp4`;
+const LONG_SIZE = 2 * MB + 12_345;
 const SIZE = 3 * MB;
 /** 0.1 MB/s, the slowest fixed speed the owner can set: just above the floor. */
 const SLOW = 104_857;
@@ -106,6 +113,7 @@ describe.skipIf(!NGINX)('the "تحميل" button through a real nginx and the re
   let app: ReturnType<typeof buildApp>;
   let blocked: BlockedLog;
   let video: Buffer;
+  let longVideo: Buffer;
   const jellyfin = http.createServer((_q, r) => r.writeHead(404).end());
   const nowS = () => Math.floor(Date.now() / 1000);
   const setting = (key: string, value: unknown) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
@@ -115,8 +123,8 @@ describe.skipIf(!NGINX)('the "تحميل" button through a real nginx and the re
     setting(mode === 'fixed' ? 'dl.rate_mbps' : 'dl.rate_percent', value);
   };
   /** As the button does: ask for the link, through nginx. */
-  const link = async (from?: string): Promise<{ url: string; name: string; sizeBytes: number; expiresInS: number }> => {
-    const r = await get(port, `/api/download/${ITEM}`, { method: 'POST', body: {}, from });
+  const link = async (from?: string, item = ITEM): Promise<{ url: string; name: string; sizeBytes: number; expiresInS: number }> => {
+    const r = await get(port, `/api/download/${item}`, { method: 'POST', body: {}, from });
     expect(r.status, r.body.toString()).toBe(200);
     return JSON.parse(r.body.toString());
   };
@@ -132,6 +140,8 @@ describe.skipIf(!NGINX)('the "تحميل" button through a real nginx and the re
     writeFileSync(path.join(root, 'frontend/dist/index.html'), '<!doctype html><title>sa7</title>');
     writeFileSync(path.join(root, 'frontend/dist/maintenance.html'), '<p>maintenance</p>');
     writeFileSync(path.join(root, `nas/${SHARE}/${DIR}/${FILE}`), video);
+    longVideo = randomBytes(LONG_SIZE);
+    writeFileSync(path.join(root, `nas/${SHARE}/${DIR}/${LONG_FILE}`), longVideo);
     const mime = ['/etc/nginx/mime.types', path.join(path.dirname(NGINX as string), 'conf', 'mime.types')].find((f) => existsSync(f));
     if (!mime) throw new Error('mime.types not found next to nginx');
     cpSync(mime, path.join(root, 'nginx/conf/mime.types'));
@@ -149,6 +159,10 @@ describe.skipIf(!NGINX)('the "تحميل" button through a real nginx and the re
     db.prepare(
       `INSERT INTO media_files (id, jf_source_id, jf_item_id, title_id, file_name, nas_path, container, size, duration_s, bitrate, seen_run) VALUES (1, ?, ?, 1, ?, ?, 'mkv', ?, 20, NULL, 1)`,
     ).run('b'.repeat(32), ITEM, FILE, `\\\\${NAS_HOST}\\${SHARE}\\${DIR}\\${FILE}`, SIZE);
+    db.prepare(`INSERT INTO titles (id, jf_id, section_id, kind, name, sort_name, added_at, search_text, seen_run, runtime_s) VALUES (2, ?, 1, 'movie', ?, 'y', 0, 'x', 1, 20)`).run(LONG_ITEM, LONG_TITLE);
+    db.prepare(
+      `INSERT INTO media_files (id, jf_source_id, jf_item_id, title_id, file_name, nas_path, container, size, duration_s, bitrate, seen_run) VALUES (2, ?, ?, 2, ?, ?, 'mp4', ?, 20, NULL, 1)`,
+    ).run('d'.repeat(32), LONG_ITEM, LONG_FILE, `\\\\${NAS_HOST}\\${SHARE}\\${DIR}\\${LONG_FILE}`, LONG_SIZE);
 
     const jfPort = await listen(jellyfin);
     blocked = new BlockedLog(db, { autoFlush: false });
@@ -205,6 +219,47 @@ describe.skipIf(!NGINX)('the "تحميل" button through a real nginx and the re
     const head = await get(port, l.url, { method: 'HEAD' });
     expect([head.status, head.headers['content-length'], head.body.length]).toEqual([200, String(SIZE), 0]);
   }, 15_000);
+
+  it('a film with an Arabic title over 130 characters: the whole size is announced, and the name keeps the extension of the file', async () => {
+    policy('fixed', 0);
+    expect([...LONG_TITLE].length).toBeGreaterThan(130);
+    expect(Buffer.byteLength(LONG_FILE)).toBeGreaterThan(200); // a long name on the disk as well
+    const l = await link(undefined, LONG_ITEM);
+    expect(l.sizeBytes).toBe(LONG_SIZE);
+    // the name: the start of the title, shortened to what a phone can store, then ".mp4" whole
+    expect(l.name.endsWith('.mp4'), l.name).toBe(true);
+    expect(LONG_TITLE.startsWith(l.name.slice(0, -4))).toBe(true);
+    expect([...l.name].length).toBeGreaterThan(90);
+    expect(Buffer.byteLength(l.name)).toBeLessThanOrEqual(200);
+    expect(l.url.endsWith('.mp4')).toBe(true);
+
+    // as a phone's browser asks: it takes compressed answers
+    const asChrome = { 'Accept-Encoding': 'gzip, deflate, br', 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36' };
+    const r = await get(port, l.url, { headers: asChrome });
+    expect(r.status).toBe(200);
+    // 1. the size of the whole file, so the phone shows "x of y" and the time left
+    expect(r.headers['content-length']).toBe(String(LONG_SIZE));
+    expect(r.headers['content-encoding']).toBeUndefined();
+    expect(r.headers['transfer-encoding']).toBeUndefined();
+    expect(r.body.length).toBe(LONG_SIZE);
+    expect(sha(r.body)).toBe(sha(longVideo));
+    expect(r.headers['accept-ranges']).toBe('bytes');
+    // 2. the type of the video and a name that ends with its extension
+    expect(r.headers['content-type']).toBe('video/mp4');
+    const cd = String(r.headers['content-disposition']);
+    expect(cd.startsWith("attachment; filename*=UTF-8''")).toBe(true);
+    expect(cd.endsWith('.mp4')).toBe(true);
+    expect(decodeURIComponent(cd.slice("attachment; filename*=UTF-8''".length))).toBe(l.name);
+    expect(cd).not.toMatch(/html/i);
+
+    // the same before any byte is asked for, and for a piece (a resumed download)
+    const head = await get(port, l.url, { method: 'HEAD', headers: asChrome });
+    expect([head.status, head.headers['content-length'], head.headers['content-type'], head.headers['content-disposition']]).toEqual([200, String(LONG_SIZE), 'video/mp4', cd]);
+    const piece = await get(port, l.url, { headers: { ...asChrome, Range: `bytes=${MB}-` } });
+    expect([piece.status, piece.headers['content-range'], piece.headers['content-length']]).toEqual([206, `bytes ${MB}-${LONG_SIZE - 1}/${LONG_SIZE}`, String(LONG_SIZE - MB)]);
+    expect([piece.headers['content-type'], piece.headers['content-disposition'], piece.headers['content-encoding']]).toEqual(['video/mp4', cd, undefined]);
+    expect(sha(piece.body)).toBe(sha(longVideo.subarray(MB)));
+  }, 20_000);
 
   it('a cut download carries on from where it stopped: 206 with the rest, and a middle piece', async () => {
     policy('fixed', 0);

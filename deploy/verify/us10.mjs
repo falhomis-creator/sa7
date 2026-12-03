@@ -24,12 +24,16 @@
 //      what the panel says; a video that is not allowed answers like one that does not exist; the
 //      link, its name and size; the first byte, a piece from the middle (resuming); a download
 //      program accepted here; a damaged link and another address refused; the measured speed
-//      against the allowed one; a second download at the same time; the page's build
+//      against the allowed one; a second download at the same time; what a phone's download
+//      list needs, for that film and for the film with the LONGEST name (the whole size announced
+//      and never compressed, the type of a video, a name short enough for a phone that ends
+//      with the file's own extension); the page's build
 // The phone side is the checklist: deploy/verify/checklist-us10.md.
 // Results also in C:\Sa7Portal\logs\verify\us10.txt and .json.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -60,6 +64,8 @@ const MB = 1_048_576;
 const MEASURE_MAX = 48 * MB;
 const UNCAPPED_BYTES = 16 * MB;
 const SAMPLE = 4;
+/** The longest name a phone is given to save a download under, in UTF-8 bytes (backend/src/stream/accel.ts). */
+const NAME_BYTES = 200;
 const CHROME = 'Mozilla/5.0 (Linux; Android 14; SM-A546E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const DEFAULTS = { 'dl.rate_mode': 'fixed', 'dl.rate_mbps': 1, 'dl.rate_percent': 50, 'dl.ratio_max_mbps': 4, 'dl.conn_per_client': 1 };
 const lans = Object.values(os.networkInterfaces())
@@ -233,6 +239,57 @@ async function asOwner() {
 }
 
 // ---------------------------------------------------------------- 3. as a phone
+/** The headers of the whole file as a phone's browser asks for it (it takes compressed answers); no byte is read. */
+function wholeHeaders(url) {
+  return new Promise((resolve, reject) => {
+    const r = http.get(url, { agent: false, timeout: 20000, headers: { 'User-Agent': CHROME, 'Accept-Encoding': 'gzip, deflate, br' } }, (res) => {
+      resolve({ status: res.statusCode, headers: res.headers });
+      res.destroy();
+    });
+    r.on('timeout', () => r.destroy(new Error('no answer in 20 s')));
+    r.on('error', reject);
+  });
+}
+
+/**
+ * What the download list of a phone needs from one film: the size of the whole file (else it shows
+ * "x MB / ?" and no time left), the type of a video (a page's type makes the phone save ".html"),
+ * and a name it can store that ends with the extension of the file.
+ */
+async function announced(label, film) {
+  const file = db.prepare('SELECT f.file_name, f.size FROM media_files f JOIN titles t ON t.id = f.title_id WHERE t.jf_id = ? AND f.episode_id IS NULL ORDER BY f.version_index, f.id LIMIT 1').get(film.id);
+  const link = await req(`${phone}/api/download/${film.id}`, { method: 'POST', body: {} });
+  if (link.status !== 200) {
+    fail(label, `${film.name.slice(0, 40)}: the link answers HTTP ${link.status} ${link.json?.error?.code ?? ''}`);
+    return;
+  }
+  const name = String(link.json.name ?? '');
+  const ext = /\.([A-Za-z0-9]{1,5})$/.exec(file?.file_name ?? '')?.[1]?.toLowerCase() ?? null;
+  const h = await wholeHeaders(`${phone}${link.json.url}`);
+  const bad = [];
+  if (h.status !== 200) bad.push(`HTTP ${h.status}${h.status === 429 ? ' (another download from this machine is open)' : ''}`);
+  else {
+    const type = String(h.headers['content-type'] ?? '');
+    const length = h.headers['content-length'];
+    if (h.headers['content-encoding']) bad.push(`compressed (Content-Encoding: ${h.headers['content-encoding']}): nginx must not compress this path ("gzip off" in sa7-dynamic-dl.conf; run deploy.ps1)`);
+    if (length === undefined) bad.push(`no Content-Length${h.headers['transfer-encoding'] ? ` (Transfer-Encoding: ${h.headers['transfer-encoding']})` : ''}: the phone shows "x MB / ?" and no time left`);
+    else if (file?.size && Number(length) !== Number(file.size)) bad.push(`Content-Length ${length}, the index says ${file.size}: refresh the library`);
+    if (!/^(video|audio)\/|^application\/(vnd\.rn-realmedia|octet-stream)/.test(type)) bad.push(`Content-Type "${type}" is not a video's: a phone saves the file as a page (.html)`);
+    let saved = null;
+    try {
+      saved = decodeURIComponent(/^attachment; filename\*=UTF-8''(.+)$/.exec(String(h.headers['content-disposition'] ?? ''))?.[1] ?? '');
+    } catch {
+      // a broken name
+    }
+    if (saved !== name || name === '') bad.push(`Content-Disposition does not carry "${name.slice(0, 30)}..."`);
+  }
+  if (ext && !name.toLowerCase().endsWith(`.${ext}`)) bad.push(`the name ends with "${name.slice(-8)}", the file is .${ext}`);
+  if (Buffer.byteLength(name) > NAME_BYTES) bad.push(`the name is ${Buffer.byteLength(name)} bytes (${NAME_BYTES} at most): this backend is older than the fix of 2026-12-04`);
+  const facts = `title ${[...film.name].length} characters; saved as ${[...name].length} characters, ${Buffer.byteLength(name)} bytes, ending "${name.slice(-12)}"; file .${ext ?? '?'}, ${h.headers?.['content-type'] ?? '-'}, Content-Length ${h.headers?.['content-length'] ?? 'none'}`;
+  if (bad.length) fail(label, `${bad.join('; ')} [${facts}]`);
+  else pass(label, facts);
+}
+
 const filmsOf = (sectionId, limit) =>
   db
     .prepare("SELECT t.jf_id AS id, t.name FROM titles t WHERE t.section_id = ? AND t.kind <> 'series' AND EXISTS (SELECT 1 FROM media_files f WHERE f.title_id = t.id AND f.episode_id IS NULL) ORDER BY t.added_at DESC, t.id LIMIT ?")
@@ -434,7 +491,26 @@ async function asPhone() {
   else if (second?.status === 206) pass('A second download at the same time', `accepted: ${conn} at a time are allowed (the speed is shared between them)`);
   else fail('A second download at the same time', `HTTP ${second?.status} with dl.conn_per_client = ${conn}`);
 
-  // 3j. the page: the build that has the button
+  // 3j. what a phone's download list needs: this film, and the film with the longest name
+  await sleep(1200); // the connection of the piece above is closed by now
+  await announced('The size, the type and the name a phone gets', pick);
+  const marks = allowedSections.map(() => '?').join(',');
+  const longest = db
+    .prepare(`SELECT t.jf_id AS id, t.name FROM titles t WHERE t.section_id IN (${marks}) AND t.kind <> 'series' AND EXISTS (SELECT 1 FROM media_files f WHERE f.title_id = t.id AND f.episode_id IS NULL AND f.nas_path IS NOT NULL) ORDER BY length(t.name) DESC, t.id LIMIT 8`)
+    .all(...allowedSections.map((s) => s.id));
+  let other = null;
+  for (const t of longest) {
+    if (t.id === pick.id) break; // the film above is the longest itself
+    const p = await req(`${phone}/api/titles/${t.id}`);
+    if (p.status === 200 && p.json.download === true) {
+      other = t;
+      break;
+    }
+  }
+  if (other) await announced(`The same for the longest name (${[...other.name].length} characters)`, other);
+  else info('The same for the longest name', 'the film above has the longest name among those that download');
+
+  // 3k. the page: the build that has the button
   const html = await (await fetch(`${phone}/title/${pick.id}`, { headers: { 'User-Agent': CHROME }, signal: AbortSignal.timeout(20000) })).text();
   const src = /<script[^>]+src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
   if (!src) warn('The page of the portal', 'could not find its script in the page');

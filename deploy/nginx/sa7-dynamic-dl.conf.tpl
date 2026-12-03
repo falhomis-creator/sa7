@@ -12,4 +12,7 @@ location ~ ^/_dln/(?<sa7_dshare>[A-Za-z0-9._-]+)/(?<sa7_drest>.+)$ {
     internal;
     alias "{{NAS_ROOT}}/$sa7_dshare/$sa7_drest";
     limit_conn sa7_dl {{DL_CONN}};
+    # Never compressed, whatever type the file is sent as: a compressed answer has no
+    # Content-Length, and the phone then shows neither the size of the file nor the time left.
+    gzip off;
 }

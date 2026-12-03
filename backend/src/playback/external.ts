@@ -2,6 +2,8 @@
 // the ones that passed on a real Android phone in Phase 0 (deploy/verify/phone-test.mjs, T010).
 // VLC does not understand relative paths, so every link is complete, with the host the phone used.
 
+import { cutText, printable } from '../stream/accel.js';
+
 /** Host[:port] as the phone wrote it; anything else is refused (it ends up inside links). */
 const HOST = /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/;
 export const isSafeHost = (h: string | undefined): h is string => typeof h === 'string' && HOST.test(h);
@@ -11,13 +13,14 @@ export const isSafeHost = (h: string | undefined): h is string => typeof h === '
  * "-", characters with a meaning in URLs or file systems are dropped, then percent-encoded.
  */
 export function urlName(title: string, ext: string): string {
-  const printable = [...title.normalize('NFC')].filter((c) => c.charCodeAt(0) > 31 && c.charCodeAt(0) !== 127).join('');
-  const base =
-    printable
-      .replace(/[/\\?#%&=+:;"'<>|*{}[\]^`]/g, '')
-      .trim()
-      .replace(/\s+/g, '-')
-      .slice(0, 80) || 'video';
+  const clean = [...title.normalize('NFC')]
+    .filter(printable)
+    .join('')
+    .replace(/[/\\?#%&=+:;"'<>|*{}[\]^`]/g, '')
+    .trim()
+    .replace(/\s+/g, '-');
+  // whole characters: half of a pair at the cut would make encodeURIComponent throw
+  const base = cutText(clean, 80) || 'video';
   const e = ext.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin';
   return `${encodeURIComponent(base)}.${e}`;
 }

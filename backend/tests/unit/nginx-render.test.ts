@@ -78,11 +78,13 @@ describe('renderNginx', () => {
     expect(dl).toContain('internal;');
     expect(dl).toContain('alias "//192.168.50.233/$sa7_dshare/$sa7_drest";');
     expect(dl).toContain('limit_conn sa7_dl 1;');
+    // never compressed: a compressed answer has no Content-Length, and the phone shows no size and no time left
+    expect(dl.replace(/^\s*#.*$/gm, '')).toMatch(/limit_conn sa7_dl 1;\s+gzip off;\s+}/);
     // the viewing zone and the first burst have no place here (contract 5.3, 5.4)
     const code = dl.replace(/^#.*$/gm, '');
     expect(code).not.toMatch(/sa7_stream|sa7-dynamic\.conf|limit_rate|sa7_burst|_dlr|{{/);
-    expect((renderNginx(base({ dlConn: 4, nasRoot: '/srv/nas' })).get('sa7-dynamic-dl.conf') as string).replace(/^#.*$/gm, '')).toMatch(
-      /alias "\/srv\/nas\/\$sa7_dshare\/\$sa7_drest";\s+limit_conn sa7_dl 4;/,
+    expect((renderNginx(base({ dlConn: 4, nasRoot: '/srv/nas' })).get('sa7-dynamic-dl.conf') as string).replace(/^\s*#.*$/gm, '')).toMatch(
+      /alias "\/srv\/nas\/\$sa7_dshare\/\$sa7_drest";\s+limit_conn sa7_dl 4;\s+gzip off;/,
     );
     // and nginx.conf takes it in after the viewing locations, with the two zones declared apart
     const conf = renderNginx(base()).get('nginx.conf') as string;
