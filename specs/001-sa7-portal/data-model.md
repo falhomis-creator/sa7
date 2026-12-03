@@ -53,12 +53,11 @@
                                      │ media_files │◀─────┘
                                      └─────────────┘
    مرتبطة بمعرّف Jellyfin نصاً (د5):
-   title_overrides · picks · view_events · reports · requests.linked_title_jf_id
+   title_overrides · episode_overrides · picks · view_events · reports · requests.linked_title_jf_id
 
    مستقلة: settings · settings_audit · sync_runs · admin_users · admin_sessions · blocked_log · live_views
            channel_groups · channels · channel_health · announcements · requests · request_votes
            competitions · matches · name_map · match_rules · provider_state
-           download_roots · download_dirs · download_files
 ```
 
 ## توزيع الجداول على الترحيلات
@@ -70,7 +69,7 @@
 | `003_community.sql` | T094–T096 (US7) | `announcements`، `requests`، `request_votes`، `reports` |
 | `004_matches.sql` | T100 (US8) | `competitions`، `matches`، `name_map`، `match_rules`، `provider_state` |
 | `005_stats.sql` | T104 (US9) | `view_events`، `live_views`، `picks` |
-| `006_downloads.sql` | T109 (US10) | `download_roots`، `download_dirs`، `download_files`، `download_files_fts` |
+| `006_downloads.sql` | T109 (US10) | أعمدة `download` في `tabs` و`sections` و`title_overrides`، والجدول `episode_overrides` *(عُدّل 2026-12-03: كان جداول مركز التحميل)* |
 
 `admin_users` و`admin_sessions` و`blocked_log` في الأساس رغم أن مهامها في US2 وUS3، لأن الإدارة والحماية من أولوية P1 وتُنشر قبل الانتقال للمنفذ 80.
 
@@ -134,6 +133,11 @@ CREATE TABLE settings (
 **قائمة الحظر الأولية** (`stream.blocked_agents`): نصوص تُطابق جزءاً من User-Agent بلا حساسية للأحرف.
 `["internet download manager", "idm/", "1dm", "advanced download manager", "adm/", "wget", "curl/", "aria2", "axel", "free download manager", "fdm/", "download accelerator", "xtreme download", "python-requests", "httrack"]`.
 لا تُدرج فيها `okhttp` ولا `Dalvik` لأن مشغلات أندرويد الشرعية تستخدمها. القائمة ومطابقتها في `backend/src/stream/blocklist.ts` (T060): كل مدخل يُطابق جزءاً من User-Agent بأحرف صغيرة، والمكرر يُحذف، والطلب بلا User-Agent لا يُرفض بالقائمة. مراجعتها على ما يراه السيرفر فعلاً: `node deploy\verify\agents-review.mjs` (قراءة فقط: سجل Nginx و`blocked_log`، ومعه قائمة **مقترحة غير مفعّلة** يظهر ما كانت سترفضه)، وأي إضافة قرار المالك.
+
+**تعديل قادم مع T110 (قرار المالك 2026-12-03، القصة 10 بصيغتها الجديدة):** الجدول أعلاه يطابق الكود حرفياً (`settings-registry.test.ts`)، فيتغير معه في T110 لا قبله:
+- `dl.rate_kbps` يُستبدل بـ`dl.rate_mbps`: الحد الأقصى لسرعة التحميل **لكل مشترك** بالميجابايت/ث، الافتراضي `1`، والقيم `0` (بلا حد) أو 0.1–100 بخطوات 0.1. يسري فوراً من الخلفية (`X-Accel-Limit-Rate`) بلا إعادة تحميل.
+- `dl.conn_per_client` يبقى (1–6، يحتاج إعادة تحميل) ويصير افتراضيه `1`: تحميل واحد في الوقت نفسه لكل عنوان.
+- `dl.allowed_exts` يُحذف (كان لفهرسة مركز التحميل الملغى).
 
 **ملاحظتان على الخطة**:
 1. سقف سرعة التنزيلات كان في `plan.md` ضمن ما يحتاج إعادة تحميل. بإرساله في رأس `X-Accel-Limit-Rate` (كما في الفيديو) صار يسري فوراً. يبقى عدد الاتصالات فقط بحاجة لإعادة تحميل.
@@ -829,59 +833,66 @@ CREATE TABLE picks (
 
 ---
 
-# 006_downloads — مركز التحميل (T109)
+# 006_downloads — إذن تحميل الفيديوهات (T109)
+
+*(أُعيدت كتابته بقرار المالك 2026-12-03. كان هنا فهرس «مركز التحميل»: `download_roots` و`download_dirs` و`download_files` و`download_files_fts`؛ أُلغيت كلها ولم تُنشأ قط. الترحيل يُكتب مع T109 من هذا القسم كما هو.)*
 
 ```sql
-CREATE TABLE download_roots (
-  id              INTEGER PRIMARY KEY,
-  name            TEXT    NOT NULL,      -- الاسم الظاهر: برامج الكمبيوتر
-  path            TEXT    NOT NULL UNIQUE,  -- \\192.168.50.233\sa7-02\برامج الكمبيوتر  أو  D:\Apps
-  visible         INTEGER NOT NULL DEFAULT 1 CHECK (visible IN (0, 1)),
-  sort_order      INTEGER NOT NULL DEFAULT 0,
-  status          TEXT    NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'ok', 'unreachable')),
-  last_indexed_at INTEGER,
-  file_count      INTEGER NOT NULL DEFAULT 0,
-  total_bytes     INTEGER NOT NULL DEFAULT 0,
-  created_at      INTEGER NOT NULL DEFAULT (unixepoch())
-) STRICT;
+-- القسم الرئيسي (التبويب): التحميل مفعّل أو موقوف لكل ما تحته
+ALTER TABLE tabs ADD COLUMN download INTEGER NOT NULL DEFAULT 0 CHECK (download IN (0, 1));
 
-CREATE TABLE download_dirs (
-  id               INTEGER PRIMARY KEY,
-  root_id          INTEGER NOT NULL REFERENCES download_roots(id) ON DELETE CASCADE,
-  parent_id        INTEGER REFERENCES download_dirs(id) ON DELETE CASCADE,
-  rel_path         TEXT    NOT NULL,     -- '' للجذر، وإلا 'ألعاب/أكشن' بشرطة أمامية
-  name             TEXT    NOT NULL,
-  hidden           INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),            -- قرار المدير
-  effective_hidden INTEGER NOT NULL DEFAULT 0 CHECK (effective_hidden IN (0, 1)),  -- هو أو أحد آبائه مخفي
-  file_count       INTEGER NOT NULL DEFAULT 0,
-  total_bytes      INTEGER NOT NULL DEFAULT 0,
-  seen_run         INTEGER NOT NULL,
-  UNIQUE (root_id, rel_path)
-) STRICT;
-CREATE INDEX download_dirs_parent ON download_dirs (parent_id, name);
+-- القسم الفرعي: يتبع القسم الرئيسي / مفعّل / مخفي
+ALTER TABLE sections ADD COLUMN download TEXT NOT NULL DEFAULT 'inherit'
+  CHECK (download IN ('inherit', 'on', 'off'));
 
-CREATE TABLE download_files (
-  id          INTEGER PRIMARY KEY,
-  dir_id      INTEGER NOT NULL REFERENCES download_dirs(id) ON DELETE CASCADE,
-  name        TEXT    NOT NULL,
-  ext         TEXT    NOT NULL,          -- بنقطة وأحرف صغيرة: .apk
-  size        INTEGER NOT NULL,
-  mtime       INTEGER NOT NULL,
-  search_text TEXT    NOT NULL,
-  seen_run    INTEGER NOT NULL,
-  UNIQUE (dir_id, name)
-) STRICT;
+-- الفيديو (الفيلم أو المقطع أو الصوت، أو المسلسل كله): يتبع الفرع / مفعّل / مخفي
+ALTER TABLE title_overrides ADD COLUMN download TEXT NOT NULL DEFAULT 'inherit'
+  CHECK (download IN ('inherit', 'on', 'off'));
 
-CREATE VIRTUAL TABLE download_files_fts USING fts5 (
-  search_text, content = 'download_files', content_rowid = 'id',
-  tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
-);
--- ثلاثة محفزات بنفس نمط titles_fts (إدراج، حذف، تعديل search_text)
+-- حلقة بعينها: صف فقط حين تخالف مسلسلها (لا صف = تتبع المسلسل)
+CREATE TABLE episode_overrides (
+  episode_jf_id TEXT    PRIMARY KEY,
+  download      TEXT    NOT NULL CHECK (download IN ('on', 'off')),
+  updated_at    INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT, WITHOUT ROWID;
 ```
 
-- إخفاء مجلد (FR-1503) يضبط `hidden` له و`effective_hidden` له ولكل ما تحته في معاملة واحدة، فلا يحتاج البحث لفحص الآباء.
-- المسار نفسه لا يُرسل للمشترك. كل جذر يقابله موقع داخلي في `sa7-dynamic-dl.conf` يولّده مدير Nginx (العقد §5.3)، فإضافة جذر تحتاج إعادة تحميل Nginx وتمر بخطوات FR-303.
-- `seen_run` هنا رقم تشغيل الفهرسة الخاص بالتنزيلات (يُحفظ مع الجذر)، لا رقم من `sync_runs`.
+**هل يُحمَّل هذا الفيديو؟** أول قيمة غير «يتبع» من الأخص إلى الأعم (`backend/src/downloads/permission.ts`، T109):
+
+```text
+الحلقة (episode_overrides.download)
+  ← العمل (title_overrides.download)
+    ← القسم الفرعي (sections.download)
+      ← القسم الرئيسي (tabs.download للتبويب tab_id؛ قسم بلا تبويب = موقوف)
+```
+
+وفوق ذلك شرطان لا يتجاوزهما أي إعداد: العمل ظاهر للمشترك (قسمه `active` وليس مخفياً، كقاعدة `title_overrides` أعلاه)، وللملف مسار على الـ NAS يقرؤه Nginx (`media_files.nas_path`). فما لا يراه المشترك لا يحمّله.
+
+| التبويب | القسم | العمل | الحلقة | النتيجة |
+|---|---|---|---|---|
+| موقوف | يتبع | يتبع | — | لا زر |
+| مفعّل | يتبع | يتبع | — | زر |
+| مفعّل | مخفي | يتبع | — | لا زر |
+| موقوف | مخفي | مفعّل | — | زر لهذا العمل وحده |
+| مفعّل | يتبع | مخفي | مفعّل | زر لهذه الحلقة وحدها |
+| موقوف | مفعّل | يتبع | مخفي | زر لكل حلقات المسلسل إلا هذه |
+
+- **الافتراضي موقوف في كل مكان**: الترحيل لا يفعّل شيئاً، فالنشر لا يغيّر ما يراه المشترك حتى يفعّل المدير تبويباً أو قسماً أو عملاً.
+- `title_overrides` و`episode_overrides` مرتبطان بمعرّف Jellyfin نصاً (د5)، فيبقى الإعداد بعد إعادة الفهرسة. صف `title_overrides` يُحذف حين لا يبقى فيه تصحيح: لا شارة ولا إخفاء **ولا إعداد تحميل**.
+- كل تغيير في أي مستوى يغيّر بصمة الفهرس (ETag، العقد §1.4)، فيظهر الزر أو يختفي على الجوال خلال ثانيتين من الحفظ.
+- لا جدول للتحميلات نفسها ولا لفهرس ملفات: الملف المحمَّل هو ملف العمل في `media_files`، والرابط إذن موقّع من النوع `d` (العقد §4).
+- السرعة وعدد التحميلات المتزامنة إعدادان (`dl.rate_mbps` و`dl.conn_per_client`، انظر «سجل الإعدادات»)، لا أعمدة هنا: الحد واحد لكل المشتركين.
+
+**قرارات هذه الصيغة (بانتظار اعتماد المالك؛ تُراجع مرة أخرى عند بناء T109 وT110):**
+
+| | القرار |
+|---|---|
+| ش1 | «القسم الرئيسي» هو التبويب (`tabs`: أفلام، مسلسلات، منوعات، صوتيات)، و«القسم الفرعي» هو القسم (`sections`، مكتبة Jellyfin)، و«الفيديو» هو العمل. وللمسلسل درجة داخلية: الإعداد على المسلسل كله، وحلقة بعينها تخالفه عند الحاجة، حتى لا يُضبط مسلسل من 300 حلقة حلقةً حلقة. |
+| ش2 | الافتراضي «موقوف» في كل المستويات، والأخص يغلب الأعم في الاتجاهين. القسم بلا تبويب موقوف ما لم يُضبط هو «مفعّل». |
+| ش3 | «لكل مشترك»: تحميل واحد في الوقت نفسه لكل عنوان افتراضياً (`dl.conn_per_client = 1`)، وسرعة كل اتصال = الحد ÷ عدد الاتصالات المسموحة، فمجموع ما يسحبه المشترك من مسار التحميل لا يتجاوز الحد مهما فتح. الافتراضي 1 ميجابايت/ث. |
+| ش4 | يُحمَّل الملف الأصلي كما هو على الـ NAS (بصيغته: `mkv` أو `avi` أو `rmvb`…) باسم العمل. الملف الذي لا مسار له على الـ NAS لا زر له. |
+| ش5 | الإيقاف يسري فوراً: الرابط الصادر قبله يُرفض في طلبه التالي (ومنه الاستكمال)، والاتصال المفتوح لحظة الإيقاف يكمل حتى ينقطع. الرد على فيديو غير مفعّل `404` كأي فيديو غير موجود، فلا يكشف شيئاً. |
+| ش6 | الزر لكل ما يُشغَّل (فيلم، حلقة، مقطع، ملف صوتي)، لأن القرار بيد المدير لكل قسم؛ فيمكن تفعيله للأقسام الصوتية وحدها مثلاً. |
 
 ---
 
@@ -1079,7 +1090,7 @@ CREATE VIRTUAL TABLE download_files_fts USING fts5 (
 | الإعلان | `announcements` |
 | الطلب | `requests`، `request_votes` |
 | البلاغ | `reports` |
-| مجلد تنزيلات | `download_roots`، `download_dirs`، `download_files` |
+| إذن التحميل | `tabs.download`، `sections.download`، `title_overrides.download`، `episode_overrides` (من `006_downloads`) |
 | إعدادات الحماية | `settings`، `settings_audit` |
 | بيانات الجهاز | `localStorage` (أعلاه) |
 | (إضافي) المزامنة والإدارة والمحظورون | `sync_runs`، `admin_users`، `admin_sessions`، `blocked_log` |
