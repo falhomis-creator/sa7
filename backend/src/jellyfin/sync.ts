@@ -502,7 +502,7 @@ export class CatalogSync {
                                     RETURNING id`);
     split.episodes.forEach((e, index) => {
       const r = epStmt.get(
-        e.jfId, titleId, seasonRow.get(e.season) ?? null, e.season, e.number, e.numberEnd, e.name, e.overview, e.runtimeS, e.imageTag,
+        e.jfId, titleId, seasonRow.get(e.season) ?? null, e.seasonNo, e.number, e.numberEnd, e.name, e.overview, e.runtimeS, e.imageTag,
         e.addedAt ?? now, index, st.id, now,
       ) as { id: number };
       for (const f of e.files) this.writeFile(st, titleId, Number(r.id), f);

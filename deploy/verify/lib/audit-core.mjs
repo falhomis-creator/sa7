@@ -165,14 +165,16 @@ const arPlain = (s) =>
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 const AR_ORDINAL = '(?:ال)?(?:اول|ثاني|ثالث|رابع|خامس|سادس|سابع|ثامن|تاسع|عاشر)';
-const PORTAL_AR_SEASON = new RegExp(`^(?:ال)?موسم(?: رقم)? (?:\\d{1,2}|${AR_ORDINAL})$`);
+// as backend jellyfin/episodes.ts reads a folder since decision غ (2026-12-04): the mark anywhere in the name
+const PORTAL_AR_SEASON = new RegExp(`(?:^| )(?:ال)?(?:موسم|جزء)(?: رقم)? ?(?:\\d{1,2}|${AR_ORDINAL})(?= |$)|(?:^| )ج ?\\d{1,2}$`);
 const SEASON_WORDS = /season|saison|staffel|temporada|sezon|series|part|موسم|جزء|سيزون|اجزاء|مواسم/;
 
 /**
  * A folder inside a series, as each side reads it:
  *   jellyfin  Jellyfin takes it as a season (Emby.Naming SeasonPathParser: "Season 2", "S2", "2", "Specials")
- *   portal    the portal's episode splitter takes it as a season (backend jellyfin/episodes.ts: "S2",
- *             "Season 2", "الموسم 2", "الموسم الثاني"); otherwise its files land in season 1
+ *   portal    the portal's episode splitter knows what it is (backend jellyfin/episodes.ts, decision غ:
+ *             "Lucifer S01", "Season 2", "الموسم الثاني", "الجزء 2", a number alone); otherwise it
+ *             is shown as a group named by the folder
  *   looks     a reader would call it a season or a part ("الجزء الثاني", "الموسم الأول مدبلج", "Part 2")
  */
 export function seasonFolder(name) {
@@ -182,7 +184,8 @@ export function seasonFolder(name) {
     /^(season|saison|staffel|series|temporada|sezon|serie)\d+/i.test(clean) || /^\d+(st|nd|rd|th)?(season|saison|staffel)/i.test(clean) ||
     /^s\d{1,4}$/i.test(clean) || /^\d{1,4}$/.test(clean) || /^(specials|extras)$/i.test(clean);
   const plain = arPlain(t);
-  const portal = /^(?:s|se|season)[\s._-]*\d{1,2}$/i.test(t) || PORTAL_AR_SEASON.test(plain);
+  // (a number alone is a season or one episode's folder there, never left to season 1; the series' own name and a number is not known here)
+  const portal = /(?:^|[^a-z0-9])(?:s|se|season)[\s._-]*\d{1,2}(?![0-9])/i.test(t) || /^\d{1,4}$/.test(t) || PORTAL_AR_SEASON.test(plain);
   return { jellyfin, portal, looks: jellyfin || portal || SEASON_WORDS.test(plain) || /^(ج|م|s)\s?\d{1,2}$/.test(plain) };
 }
 
@@ -732,7 +735,7 @@ export function renderMarkdown(R) {
       if (worst.length) {
         add(type === 'tvshows' ? 'أكبر الفجوات بين مجلدات المسلسلات:' : 'أكبر الفجوات بين المجلدات الفرعية:', '');
         add(type === 'tvshows'
-          ? table(['المجلد', 'ملفات NAS', 'قرأها Jellyfin', 'في البوابة', 'حلقات البوابة', 'مجلدات داخله', 'منها ليست موسماً عند البوابة'], worst.map((f) => [code(f.path), n(f.nas), n(f.inJellyfin), n(f.inPortal), n(f.portalEpisodes), n(f.subfolders), f.subfoldersNotPortalSeasons.length ? f.subfoldersNotPortalSeasons.slice(0, 4).map(code).join(' ') : '—']))
+          ? table(['المجلد', 'ملفات NAS', 'قرأها Jellyfin', 'في البوابة', 'حلقات البوابة', 'مجلدات داخله', 'منها تظهر مجموعة باسم مجلدها'], worst.map((f) => [code(f.path), n(f.nas), n(f.inJellyfin), n(f.inPortal), n(f.portalEpisodes), n(f.subfolders), f.subfoldersNotPortalSeasons.length ? f.subfoldersNotPortalSeasons.slice(0, 4).map(code).join(' ') : '—']))
           : table(['المجلد', 'ملفات NAS', 'قرأها Jellyfin', 'في البوابة'], worst.map((f) => [code(f.path), n(f.nas), n(f.inJellyfin), n(f.inPortal)])));
       }
     }
@@ -778,7 +781,7 @@ export function renderMarkdown(R) {
     if (R.portal.emptySeries) add(`**مسلسلات في البوابة بلا أي حلقة:** ${n(R.portal.emptySeries)}${R.portal.emptySeriesSamples.length ? ` (مثل ${R.portal.emptySeriesSamples.map((x) => `«${x}»`).join('، ')})` : ''}.`, '');
     if (R.portal.merged.length) {
       add(`### حلقات مدموجة كنُسخ من مجلدات مختلفة (${n(R.portal.merged.length)} مسلسل)`, '');
-      add('البوابة تعدّ ملفين بالرقم نفسه في الموسم نفسه نسختين من حلقة واحدة. حين لا تتعرف على مجلد كموسم (مثل «الجزء الثاني» أو مجلد اسمه رقم فقط) يقع كل شيء في الموسم 1، فتُدمج حلقات مواسم مختلفة.', '');
+      add('منذ القرار غ (2026-12-04) لا تدمج البوابة ملفين من مجلدين مختلفين في حلقة واحدة. **كل ما يظهر هنا بقية من قبل التعديل تنتظر «مزامنة كاملة»، أو خلل يُراجع.**', '');
       add(table(['المسلسل', 'القسم', 'حلقات فيها دمج', 'ملفات مدموجة', 'مثال'], R.portal.merged.slice(0, 30).map((t) => [`«${t.name ?? t.title}»`, `«${t.sectionName ?? t.section}»`, n(t.episodes), n(t.files), t.sample.slice(0, 2).map(code).join('<br>')])));
     }
     if (R.portal.stale) add(`**ملفات في قاعدة البوابة لم يُعِدها Jellyfin لهذا الفحص:** ${n(R.portal.stale)} (تُحذف مع المزامنة الكاملة التالية إن كانت اختفت فعلاً).`, '');

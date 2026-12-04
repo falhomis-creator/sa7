@@ -406,7 +406,7 @@ CREATE TABLE episodes (
   jf_id      TEXT    NOT NULL UNIQUE,    -- معرّف أول ملف للحلقة في Jellyfin (MediaSource.Id، T058c)
   title_id   INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
   season_id  INTEGER REFERENCES seasons(id) ON DELETE CASCADE,
-  season_no  INTEGER,                    -- من اسم الملف أو مجلد الموسم، وإلا 1 (T058c)
+  season_no  INTEGER,                    -- من اسم الملف أو مجلد الموسم، وإلا 1 (T058c)؛ NULL في مجموعة باسم مجلدها (القرار غ)
   number     INTEGER,                    -- من اسم الملف؛ NULL = بلا رقم
   number_end INTEGER,                    -- الملف المزدوج (011+012)
   name       TEXT    NOT NULL,
@@ -422,7 +422,7 @@ CREATE INDEX episodes_season ON episodes (season_id, sort_key);
 CREATE INDEX episodes_title  ON episodes (title_id, sort_key);
 ```
 
-**الحلقات من الملفات** *(T058c، الحل ب، قرار المالك 2026-12-01؛ `backend/src/jellyfin/episodes.ts`)*: Jellyfin 12.4 يدمج ملفات مجلد الموسم ذات الأسماء الرقمية في عنصر حلقة واحد بعدة نسخ، ويخطئ في أرقام الأسماء العربية. لذلك لا تُعتمد عناصر الحلقات ولا مواسم Jellyfin ولا أرقامها: كل ملف (`MediaSource`) تحت مجلد المسلسل نفسه حلقة، رقمها وموسمها من اسم الملف ثم من مجلد الموسم، واسمها «الحلقة N» (أو «الحلقتان N وM» للملف المزدوج، أو اسم الملف إن لم يكن فيه رقم). ملفان بالرقم نفسه في الموسم نفسه نسختان لحلقة واحدة. القواعد كاملة في `libraries-plan.md` (قسم «فكّ الحلقات»).
+**الحلقات من الملفات** *(T058c، الحل ب، قرار المالك 2026-12-01؛ `backend/src/jellyfin/episodes.ts`)*: Jellyfin 12.4 يدمج ملفات مجلد الموسم ذات الأسماء الرقمية في عنصر حلقة واحد بعدة نسخ، ويخطئ في أرقام الأسماء العربية. لذلك لا تُعتمد عناصر الحلقات ولا مواسم Jellyfin ولا أرقامها: كل ملف (`MediaSource`) تحت مجلد المسلسل نفسه حلقة، رقمها وموسمها من اسم الملف ثم من مجلد الموسم، واسمها «الحلقة N» (أو «الحلقتان N وM» للملف المزدوج، أو اسم الملف إن لم يكن فيه رقم). ملفان بالرقم نفسه **في المجلد نفسه** نسختان لحلقة واحدة (القرار غ، 2026-12-04: لا دمج بين مجلدين؛ المجلد غير المعروف مجموعة في `seasons` برقم ترتيب من 1000 واسمها اسمه؛ والمجلدات المرقّمة مواسم أو مجلد لكل حلقة). القواعد كاملة في `libraries-plan.md` (قسم «فكّ الحلقات»).
 
 - `episodes.jf_id` معرّف أول ملف للحلقة، وبه يُطلب التشغيل (`POST /api/play/{id}`). الملف يُشغَّل بعنصر Jellyfin الذي يحمله (`media_files.jf_item_id`) مع `mediaSourceId`، كنسخ الأفلام.
 - `seasons.jf_id` مشتق ثابت بين المزامنات (md5 لمعرّف المسلسل ورقم الموسم)، و`poster_tag` فارغ.

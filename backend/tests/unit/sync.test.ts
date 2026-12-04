@@ -281,6 +281,49 @@ describe('episodes from files (T058c)', () => {
   });
 });
 
+describe('episodes that were merged across folders (decision غ, 2026-12-04)', () => {
+  const place = (i: number, rel: string): void => {
+    const e = (jf.episodes_.get(hex(7, 'b')) as Item[])[i] as Item;
+    e.MediaSources = [{ ...e.MediaSources?.[0], Path: `\\\\nas\\s\\مسلسل 7\\${rel}` }];
+    e._saved = jf.clock;
+  };
+  const rows = (): string[] =>
+    q('SELECT s.number AS sn, s.name AS sname, s.episode_count, e.season_no, e.number, e.name FROM episodes e JOIN seasons s ON s.id = e.season_id ORDER BY e.sort_key')
+      .map((x) => Object.values(x as object).join('|'));
+
+  it('a group named by its folder is stored as a season with no number of its own', async () => {
+    jf.series(7, [[1, 2, 3]]);
+    place(0, 'بورتو\\001.mp4');
+    place(1, 'الجزء الثاني\\001.mp4');
+    place(2, 'بورتو\\002.mp4');
+    await sync.run('full', { source: 'boot' });
+    expect(rows()).toEqual(['2|الموسم 2|1|2|1|الحلقة 1', '1000|بورتو|2||1|الحلقة 1', '1000|بورتو|2||2|الحلقة 2']);
+    expect(one('SELECT season_count, episode_count FROM titles WHERE kind = ?', 'series')).toEqual({ season_count: 2, episode_count: 3 });
+  });
+
+  it('a file that was a "version" of another episode becomes its own episode at the next sync; the first keeps its id and its row', async () => {
+    jf.series(7, [[1, 2]]);
+    // as the catalogue was before: two files with the same number in one folder, one episode with two versions
+    place(0, 'S1\\001.mp4');
+    place(1, 'S1\\001 HD.mp4');
+    await sync.run('full', { source: 'boot' });
+    const before = q<{ id: number; jf_id: string }>('SELECT id, jf_id FROM episodes');
+    expect(before).toHaveLength(1);
+    expect(one('SELECT count(*) AS n FROM media_files WHERE episode_id = ?', (before[0] as { id: number }).id)).toEqual({ n: 2 });
+    // the same two files, each in its season's folder
+    jf.clock += 100;
+    place(0, 'supernatural S01\\001.mp4');
+    place(1, 'supernatural S02\\001.mp4');
+    await sync.run('full', { source: 'nightly' });
+    expect(rows()).toEqual(['1|الموسم 1|1|1|1|الحلقة 1', '2|الموسم 2|1|2|1|الحلقة 1']);
+    const after = q<{ id: number; jf_id: string; files: number }>('SELECT e.id, e.jf_id, (SELECT count(*) FROM media_files m WHERE m.episode_id = e.id) AS files FROM episodes e ORDER BY e.sort_key');
+    expect(after.map((e) => e.files)).toEqual([1, 1]);
+    expect(after.map((e) => e.jf_id).sort()).toEqual([hex(70001, 'd'), hex(70002, 'd')].sort());
+    expect(after.find((e) => e.jf_id === (before[0] as { jf_id: string }).jf_id)?.id).toBe((before[0] as { id: number }).id);
+    expect(one('SELECT count(*) AS n FROM media_files')).toEqual({ n: 2 });
+  });
+});
+
 describe('a series in two folders shown as one (T058d)', () => {
   const Y2022 = '\\\\nas\\hindi\\2022\\خفايا القلوب';
   const Y2023 = '\\\\nas\\hindi\\2023\\خفايا القلوب';

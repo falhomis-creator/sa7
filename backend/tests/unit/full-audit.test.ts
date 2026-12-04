@@ -81,15 +81,18 @@ describe('one key for a file however a side writes it', () => {
 });
 
 describe('a folder inside a series, as each side reads it', () => {
-  it('Jellyfin: Season 2, S2, a number; the portal: S2, الموسم 2, الموسم الثاني; a reader: الجزء الثاني too', () => {
+  it('Jellyfin: Season 2, S2, a number; the portal since decision غ: those, a mark anywhere in the name, الموسم and الجزء', () => {
     const s = (n: string) => core.seasonFolder(n);
     expect(s('Season 2')).toEqual({ jellyfin: true, portal: true, looks: true });
     expect(s('S1')).toEqual({ jellyfin: true, portal: true, looks: true });
-    expect(s('2')).toEqual({ jellyfin: true, portal: false, looks: true }); // the portal puts it in season 1
+    expect(s('2')).toEqual({ jellyfin: true, portal: true, looks: true }); // a season or one episode's folder (decision غ)
     expect(s('الموسم 2')).toEqual({ jellyfin: false, portal: true, looks: true });
     expect(s('الموسم الثاني')).toEqual({ jellyfin: false, portal: true, looks: true });
-    expect(s('الجزء الثاني')).toEqual({ jellyfin: false, portal: false, looks: true });
-    expect(s('الموسم الأول مدبلج')).toEqual({ jellyfin: false, portal: false, looks: true });
+    expect(s('الجزء الثاني')).toEqual({ jellyfin: false, portal: true, looks: true });
+    expect(s('Lucifer S01')).toMatchObject({ portal: true });
+    expect(s('قصص ج3')).toMatchObject({ portal: true });
+    expect(s('بورتو')).toMatchObject({ portal: false });
+    expect(s('الموسم الأول مدبلج')).toEqual({ jellyfin: false, portal: true, looks: true });
     expect(s('مترجم')).toEqual({ jellyfin: false, portal: false, looks: false });
   });
 
@@ -469,7 +472,7 @@ describe('full-audit.mjs on a small NAS, a stand-in Jellyfin and a real database
       episode.run(e, id(e), 11);
       add(11, e, `${TR}/2020/مسلسل ب/${f}`);
     }
-    // "الجزء الاول" and "الجزء الثاني" are not seasons for the portal: one episode, two versions
+    // as the catalogue was before decision غ: "الجزء الاول" and "الجزء الثاني" were not seasons for the portal, one episode with two versions
     title.run(12, id(0x53), 3, 'series', 'مسلسل ج', 1);
     episode.run(121, id(121), 12);
     add(12, 121, `${TR}/2020/مسلسل ج/الجزء الاول/01.mp4`, 0);
@@ -575,7 +578,7 @@ describe('full-audit.mjs on a small NAS, a stand-in Jellyfin and a real database
     const f = m('المسلسلات التركية المترجمة').folders.map((x) => [path.basename(x.path), x.nas, x.inJellyfin, x.inPortal]);
     expect(f.slice(0, 2)).toEqual([['مسلسل ب', 4, 2, 0], ['مسلسل د', 1, 0, 0]]);
     const twin = m('المسلسلات التركية المترجمة2').folders.find((x) => x.path.endsWith('مسلسل ج'));
-    expect(twin).toMatchObject({ nas: 2, inPortal: 2, portalEpisodes: 1, portalVersions: 1, subfoldersNotPortalSeasons: ['الجزء الاول', 'الجزء الثاني'] });
+    expect(twin).toMatchObject({ nas: 2, inPortal: 2, portalEpisodes: 1, portalVersions: 1, subfoldersNotPortalSeasons: [] }); // both are seasons for the portal since decision غ: the merge is a leftover
   });
 
   it('4. why Jellyfin did not read a file: one pattern each, with its sample', () => {
