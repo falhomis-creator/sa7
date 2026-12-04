@@ -27,7 +27,7 @@
 //   --no-sizes (do not ask the NAS for sizes), --max-stat=<n> (default 30000), --page=<n> (default 300),
 //   --plan=<file>, --list-cap=<n> (paths kept per list in the JSON, default 20000).
 
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { NAS_HOST, ROOT, jfAuth, readEnv } from './lib/common.mjs';
 import {
-  NasTree, SKIP_DIR, extOf, fileKind, fits, isUnder, makeKeyer, matchLibrary, mergedAcrossFolders, nameTwins, overlaps, planEntries, planNote, playable,
+  NasTree, SKIP_DIR, extOf, fileKind, fits, isUnder, makeKeyer, matchLibrary, mergedAcrossFolders, nameTwins, overlaps, parseServices, planEntries, planNote, playable,
   readName, renderMarkdown, shareOf, shownPath, unlinked, wantedKind,
 } from './lib/audit-core.mjs';
 
@@ -376,17 +376,20 @@ async function readServer(J, shares) {
   S.backend = await httpState(`http://127.0.0.1:${env.SA7_PORT || 8787}/api/health`);
   S.nginx = await httpState(`http://127.0.0.1:${env.SA7_PUBLIC_PORT || 80}/api/health`);
   if (process.platform === 'win32') {
-    try {
-      const ps = "Get-Service -Name 'Sa7*','Jellyfin*' -ErrorAction SilentlyContinue | ForEach-Object { 'S|' + $_.Name + '|' + $_.Status + '|' + $_.StartType }; " +
-        "Get-Process -Name jellyfin,nginx,ffmpeg -ErrorAction SilentlyContinue | Group-Object Name | ForEach-Object { 'P|' + $_.Name + '|' + $_.Count }";
-      const text = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 30000, windowsHide: true });
-      for (const line of text.split(/\r?\n/)) {
-        const [k, name, a, b] = line.trim().split('|');
-        if (k === 'S') S.services.push({ name, status: a, startType: b });
-        if (k === 'P') S.services.push({ name: `(process) ${name}`, status: `${a} running`, startType: null });
-      }
-    } catch (e) {
-      problem('Windows services', e);
+    // PowerShell ends with code 1 when the LAST command met an error it was told to be silent
+    // about: Get-Process for a name that is not running (no ffmpeg when nobody transcodes) did
+    // that on the real server (2026-12-04) and the whole answer was thrown away. So the names are
+    // filtered instead of asked for, the script ends with "exit 0", and whatever it printed is
+    // read even when the exit code is not 0.
+    const ps = "$ErrorActionPreference = 'SilentlyContinue'; " +
+      "Get-Service | Where-Object { $_.Name -like 'Sa7*' -or $_.Name -like 'Jellyfin*' } | ForEach-Object { 'S|' + $_.Name + '|' + $_.Status + '|' + $_.StartType }; " +
+      "Get-Process | Where-Object { 'jellyfin','nginx','ffmpeg' -contains $_.ProcessName } | Group-Object ProcessName | ForEach-Object { 'P|' + $_.Name + '|' + $_.Count }; " +
+      'exit 0';
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+    S.services = parseServices(r.stdout);
+    if (!S.services.length) {
+      const why = r.error ? r.error.message : `exit code ${r.status}${r.signal ? `, ${r.signal}` : ''}: ${String(r.stderr ?? '').trim().slice(0, 300) || 'nothing printed'}`;
+      problem('Windows services', new Error(why));
     }
   }
   // Jellyfin's own folders, for the decision about backing them up

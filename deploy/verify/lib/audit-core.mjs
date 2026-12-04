@@ -261,14 +261,23 @@ export function nameTwins(names) {
 
 // ------------------------------------------------------------------ the plan of batches
 /** The plan's paths as readable segments: [{ lib, type, batch, each: bool, segs: [...], except: [...] }]. */
+/**
+ * A folder name as the batch script compares it (jf-libraries.mjs, norm): without the lengthening
+ * sign, without invisible characters, runs of spaces as one, lower case. The plan spells
+ * "البرامج التلفزيونية" where the NAS has lengthened letters and three spaces.
+ */
+export function planName(name) {
+  return String(name).normalize('NFC').replace(/[\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 export function planEntries(plan) {
   const out = [];
   for (const [batch, libs] of Object.entries(plan?.batches ?? {})) {
     for (const lib of libs) {
       for (const p of lib.paths ?? []) {
         const each = typeof p !== 'string';
-        const segs = (each ? p.each : p).split('/').filter(Boolean).map(readName);
-        out.push({ lib: lib.name, type: lib.type, batch, each, segs, except: each ? (p.except ?? []).map(readName) : [] });
+        const segs = (each ? p.each : p).split('/').filter(Boolean).map(planName);
+        out.push({ lib: lib.name, type: lib.type, batch, each, segs, except: each ? (p.except ?? []).map(planName) : [] });
       }
     }
   }
@@ -277,15 +286,30 @@ export function planEntries(plan) {
 
 /** What the plan says about a folder (by its display path below the NAS root), or null. */
 export function planNote(entries, displaySegs) {
-  const segs = displaySegs.map(readName);
+  const segs = displaySegs.map(planName);
   const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
   for (const e of entries) {
-    if (!e.each && eq(e.segs, segs)) return { note: 'planned', lib: e.lib, batch: e.batch };
+    // the folder itself, or the folder whose every folder the plan takes (when none of them is linked yet, the audit names the parent)
+    if (eq(e.segs, segs)) return { note: 'planned', lib: e.lib, batch: e.batch };
     if (e.each && segs.length === e.segs.length + 1 && eq(e.segs, segs.slice(0, -1))) {
       return e.except.includes(segs[segs.length - 1]) ? { note: 'excepted', lib: e.lib, batch: e.batch } : { note: 'planned', lib: e.lib, batch: e.batch };
     }
   }
   return null;
+}
+
+/**
+ * What the services command printed, line by line: "S|name|status|start type" for a service,
+ * "P|name|count" for running processes. Anything else (a warning, an empty line) is passed over.
+ */
+export function parseServices(text) {
+  const out = [];
+  for (const line of String(text).split('\n')) {
+    const [k, name, a, b] = line.trim().split('|'); // trim: Windows line ends
+    if (k === 'S' && name) out.push({ name, status: a ?? '', startType: b ?? null });
+    if (k === 'P' && name) out.push({ name: `(process) ${name}`, status: `${a} running`, startType: null });
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ folders no library holds

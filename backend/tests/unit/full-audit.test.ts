@@ -46,6 +46,7 @@ interface Core {
   nameTwins(names: string[]): string[][];
   planEntries(plan: unknown): unknown[];
   planNote(entries: unknown[], segs: string[]): { note: string; lib: string; batch: string } | null;
+  parseServices(text: string | null | undefined): { name: string; status: string; startType: string | null }[];
   unlinked(tree: Tree, roots: number[], locKeys: string[]): { folders: { path: string; video: number; siblingLinked: boolean; wholeShare: boolean }[]; loose: { path: string; video: number }[] };
   wasRead(tree: Tree, key: string, shares: Set<string>): boolean;
   mergedAcrossFolders(rows: { key: string; path: string; title: number; section: number; episode: number | null }[]): { title: number; episodes: number; files: number }[];
@@ -151,6 +152,33 @@ describe('libraries against each other, and the plan', () => {
     expect(core.planNote(entries, ['sa7-06', 'قسم  التركي المترجم', '2027'])).toEqual({ note: 'planned', lib: 'تركي', batch: '7' });
     expect(core.planNote(entries, ['SA7-02', 'كل جديد'])).toMatchObject({ note: 'planned' });
     expect(core.planNote(entries, ['sa7-06', 'قسم التركي المترجم', 'وادي الذئاب', 'مترجم'])).toBeNull();
+  });
+
+  it('the plan names a folder without the lengthening sign and the extra spaces the NAS has (as the batch script does)', () => {
+    // real case, 2026-12-04: batch 9 names the television programmes folder plainly; on the NAS it is lengthened and has three spaces
+    const entries = core.planEntries({ batches: { '9': [{ name: 'البرامج التلفزيونية', type: 'tvshows', paths: [{ each: 'sa7-05/SA7/sa7/البرأمج التلفزيونية' }, 'sa7-05/SA7/sa7/Youtube'] }] } });
+    expect(core.planNote(entries, ['sa7-05', 'SA7', 'sa7', 'البـرأمـــج   التلفزيونية', 'منوعات'])).toEqual({ note: 'planned', lib: 'البرامج التلفزيونية', batch: '9' });
+    expect(core.planNote(entries, ['sa7-05', 'SA7', 'sa7', 'YOUTUBE'])).toMatchObject({ note: 'planned' });
+    // none of its folders is linked yet, so the audit names the folder itself: still the plan's
+    expect(core.planNote(entries, ['sa7-05', 'SA7', 'sa7', 'البـرأمـــج   التلفزيونية'])).toEqual({ note: 'planned', lib: 'البرامج التلفزيونية', batch: '9' });
+    expect(core.planNote(entries, ['sa7-05', 'SA7', 'sa7', 'البـرأمـــج   التلفزيونية', 'منوعات', 'أعمق'])).toBeNull();
+    expect(core.planNote(entries, ['sa7-05', 'SA7', 'sa7', 'برامج الكمبيوتر', 'منوعات'])).toBeNull();
+  });
+
+  it('the services command: its lines are read, and whatever else PowerShell prints is passed over', () => {
+    const text = 'S|Sa7Backend|Running|Automatic\r\nS|JellyfinServer|Stopped|Manual\r\n\r\nWARNING: something\r\nP|nginx|2\r\nS|\r\nP\r\n';
+    expect(core.parseServices(text)).toEqual([
+      { name: 'Sa7Backend', status: 'Running', startType: 'Automatic' },
+      { name: 'JellyfinServer', status: 'Stopped', startType: 'Manual' },
+      { name: '(process) nginx', status: '2 running', startType: null },
+    ]);
+    expect(core.parseServices('')).toEqual([]);
+    expect(core.parseServices('S|Sa7Nginx|Running|Automatic\nP|ffmpeg|1\n')).toEqual([
+      { name: 'Sa7Nginx', status: 'Running', startType: 'Automatic' },
+      { name: '(process) ffmpeg', status: '1 running', startType: null },
+    ]);
+    expect(core.parseServices(null)).toEqual([]);
+    expect(core.parseServices('S|Sa7Live|Running')).toEqual([{ name: 'Sa7Live', status: 'Running', startType: null }]);
   });
 });
 
