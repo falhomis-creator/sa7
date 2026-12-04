@@ -2,7 +2,7 @@
 // who plays now (stats/now.ts), nginx's access log (stats/nginxLog.ts), and the numbers of a range
 // (stats/dashboard.ts) behind GET /api/admin/stats.
 
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { LightMyRequestResponse } from 'fastify';
@@ -263,6 +263,37 @@ describe('AccessLog', () => {
     const log = make();
     await log.poll();
     expect(log.rejections.sum('2000-01-01').stream).toBe(1);
+  });
+
+  it('at start, the copies turned by the daily upkeep (T114) in the last 31 days too, each once (ل6)', async () => {
+    const at = (d: string) => `2026-${d}T12:00:00+03:00`;
+    writeFileSync(path.join(dir, 'access.log-2026-10-30'), line({ status: 429, at: at('10-30') })); // read, then pruned: too old
+    writeFileSync(path.join(dir, 'access.log-2026-11-28'), line({ status: 429, at: at('11-28') }));
+    writeFileSync(path.join(dir, 'access.log-2026-11-28-2'), line({ status: 429, at: at('11-28') }) + line({ status: 429, at: at('11-28'), path: '/dl/a/b' }));
+    writeFileSync(path.join(dir, 'error.log-2026-11-29'), line({ status: 429, at: at('11-29') })); // not the access log
+    writeFileSync(path.join(dir, 'access.log.1'), line({ status: 429, at: at('11-29') })); // not a name the upkeep gives
+    writeFileSync(path.join(dir, 'access.log-2026-11-29.bak'), line({ status: 429, at: at('11-29') })); // nor this
+    writeFileSync(file, line({ status: 429 }));
+    const log = make();
+    await log.poll();
+    await log.poll();
+    expect(log.rejections.sum('2026-11-01')).toMatchObject({ stream: 3, download: 1 });
+  });
+
+  it('turned while running: the end of the old file from its new name, then the new file from its start (ل6)', async () => {
+    const activity = new Activity({ now: () => ms });
+    activity.seen('play', '10.9.67.3', rid(7));
+    writeFileSync(file, line({ status: 429 }));
+    const log = make({ activity });
+    await log.poll();
+    appendFileSync(file, line({ status: 429 }) + line({ id: rid(7), status: 200 })); // written before the turn, not read yet
+    renameSync(file, path.join(dir, 'access.log-2026-12-01'));
+    writeFileSync(file, line({ status: 429, path: '/dl/a/b' }));
+    await log.poll();
+    expect(log.rejections.sum('2026-12-01')).toMatchObject({ stream: 2, download: 1 });
+    expect(activity.openCount).toBe(0);
+    await log.poll();
+    expect(log.rejections.sum('2026-12-01')).toMatchObject({ stream: 2, download: 1 });
   });
 
   it('two reads at once are one read', async () => {

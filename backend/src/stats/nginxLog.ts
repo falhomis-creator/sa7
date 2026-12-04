@@ -6,9 +6,11 @@
 //     limit_conn (deploy/nginx/nginx.conf). Counted per Yemen day, per path and per address.
 //   - the end of a request: the line carries $request_id last, the same id the backend got in
 //     X-Sa7-Request, so Activity (stats/now.ts) knows the file answer is over.
-// The whole file is read when the backend starts, then what was added every 10 seconds (nginx
-// writes its buffer every 10 seconds: flush=10s). A file shorter than what was read was rotated or
-// emptied: it is read again from its start. The counts live in memory only (decision ن6).
+// The whole file is read when the backend starts, with the copies the daily upkeep turned in the last
+// KEEP_DAYS days (T114, decision ل6), then what was added every 10 seconds (nginx writes its buffer
+// every 10 seconds: flush=10s). A new file in its place (turned) is read from its start, after the
+// end of the old one from its new name; a file shorter than what was read (emptied) is read again
+// from its start. The counts live in memory only (decision ن6).
 //
 // Line (log_format sa7):
 //   10.9.67.3 [2026-12-04T03:00:00+03:00] "GET /s/AbC123~/x.mp4" 206 1048576 12.004 "UA" 5f0e…(32 hex)
@@ -17,7 +19,8 @@
 // (log_format escape=default), so a line cut between two reads is plain text either side.
 // Days older than KEEP_DAYS are dropped after each read (prune), whatever the file still holds.
 
-import { open, stat } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { yemenClock } from '../jellyfin/schedule.js';
 import type { Activity } from './now.js';
 
@@ -47,6 +50,9 @@ export function pathKind(path: string): 'stream' | 'download' | null {
   if (path.startsWith('/dl/')) return 'download';
   return null;
 }
+
+/** A copy turned by the daily upkeep (T114, upkeep/daily.ts): access.log-2026-12-04, access.log-2026-12-04-2. */
+const ROTATED = /^access\.log-\d{4}-\d{2}-\d{2}(?:-\d+)?$/;
 
 /** Days kept in memory: the longest range of the dashboard and one more. */
 export const KEEP_DAYS = 31;
@@ -127,6 +133,7 @@ export class AccessLog {
   private running: Promise<void> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private lastError: string | null = null;
+  private started = false;
 
   constructor(o: AccessLogOptions) {
     this.o = o;
@@ -160,29 +167,66 @@ export class AccessLog {
     // the counts stay: the lines of the old file happened, and the new file holds only new ones
   }
 
+  /** Reads [from, to) of a file into take(). Returns where it stopped. */
+  private async readRange(file: string, from: number, to: number): Promise<number> {
+    let at = from;
+    const fh = await open(file, 'r');
+    try {
+      const buf = Buffer.alloc(CHUNK);
+      while (at < to) {
+        const { bytesRead } = await fh.read(buf, 0, Math.min(CHUNK, to - at), at);
+        if (bytesRead === 0) break;
+        at += bytesRead;
+        this.take(buf.toString('latin1', 0, bytesRead));
+      }
+    } finally {
+      await fh.close();
+    }
+    return at;
+  }
+
+  /**
+   * The turned copies beside the log (T114: access.log-<Yemen date>), with their sizes. In no
+   * particular order: the counts add up the same. The upkeep deletes them after 30 days, and
+   * days older than KEEP_DAYS are pruned after the read.
+   */
+  private async rotated(file: string): Promise<{ path: string; ino: number; size: number }[]> {
+    const dir = path.dirname(file);
+    const out: { path: string; ino: number; size: number }[] = [];
+    for (const name of await readdir(dir)) {
+      if (!ROTATED.test(name)) continue;
+      const st = await stat(path.join(dir, name));
+      out.push({ path: path.join(dir, name), ino: Number(st.ino), size: st.size });
+    }
+    return out;
+  }
+
   private async read(): Promise<void> {
     const file = this.o.file;
     if (!file) return;
     try {
-      const st = await stat(file);
-      // rotated (a new file in its place) or emptied: from the start again
-      const ino = Number(st.ino);
-      if (st.size < this.offset || (this.ino !== -1 && ino !== 0 && ino !== this.ino)) this.restart();
-      this.ino = ino;
-      if (st.size > this.offset) {
-        const fh = await open(file, 'r');
-        try {
-          const buf = Buffer.alloc(CHUNK);
-          while (this.offset < st.size) {
-            const { bytesRead } = await fh.read(buf, 0, Math.min(CHUNK, st.size - this.offset), this.offset);
-            if (bytesRead === 0) break;
-            this.offset += bytesRead;
-            this.take(buf.toString('latin1', 0, bytesRead));
-          }
-        } finally {
-          await fh.close();
+      // once, when the backend starts: the copies turned by the daily upkeep, for the refusals of
+      // 7 and 30 days (decision ل6)
+      if (!this.started) {
+        this.started = true;
+        for (const r of await this.rotated(file)) {
+          this.carry = '';
+          await this.readRange(r.path, 0, r.size);
         }
+        this.carry = '';
       }
+      const st = await stat(file);
+      const ino = Number(st.ino);
+      const replaced = this.ino !== -1 && ino !== 0 && ino !== this.ino;
+      if (replaced) {
+        // turned: what nginx wrote into the old file after the last read is read from its new name
+        const old = (await this.rotated(file)).find((r) => r.ino === this.ino);
+        if (old && old.size > this.offset) await this.readRange(old.path, this.offset, old.size);
+      }
+      // turned (a new file in its place) or emptied: from the start again
+      if (replaced || st.size < this.offset) this.restart();
+      this.ino = ino;
+      if (st.size > this.offset) this.offset = await this.readRange(file, this.offset, st.size);
       this.lastOkAt = this.now();
       this.lastError = null;
       this.rejections.prune(yemenClock(this.now() - (KEEP_DAYS - 1) * 86_400_000).day);
