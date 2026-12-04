@@ -239,6 +239,7 @@ Start-Service Sa7Backend
 | «النسخة الاحتياطية متأخرة» | `logs\maintenance\<اليوم>.log`: هل القرص `F:` موجود؟ وهل فيه مساحة؟ ثم `Start-ScheduledTask -TaskName Sa7Maintenance`. |
 | «سجل Nginx غير مقروء» في الإحصاءات | هل يوجد `C:\Sa7Portal\nginx\logs\access.log`؟ أعد تشغيل `Sa7Nginx` ثم `Sa7Backend`. |
 | بعد نشر: شيء كان يعمل لم يعد يعمل | `deploy\rollback.ps1`، ثم أرسل `logs\deploy.txt`. |
+| أقسام ناقصة، أو أعمال على الـ NAS لا تظهر في البوابة | الفحص الشامل (قراءة فقط): `node deploy\verify\full-audit.mjs`، وتقريره في `logs\verify\full-audit.md`. لقسم واحد: `--library="اسم المكتبة"`. |
 | السيرفر أُعيد تشغيله | كل الخدمات تعود خلال 3 دقائق دون تدخل (SC-009). إن لم تعد: `service-diagnose.ps1`. |
 
 **السجلات:**
