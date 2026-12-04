@@ -32,6 +32,8 @@ export interface Line {
   status: Status;
   name: string;
   detail?: string;
+  /** The folder of a whole backup, on its PASS line (upkeep/status.ts keeps it). */
+  path?: string;
 }
 
 export interface UpkeepOptions {
@@ -181,7 +183,7 @@ export function backup(o: UpkeepOptions, lines: Line[]): boolean {
     renameSync(partial, final);
     partial = null;
     const total = files.reduce((n, f) => n + f.bytes, 0);
-    lines.push({ status: 'PASS', name: 'database backup', detail: `${final} (${mb(total)}, schema ${version}, ${files.length} files, check ok)` });
+    lines.push({ status: 'PASS', name: 'database backup', detail: `${final} (${mb(total)}, schema ${version}, ${files.length} files, check ok)`, path: final });
     return true;
   } catch (e) {
     if (partial) rmSync(partial, { recursive: true, force: true });

@@ -807,7 +807,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 |---|---|---|
 | `POST /api/admin/login` | `{ "username", "password" }` | `200 { "username" }` + الكوكي. `401 BAD_CREDENTIALS` (رسالة واحدة للاسم أو الكلمة الخاطئين). `423 LOCKED` مع `Retry-After` بعد 5 محاولات فاشلة (القفل 15 دقيقة). |
 | `POST /api/admin/logout` | — | `204` |
-| `GET /api/admin/me` | — | `{ "username", "alerts": { "reports": 0, "requests": 0, "channelsDown": 0, "pendingSections": 1 } }`. العدادات لرأس اللوحة (T097)؛ ما لم تُبنَ قصته بعد يبقى `0`. `channelsDown` (T080): عدد القنوات التي توقفت ولم يقل المدير بعدُ إنه اطّلع عليها. |
+| `GET /api/admin/me` | — | `{ "username", "alerts": { "reports": 0, "requests": 0, "channelsDown": 0, "pendingSections": 1 } }`. العدادات لرأس اللوحة (T097)؛ ما لم تُبنَ قصته بعد يبقى `0`. `channelsDown` (T080): عدد القنوات التي توقفت ولم يقل المدير بعدُ إنه اطّلع عليها. *(T114، ل8 في `data-model.md`)* و`backup`: `null` ما دامت نسخة احتياطية نجحت في آخر 48 ساعة، وإلا `{ "lastOkAt", "lastRunAt", "lastError" }` (كلها قد تكون `null`: لم تعمل المهمة قط) من `data\upkeep-status.json`، فيظهر «النسخة الاحتياطية متأخرة» أول «ما ينتظرك» بالأحمر، بلا صفحة تُفتح، ويزيد عنوان التبويب واحداً. |
 
 **قرارات T067** (اعتُمدت 2026-12-02، ويثبّتها `backend/tests/unit/admin-auth.test.ts`):
 

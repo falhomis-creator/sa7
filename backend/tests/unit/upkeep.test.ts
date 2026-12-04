@@ -7,8 +7,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setPassword } from '../../src/admin/auth.js';
+import { buildApp } from '../../src/app.js';
 import { openDatabase } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
+import { BACKUP_LATE_MS, backupAlert, STATUS_FILE, writeStatus } from '../../src/upkeep/status.js';
 import { backup, firstKeptDay, quickCheck, rotateLogs, runUpkeep, SPARE_BYTES, yemenStamp, type Line, type UpkeepOptions } from '../../src/upkeep/daily.js';
 
 const NOW = Date.parse('2026-12-04T02:30:00Z'); // 05:30 in Yemen
@@ -241,5 +244,84 @@ describe('4. the whole run', () => {
     reopenCode = 1;
     write('portal/nginx/logs/access.log', 'a\n');
     expect(runUpkeep(o).result).toBe('WARN');
+  });
+});
+
+describe('5. the status for /admin (ل8, as the owner changed it)', () => {
+  const H = 3600_000;
+  const data = () => path.join(o.root, 'data');
+  const read = () => JSON.parse(readFileSync(path.join(data(), STATUS_FILE), 'utf8'));
+
+  it('a run writes when, how, the last whole backup and its folder; a failed one keeps the last success', () => {
+    const r = runUpkeep(o);
+    writeStatus(data(), NOW, r.result, r.lines);
+    expect(read()).toEqual({ lastRunAt: '2026-12-04T02:30:00.000Z', lastResult: 'OK', lastOkAt: '2026-12-04T02:30:00.000Z', lastBackup: path.join(o.backupDir, '2026-12-04_0530'), lastError: null });
+    const next = NOW + 24 * H;
+    const f = runUpkeep({ ...o, nowMs: next, freeBytes: () => 0 });
+    writeStatus(data(), next, f.result, f.lines);
+    expect(read()).toMatchObject({ lastRunAt: '2026-12-05T02:30:00.000Z', lastResult: 'FAILED', lastOkAt: '2026-12-04T02:30:00.000Z', lastBackup: path.join(o.backupDir, '2026-12-04_0530') });
+    expect(read().lastError).toMatch(/^database backup: .* MB free on .* MB needed$/);
+    expect(readdirSync(data()).filter((n) => n.startsWith(STATUS_FILE))).toEqual([STATUS_FILE]); // no .tmp left
+  });
+
+  it('a WARN from the logs alone is still a whole backup', () => {
+    reopenCode = 1;
+    write('portal/nginx/logs/access.log', 'a\n');
+    const r = runUpkeep(o);
+    expect(writeStatus(data(), NOW, r.result, r.lines)).toMatchObject({ lastResult: 'WARN', lastOkAt: '2026-12-04T02:30:00.000Z', lastError: null });
+  });
+
+  it('the alert: none for 48 hours after a whole backup, then the last success and the last error', () => {
+    const r = runUpkeep(o);
+    writeStatus(data(), NOW, r.result, r.lines);
+    expect(backupAlert(data(), NOW + BACKUP_LATE_MS)).toBeNull();
+    const f = runUpkeep({ ...o, nowMs: NOW + 47 * H, freeBytes: () => 0 });
+    writeStatus(data(), NOW + 47 * H, f.result, f.lines);
+    expect(backupAlert(data(), NOW + BACKUP_LATE_MS)).toBeNull();
+    expect(backupAlert(data(), NOW + BACKUP_LATE_MS + 1)).toEqual({ lastOkAt: '2026-12-04T02:30:00.000Z', lastRunAt: '2026-12-06T01:30:00.000Z', lastError: read().lastError });
+  });
+
+  it('never run: an alert with nothing known; a file nobody can read: said so', () => {
+    expect(backupAlert(data(), NOW)).toEqual({ lastOkAt: null, lastRunAt: null, lastError: null });
+    writeFileSync(path.join(data(), STATUS_FILE), '{ not json');
+    expect(backupAlert(data(), NOW)).toEqual({ lastOkAt: null, lastRunAt: null, lastError: `${STATUS_FILE} cannot be read` });
+    // and the next run writes it anew
+    const r = runUpkeep(o);
+    writeStatus(data(), NOW, r.result, r.lines);
+    expect(backupAlert(data(), NOW)).toBeNull();
+  });
+
+  it('a run that never backed up (no database yet): no success to show', () => {
+    rmSync(o.dbFile);
+    const r = runUpkeep(o);
+    writeStatus(data(), NOW, r.result, r.lines);
+    expect(backupAlert(data(), NOW)).toEqual({ lastOkAt: null, lastRunAt: '2026-12-04T02:30:00.000Z', lastError: null });
+  });
+
+  it('GET /api/admin/me carries it: backup null while recent, the alert when late', async () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    setPassword(db, 'fares', 'a-long-password-1', NOW);
+    let clock = NOW;
+    const app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock, backupAlert: () => backupAlert(data(), clock) } });
+    // signed in again each time: two days later the session has ended
+    const me = async () => {
+      const login = await app.inject({ method: 'POST', url: '/api/admin/login', remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { username: 'fares', password: 'a-long-password-1' } });
+      const cookie = String(login.headers['set-cookie']).split(';')[0] as string;
+      return (await app.inject({ url: '/api/admin/me', remoteAddress: '127.0.0.1', headers: { cookie } })).json() as { backup: unknown };
+    };
+    expect((await me()).backup).toEqual({ lastOkAt: null, lastRunAt: null, lastError: null });
+    const r = runUpkeep(o);
+    writeStatus(data(), NOW, r.result, r.lines);
+    expect((await me()).backup).toBeNull();
+    clock = NOW + BACKUP_LATE_MS + 60_000;
+    expect((await me()).backup).toMatchObject({ lastOkAt: '2026-12-04T02:30:00.000Z' });
+    await app.close();
+    // a backend without the reader (tests, development): null
+    const plain = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock } });
+    const c2 = String((await plain.inject({ method: 'POST', url: '/api/admin/login', remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { username: 'fares', password: 'a-long-password-1' } })).headers['set-cookie']).split(';')[0] as string;
+    expect(((await plain.inject({ url: '/api/admin/me', remoteAddress: '127.0.0.1', headers: { cookie: c2 } })).json() as { backup: unknown }).backup).toBeNull();
+    await plain.close();
+    db.close();
   });
 });

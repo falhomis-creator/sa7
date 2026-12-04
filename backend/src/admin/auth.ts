@@ -25,6 +25,7 @@ import { AppError } from '../lib/errors.js';
 import { openAlerts } from '../live/health.js';
 import { currentValue } from '../settings/save.js';
 import { openReportTitles } from '../community/reports.js';
+import type { BackupAlert } from '../upkeep/status.js';
 
 export const COOKIE = 'sa7_admin';
 export const MAX_FAILED = 5;
@@ -228,6 +229,8 @@ declare module 'fastify' {
 export interface AdminDeps {
   db: Db;
   now?: () => number;
+  /** T114 (ل8): the backup is late (upkeep/status.ts). Without it /api/admin/me says backup: null. */
+  backupAlert?: () => BackupAlert | null;
 }
 
 const ADMIN = /^\/api\/admin(\/|$)/;
@@ -293,6 +296,8 @@ export function adminAuthRoutes(app: FastifyInstance, d: AdminDeps): void {
     // channelsDown: channels that stopped and that the owner has not said he saw yet (T080).
     const maintenance = currentValue(d.db, 'maintenance.enabled') === true; // the header shows it (T072)
     const requests = (d.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE status = 'new' AND merged_into IS NULL").get() as { n: number }).n;
-    return { username: req.admin?.username, maintenance, alerts: { reports: openReportTitles(d.db), requests, channelsDown: openAlerts(d.db), pendingSections: pending } };
+    // backup: null while a backup succeeded in the last 48 hours (T114, decision ل8)
+    const backup = d.backupAlert?.() ?? null;
+    return { username: req.admin?.username, maintenance, backup, alerts: { reports: openReportTitles(d.db), requests, channelsDown: openAlerts(d.db), pendingSections: pending } };
   });
 }

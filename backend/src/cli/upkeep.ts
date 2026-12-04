@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { resolvePaths } from '../config.js';
 import { nginxArgs, nginxExe } from '../nginx/apply.js';
 import { runUpkeep } from '../upkeep/daily.js';
+import { STATUS_FILE, writeStatus } from '../upkeep/status.js';
 
 const DEFAULT_BACKUP_DIR = 'F:\\Sa7Backup';
 const DEFAULT_KEEP_DAYS = 30;
@@ -22,7 +23,7 @@ if (!/^\d{1,3}$/.test(keepRaw) || Number(keepRaw) < 1 || Number(keepRaw) > 365) 
   process.exit(1);
 }
 const paths = resolvePaths();
-const { lines, result } = runUpkeep({
+const { lines, result: ran } = runUpkeep({
   root: paths.root,
   dbFile: paths.db,
   backupDir: arg('backup-dir') ?? DEFAULT_BACKUP_DIR,
@@ -35,6 +36,14 @@ const { lines, result } = runUpkeep({
     return { code: r.status ?? 1, output: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? r.error.message : ''}` };
   },
 });
+let result = ran;
+// for the alert of /admin (decision ل8): written before the lines, so a failure to write is printed too
+try {
+  writeStatus(paths.data, Date.now(), result, lines);
+} catch (e) {
+  lines.push({ status: 'WARN', name: 'status for /admin', detail: `${STATUS_FILE} not written: ${e instanceof Error ? e.message : String(e)}` });
+  if (result === 'OK') result = 'WARN';
+}
 for (const l of lines) console.log(`[${l.status.padEnd(4)}] ${l.name}${l.detail ? ` - ${l.detail}` : ''}`);
 console.log(`RESULT upkeep: ${result}`);
 process.exitCode = result === 'FAILED' ? 1 : 0;

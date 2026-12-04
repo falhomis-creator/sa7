@@ -9,22 +9,23 @@
 //   - a report or request that arrives while the panel is open is said once (a polite live region,
 //     for a screen reader too) and its chip stands out until its page is opened
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { counted, DAYS } from '../lib/format';
 import { Link, useLocation } from 'react-router';
 import type { AdminMe } from './api';
 
 export const ME_EVERY_MS = 10_000;
 
-export type AlertKey = 'channelsDown' | 'reports' | 'requests' | 'pendingSections';
+export type AlertKey = 'backup' | 'channelsDown' | 'reports' | 'requests' | 'pendingSections';
 export interface Alert {
   key: AlertKey;
-  /** The admin page it belongs to, under /admin. */
-  page: string;
+  /** The admin page it belongs to, under /admin; null: none (the backup is done on the server). */
+  page: string | null;
   count: number;
   /** The chip in the header. */
   chip: string;
   /** The line on the overview. */
-  line: string;
+  line: ReactNode;
   /** Read by a screen reader with the chip (the chip itself is short). */
   label: string;
   tone: 'danger' | 'warn' | 'info';
@@ -32,10 +33,57 @@ export interface Alert {
 
 const many = (n: number, one: string, two: string, few: string, more: string) => (n === 1 ? one : n === 2 ? two : n <= 10 ? `${n} ${few}` : `${n} ${more}`);
 
+/** "2026-12-04 05:30" in Yemen time, left to right (no direction marks in the text). */
+const when = (iso: string) => <bdi dir="ltr">{new Date(Date.parse(iso) + 3 * 3600_000).toISOString().slice(0, 16).replace('T', ' ')}</bdi>;
+const UPKEEP_LOGS = 'C:\\Sa7Portal\\logs\\maintenance';
+
+/** T114 (ل8): what the owner reads when no backup succeeded for two days. */
+function backupLine(b: NonNullable<AdminMe['backup']>, nowMs: number): ReactNode {
+  const log = (
+    <>
+      {' '}السجل في <bdi dir="ltr">{UPKEEP_LOGS}</bdi>.
+    </>
+  );
+  const error = b.lastError && (
+    <>
+      {' '}آخر محاولة ({b.lastRunAt ? when(b.lastRunAt) : 'وقتها غير معروف'}): <bdi dir="ltr">{b.lastError}</bdi>.
+    </>
+  );
+  if (b.lastOkAt) {
+    const days = Math.floor((nowMs - Date.parse(b.lastOkAt)) / 86_400_000); // two or more: the backend says late after 48 hours
+    return (
+      <>
+        لم تنجح نسخة احتياطية منذ {counted(days, DAYS)}: آخر نسخة ناجحة {when(b.lastOkAt)}.{error}
+        {log}
+      </>
+    );
+  }
+  if (b.lastRunAt)
+    return (
+      <>
+        لم تنجح أي نسخة احتياطية بعد.{error}
+        {log}
+      </>
+    );
+  if (b.lastError)
+    return (
+      <>
+        تعذّرت قراءة حالة النسخ الاحتياطي: <bdi dir="ltr">{b.lastError}</bdi>.
+      </>
+    );
+  return (
+    <>
+      لا نسخة احتياطية مسجّلة: المهمة <bdi dir="ltr">Sa7Maintenance</bdi> لم تعمل بعد. تُسجَّل على السيرفر بـ<bdi dir="ltr">deploy\maintenance.ps1 -Install</bdi>.
+    </>
+  );
+}
+
 /** What waits, the most urgent first; nothing for a count of 0. */
-export function alertsOf(me: AdminMe): Alert[] {
+export function alertsOf(me: AdminMe, nowMs: number = Date.now()): Alert[] {
   const a = me.alerts;
   const out: Alert[] = [];
+  if (me.backup)
+    out.push({ key: 'backup', page: null, count: 1, tone: 'danger', chip: 'النسخة الاحتياطية متأخرة', label: 'النسخة الاحتياطية متأخرة: لم تنجح نسخة منذ يومين', line: backupLine(me.backup, nowMs) });
   if (a.channelsDown > 0)
     out.push({ key: 'channelsDown', page: 'channels', count: a.channelsDown, tone: 'danger', chip: `قنوات توقفت: ${a.channelsDown}`, label: `قنوات توقفت: ${a.channelsDown}`, line: `${many(a.channelsDown, 'قناة مباشرة توقفت', 'قناتان مباشرتان توقفتا', 'قنوات مباشرة توقفت', 'قناة مباشرة توقفت')} ولم تطّلع عليها بعد.` });
   if (a.reports > 0)
@@ -93,7 +141,12 @@ export function HeaderAlerts({ me }: { me: AdminMe }) {
           الصيانة مفعّلة
         </Link>
       )}
-      {alertsOf(me).map((a) => (
+      {alertsOf(me).map((a) =>
+        a.page === null ? (
+          <span key={a.key} aria-label={a.label} title={a.label} className={`shrink-0 rounded-full px-3 py-1 text-sm ${TONE[a.tone]}`}>
+            {a.chip}
+          </span>
+        ) : (
         <Link
           key={a.key}
           to={`/admin/${a.page}`}
@@ -103,7 +156,8 @@ export function HeaderAlerts({ me }: { me: AdminMe }) {
         >
           {a.chip}
         </Link>
-      ))}
+        ),
+      )}
       {/* not role="status": the pages have their own messages with that role */}
       <div aria-live="polite" className="sr-only" data-testid="arrivals">
         {said}
@@ -118,11 +172,16 @@ export function OverviewAlerts({ me }: { me: AdminMe }) {
   return (
     <ul className="space-y-2" aria-label="ما ينتظرك">
       {list.map((a) => (
-        <li key={a.key} role={a.key === 'channelsDown' ? 'alert' : 'status'} className={`rounded-lg px-4 py-3 text-sm ${TONE[a.tone]}`}>
-          {a.line}{' '}
-          <Link to={`/admin/${a.page}`} className="underline underline-offset-4">
-            افتح الصفحة
-          </Link>
+        <li key={a.key} role={a.key === 'channelsDown' || a.key === 'backup' ? 'alert' : 'status'} className={`rounded-lg px-4 py-3 text-sm ${TONE[a.tone]}`}>
+          {a.line}
+          {a.page !== null && (
+            <>
+              {' '}
+              <Link to={`/admin/${a.page}`} className="underline underline-offset-4">
+                افتح الصفحة
+              </Link>
+            </>
+          )}
         </li>
       ))}
     </ul>

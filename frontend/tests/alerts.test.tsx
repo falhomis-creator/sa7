@@ -1,6 +1,6 @@
 // T097 — What waits for the owner, at the top of every admin page (FR-1203, SC-011).
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { alertsOf, countFor, ME_EVERY_MS, titleWith } from '../src/admin/Alerts';
@@ -105,6 +105,54 @@ describe('the header, the menu, the overview', () => {
     await act(async () => void (await vi.advanceTimersByTimeAsync(ME_EVERY_MS + 100)));
     expect((await screen.findByRole('link', { name: 'أعمال عليها بلاغات مفتوحة: 2' })).dataset.fresh).toBe('true');
   }, 20_000);
+});
+
+describe('the backup is late (T114, ل8)', () => {
+  const NOW = Date.parse('2026-12-08T06:00:00Z');
+  const late = (b: NonNullable<AdminMe['backup']>) => ({ ...me(), backup: b });
+  const text = (b: NonNullable<AdminMe['backup']>) => {
+    render(<>{alertsOf(late(b), NOW)[0]?.line}</>);
+    return document.body.textContent;
+  };
+
+  it('first of all, red, without a page to open: a chip in the header, a line above the statistics, one more in the title', async () => {
+    current = { ...me({ reports: 1 }), backup: { lastOkAt: '2026-12-04T02:30:00.000Z', lastRunAt: '2026-12-06T02:30:00.000Z', lastError: 'database backup: the drive F:\\ is not there' } };
+    open();
+    const chip = await screen.findByLabelText('النسخة الاحتياطية متأخرة: لم تنجح نسخة منذ يومين');
+    expect(chip.tagName).toBe('SPAN');
+    expect(within(header()).getAllByRole('link').map((a) => a.textContent)).not.toContain('النسخة الاحتياطية متأخرة');
+    const items = [...(await screen.findByRole('list', { name: 'ما ينتظرك' })).querySelectorAll('li')];
+    expect(items[0]?.getAttribute('role')).toBe('alert');
+    expect(items[0]?.querySelector('a')).toBeNull();
+    expect(items[0]?.textContent).toContain('آخر محاولة');
+    expect(items[1]?.textContent).toContain('افتح الصفحة');
+    await waitFor(() => expect(document.title).toBe('(2) لوحة الإدارة - استراحة نت صح'));
+    expect(alertsOf(current).map((a) => a.key)).toEqual(['backup', 'reports']);
+  });
+
+  it('the last success, how long ago, the last error and where the log is', () => {
+    expect(text({ lastOkAt: '2026-12-04T02:30:00.000Z', lastRunAt: '2026-12-07T02:30:00.000Z', lastError: 'database backup: 10.0 MB free on F:\\, 900.0 MB needed' })).toBe(
+      'لم تنجح نسخة احتياطية منذ 4 أيام: آخر نسخة ناجحة 2026-12-04 05:30. آخر محاولة (2026-12-07 05:30): database backup: 10.0 MB free on F:\\, 900.0 MB needed. السجل في C:\\Sa7Portal\\logs\\maintenance.',
+    );
+  });
+
+  it('two days exactly says "يومين"; no error: no line of the last try', () => {
+    expect(text({ lastOkAt: '2026-12-06T05:00:00.000Z', lastRunAt: '2026-12-06T05:00:00.000Z', lastError: null })).toMatch(/^لم تنجح نسخة احتياطية منذ يومين: آخر نسخة ناجحة .*\. السجل في /);
+    expect(document.body.textContent).not.toContain('آخر محاولة');
+  });
+
+  it('ran but never succeeded; never ran; a status nobody can read', () => {
+    expect(text({ lastOkAt: null, lastRunAt: '2026-12-07T02:30:00.000Z', lastError: 'database backup: x' })).toMatch(/^لم تنجح أي نسخة احتياطية بعد\. آخر محاولة \(.*\): database backup: x\. السجل في /);
+    cleanup();
+    expect(text({ lastOkAt: null, lastRunAt: null, lastError: null })).toBe('لا نسخة احتياطية مسجّلة: المهمة Sa7Maintenance لم تعمل بعد. تُسجَّل على السيرفر بـdeploy\\maintenance.ps1 -Install.');
+    cleanup();
+    expect(text({ lastOkAt: null, lastRunAt: null, lastError: 'upkeep-status.json cannot be read' })).toBe('تعذّرت قراءة حالة النسخ الاحتياطي: upkeep-status.json cannot be read.');
+  });
+
+  it('no alert while the backup is recent (backup: null) or from a backend that does not say', () => {
+    expect(alertsOf({ ...me(), backup: null })).toEqual([]);
+    expect(alertsOf(me())).toEqual([]);
+  });
 });
 
 describe('helpers', () => {

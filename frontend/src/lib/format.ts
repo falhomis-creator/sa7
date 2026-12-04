@@ -47,6 +47,7 @@ export const HOURS: CountForms = { one: 'ساعة', two: 'ساعتان', few: '�
 export const MINUTES: CountForms = { one: 'دقيقة', two: 'دقيقتان', few: 'دقائق', many: 'دقيقة', unit: 'دقيقة', none: '' };
 export const RESULTS: CountForms = { one: 'نتيجة واحدة', two: 'نتيجتان', few: 'نتائج', many: 'نتيجة', unit: 'نتيجة', none: 'لا نتائج' };
 export const EPISODES: CountForms = { one: 'حلقة واحدة', two: 'حلقتان', few: 'حلقات', many: 'حلقة', unit: 'حلقة', none: 'لا حلقات' };
+export const DAYS: CountForms = { one: 'يوم واحد', two: 'يومين', few: 'أيام', many: 'يوماً', unit: 'يوم', none: '' };
 export const DEVICES: CountForms = { one: 'جهاز واحد', two: 'جهازان', few: 'أجهزة', many: 'جهازاً', unit: 'جهاز', none: 'لا أجهزة' };
 export const TIMES: CountForms = { one: 'مرة واحدة', two: 'مرتان', few: 'مرات', many: 'مرة', unit: 'مرة', none: 'لا مرات' };
 

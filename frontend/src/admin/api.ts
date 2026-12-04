@@ -19,6 +19,8 @@ export interface AdminMe {
   username: string;
   /** maintenance.enabled (T072): the header says so while subscribers see the maintenance page. */
   maintenance?: boolean;
+  /** T114 (ل8): null while a backup succeeded in the last 48 hours; the alert otherwise. */
+  backup?: { lastOkAt: string | null; lastRunAt: string | null; lastError: string | null } | null;
   alerts: { reports: number; requests: number; channelsDown: number; pendingSections: number };
 }
 

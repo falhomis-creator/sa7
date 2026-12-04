@@ -31,6 +31,7 @@ import { liveDirOf } from './live/channels.js';
 import { LiveHealth } from './live/health.js';
 import { MatchScheduler } from './matches/scheduler.js';
 import { FootballDataProvider } from './matches/providers/footballData.js';
+import { backupAlert } from './upkeep/status.js';
 
 export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
@@ -82,6 +83,8 @@ export async function main(): Promise<FastifyInstance> {
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
       // T101: "تحديث الآن" on the matches page is the scheduler's own fetch
       matches: { providers: matchProvider ? [matchProvider.id] : [], ...(matches ? { refresh: () => matches.refresh() } : {}) },
+      // T114 (ل8): the alert of /admin when no backup succeeded for two days (data\upkeep-status.json)
+      admin: { backupAlert: () => backupAlert(config.paths.data, Date.now()) },
       // T113: "now" and nginx's refusals on the statistics page
       accessLog: path.join(config.paths.nginxDir, 'logs', 'access.log'),
       stream: { hls: remux },
