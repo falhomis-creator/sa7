@@ -26,6 +26,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../db/db.js';
 import { yemenClock } from '../jellyfin/schedule.js';
+import { backupJellyfin, jellyfinNeed } from './jellyfin.js';
 
 export type Status = 'PASS' | 'WARN' | 'FAIL' | 'INFO';
 export interface Line {
@@ -57,6 +58,8 @@ export interface UpkeepOptions {
   driveReady?: (drive: string) => boolean;
   /** PRAGMA quick_check of the copy ('ok' when whole); injected by the tests to see a bad copy refused. */
   checkCopy?: (file: string) => string;
+  /** Jellyfin's data folder (C:\ProgramData\Jellyfin\Server), copied into the day's folder (decision ظ); null or absent: not copied. */
+  jellyfinDir?: string | null;
 }
 
 /** Settings files copied with the database, relative to the root (the ones that exist). */
@@ -140,7 +143,7 @@ export function backup(o: UpkeepOptions, lines: Line[]): boolean {
   let partial: string | null = null;
   try {
     mkdirSync(o.backupDir, { recursive: true });
-    const need = 2 * (sizeOf(o.dbFile) + sizeOf(`${o.dbFile}-wal`)) + SPARE_BYTES;
+    const need = 2 * (sizeOf(o.dbFile) + sizeOf(`${o.dbFile}-wal`)) + (o.jellyfinDir ? jellyfinNeed(o.jellyfinDir) : 0) + SPARE_BYTES;
     const free = (o.freeBytes ?? ((d) => { const s = statfsSync(d); return s.bavail * s.bsize; }))(o.backupDir);
     if (free < need) {
       lines.push({ status: 'FAIL', name: 'database backup', detail: `${mb(free)} free on ${drive}, ${mb(need)} needed` });
@@ -176,6 +179,9 @@ export function backup(o: UpkeepOptions, lines: Line[]): boolean {
       const from = path.join(o.root, rel);
       if (existsSync(from)) cpSync(from, path.join(partial, rel), { recursive: true });
     }
+
+    // Jellyfin's databases and settings (decision ظ): a failure there is its own line, and this backup stays
+    if (o.jellyfinDir) backupJellyfin(o.jellyfinDir, partial, o.checkCopy ?? quickCheck, lines);
 
     const files = listFiles(partial).sort().map((rel) => ({ path: rel.replace(/\\/g, '/'), bytes: statSync(path.join(partial as string, rel)).size, sha256: sha256(path.join(partial as string, rel)) }));
     writeFileSync(path.join(partial, 'manifest.json'), `${JSON.stringify({ createdAt: new Date(o.nowMs).toISOString(), schemaVersion: version, quickCheck: quick, files }, null, 2)}\n`);

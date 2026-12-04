@@ -13,7 +13,15 @@
     3. nginx\logs\access.log and error.log become access.log-<date> and error.log-<date>, then
        "nginx -s reopen"; turned logs older than -KeepDays days are deleted
     4. this script's own logs (logs\maintenance\<date>.log) older than -KeepDays days are deleted
-  Nothing else is ever deleted: only folders and files with exactly these names.
+  Jellyfin's own data (decision of the owner 2026-12-04):
+    - in step 1, inside the same folder of the day: jellyfin\data (each *.db as a whole copy taken
+      while Jellyfin runs, checked), jellyfin\config, jellyfin\root, jellyfin\plugins.
+      If this part fails the portal's copy of the day is kept and the run ends FAILED.
+    5. once a week, a second run of the tool brings F:\Sa7Backup\jellyfin-metadata up to date with
+       Jellyfin's metadata folder (one mirror, not one per day; files Jellyfin no longer has leave
+       the mirror). It stops itself after 90 minutes and goes on the next day.
+  Nothing else is ever deleted: only folders and files with exactly these names. Nothing is ever
+  written or deleted in Jellyfin's own folders.
 
   Restoring a backup (by hand, see quickstart.md):
     Stop-Service Sa7Backend; copy <backup>\sa7.db over data\sa7.db; delete data\sa7.db-wal and
@@ -34,6 +42,10 @@
 .PARAMETER KeepDays
   Days of backups and logs kept (default 30, decision of the owner 2026-12-04).
 
+.PARAMETER JellyfinDir
+  Jellyfin's data folder. Empty (the default): C:\ProgramData\Jellyfin\Server when it exists, or
+  JELLYFIN_DATA_DIR from .env. 'none' switches Jellyfin's part off.
+
 .PARAMETER At
   Time of the daily run for -Install (default 05:30, after the nightly sync of 04:00).
 
@@ -49,6 +61,7 @@ param(
     [string]$Root = 'C:\Sa7Portal',
     [string]$BackupDir = 'F:\Sa7Backup',
     [ValidateRange(1, 365)][int]$KeepDays = 30,
+    [string]$JellyfinDir = '',
     [ValidatePattern('^\d{2}:\d{2}$')][string]$At = '05:30'
 )
 
@@ -81,12 +94,13 @@ if ($Install) {
     $drive = $BackupDir.Substring(0, 2)
     if (-not (Test-Path ($drive + '\'))) { Write-Host "WARNING: drive $drive is not there now; the daily run will fail until it is." -ForegroundColor Yellow }
     $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -BackupDir "{2}" -KeepDays {3}' -f $script, $P.Root, $BackupDir, $KeepDays
+    if ($JellyfinDir) { $argLine += ' -JellyfinDir "{0}"' -f $JellyfinDir }
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argLine -WorkingDirectory $P.Root
     $trigger = New-ScheduledTaskTrigger -Daily -At $At
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4)
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
-        -Description 'Sa7 Portal: daily backup of the database and settings to the backup drive, and turn of the nginx logs (deploy\maintenance.ps1, T114).' -Force | Out-Null
+        -Description 'Sa7 Portal: daily backup of the database, the settings and Jellyfin''s data to the backup drive, turn of the nginx logs, weekly mirror of Jellyfin''s metadata (deploy\maintenance.ps1, T114).' -Force | Out-Null
     $next = (Get-ScheduledTaskInfo -TaskName $TaskName).NextRunTime
     Write-Host "Scheduled task $TaskName registered: every day at $At as SYSTEM, next run $next."
     Write-Host "Backups go to $BackupDir and are kept $KeepDays days. To try it now:"
@@ -119,7 +133,18 @@ if (-not (Test-Path $tool)) {
     exit 1
 }
 $env:SA7_ROOT = $P.Root
-$r = Invoke-NativeCapture $node @('--env-file-if-exists=..\.env', 'dist\cli\upkeep.js', '--backup-dir', $BackupDir, '--keep-days', [string]$KeepDays) $P.Backend
+$toolArgs = @('--env-file-if-exists=..\.env', 'dist\cli\upkeep.js', '--backup-dir', $BackupDir, '--keep-days', [string]$KeepDays)
+if ($JellyfinDir) { $toolArgs += @('--jellyfin-dir', $JellyfinDir) }
+$r = Invoke-NativeCapture $node $toolArgs $P.Backend
 foreach ($l in $r.Lines) { Write-Log "  $l" }
-if ($r.Code -ne 0) { exit 1 }
+$failed = ($r.Code -ne 0)
+
+# The weekly mirror of Jellyfin's metadata: a run of its own, after the daily one is written down.
+# On most days it only says that the mirror is up to date.
+Write-Log ('==== {0} jellyfin metadata mirror' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+$m = Invoke-NativeCapture $node ($toolArgs + '--jellyfin-mirror') $P.Backend
+foreach ($l in $m.Lines) { Write-Log "  $l" }
+if ($m.Code -ne 0) { $failed = $true }
+
+if ($failed) { exit 1 }
 exit 0

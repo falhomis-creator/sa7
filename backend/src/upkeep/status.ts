@@ -3,8 +3,8 @@
 //
 // cli/upkeep.ts writes data\upkeep-status.json after every run:
 //   { lastRunAt, lastResult: OK | WARN | FAILED, lastOkAt, lastBackup, lastError }
-// lastOkAt and lastBackup are those of the last run whose BACKUP succeeded (a WARN from the logs
-// does not matter); a failed run keeps them from the run before. The backend reads the file when
+// lastOkAt and lastBackup are those of the last run whose BACKUP succeeded, Jellyfin's copy in it
+// included when there is one (decision ظ) (a WARN from the logs does not matter); a failed run keeps them from the run before. The backend reads the file when
 // /api/admin/me is asked (every 10 seconds; a few hundred bytes) and says "late" when no backup
 // succeeded in the last BACKUP_LATE_MS, when there never was one, or when the file is unreadable.
 
@@ -46,7 +46,9 @@ export function writeStatus(dataDir: string, nowMs: number, result: UpkeepStatus
   } catch {
     // first run, or a file nobody can read: written anew
   }
-  const ok = lines.find((l) => l.name === 'database backup' && l.status === 'PASS');
+  // a day whose copy of Jellyfin failed is not a good backup (decision ظ): the alert comes after two such days
+  const whole = !lines.some((l) => l.name === 'jellyfin backup' && l.status === 'FAIL');
+  const ok = whole ? lines.find((l) => l.name === 'database backup' && l.status === 'PASS') : undefined;
   const failed = lines.find((l) => l.status === 'FAIL');
   const status: UpkeepStatus = {
     lastRunAt: new Date(nowMs).toISOString(),

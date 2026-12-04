@@ -191,6 +191,7 @@ powershell -ExecutionPolicy Bypass -File C:\Sa7Portal\<المسار>
 - `live-encoders.json`.
 - `data\maintenance.html` و`data\logos\`.
 - `manifest.json`.
+- `jellyfin\`: قاعدة Jellyfin وإعداداته (القرار ظ)؛ استعادتها في آخر هذا القسم.
 
 **قبل أن تبدأ:**
 - **اختر النسخة:** الأحدث عادة. «مجلد بلا `.partial`» يعني أنه كامل.
@@ -228,6 +229,23 @@ Start-Service Sa7Backend
 > **تنبيه على Jellyfin:** إن ضاعت بيانات Jellyfin نفسها وأُعيد بناء مكتباته، تتغير معرّفات الأعمال. حينها تفقد القاعدة المستعادة ربط ما يخص كل عمل: التصحيحات، والإخفاء، والمختارات، وإحصاءات المشاهدة. الأقسام والقنوات والإعدادات تبقى.
 
 ---
+
+**Jellyfin (القرار ظ):** يُستعاد فقط إن ضاعت قاعدته أو مكتباته. البوابة لا تحتاج ذلك لتعمل من نسختها.
+
+```powershell
+$b = 'F:\Sa7Backup\2026-12-05_0530\jellyfin'   # النسخة المختارة
+$j = 'C:\ProgramData\Jellyfin\Server'
+Stop-Service JellyfinServer                      # الاسم كما يظهر في Get-Service Jellyfin*
+# الحالي يُنقل جانباً، لا يُحذف
+$keep = "$j\before-restore-$(Get-Date -Format yyyyMMdd-HHmmss)"
+New-Item -ItemType Directory $keep | Out-Null
+Move-Item "$j\data\*.db*" $keep                 # القواعد وملفات -wal و-shm معها
+Copy-Item "$b\data\*" "$j\data\" -Recurse -Force
+foreach ($d in 'config','root','plugins') { if (Test-Path "$b\$d") { Copy-Item "$b\$d" $j -Recurse -Force } }
+Start-Service JellyfinServer
+```
+
+بعدها «مزامنة كاملة» من لوحة الإدارة. الصور (`metadata`) إن ضاعت: تُنسخ من `F:\Sa7Backup\jellyfin-metadata\` إلى `$j\metadata\` و Jellyfin متوقف، أو تُترك ليبنيها فحص كامل. **لم تُجرَّب هذه الاستعادة على السيرفر.**
 
 ## 6. إذا تعطّل شيء
 
