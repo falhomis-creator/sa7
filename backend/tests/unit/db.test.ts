@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -22,6 +22,33 @@ describe('openDatabase', () => {
     expect(db.pragma('synchronous')).toBe(1); // NORMAL
     expect(db.pragma('busy_timeout')).toBe(5000);
     expect(db.pragma('temp_store')).toBe(2); // MEMORY
+  });
+
+  it('a file that is not a database: the error, and the file is not left held (on Windows a held file cannot be deleted)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sa7-db-'));
+    const file = join(dir, 'data', 'sa7.db');
+    mkdirSync(join(dir, 'data'));
+    writeFileSync(file, 'this is not a database, it is long enough to be read as one'.repeat(20));
+    const held = (): string[] =>
+      process.platform === 'linux'
+        ? readdirSync('/proc/self/fd').flatMap((fd) => {
+            try {
+              return [readlinkSync(`/proc/self/fd/${fd}`)];
+            } catch {
+              return []; // the handle of this very listing
+            }
+          }).filter((target) => target.startsWith(file))
+        : [];
+    expect(() => openDatabase(file)).toThrow(/not a database/);
+    expect(held()).toEqual([]);
+    // opened for reading, nothing reads the file until the first question: the caller closes it as usual
+    const reader = openDatabase(file, { readOnly: true });
+    expect(() => reader.prepare('SELECT count(*) FROM sqlite_master').get()).toThrow(/not a database/);
+    reader.close();
+    expect(held()).toEqual([]);
+    // what Windows refuses while anything holds the file
+    rmSync(dir, { recursive: true });
+    expect(existsSync(dir)).toBe(false);
   });
 
   it('reuses prepared statements', () => {

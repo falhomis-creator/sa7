@@ -23,18 +23,25 @@ export class Db {
     this.file = file;
     if (file !== ':memory:' && !opts.readOnly) mkdirSync(path.dirname(file), { recursive: true });
     this.raw = new DatabaseSync(file, { readOnly: opts.readOnly ?? false });
-    this.raw.exec('PRAGMA busy_timeout = 5000');
-    this.raw.exec('PRAGMA foreign_keys = ON');
-    if (!opts.readOnly) {
-      const mode = this.pragma('journal_mode = WAL');
-      // WAL needs a local disk. On a network share SQLite silently stays in "delete" mode.
-      if (file !== ':memory:' && String(mode).toLowerCase() !== 'wal') {
-        this.raw.close();
-        throw new Error(`database ${file} could not switch to WAL mode (got "${String(mode)}"); keep it on a local disk`);
+    try {
+      this.raw.exec('PRAGMA busy_timeout = 5000');
+      this.raw.exec('PRAGMA foreign_keys = ON');
+      if (!opts.readOnly) {
+        const mode = this.pragma('journal_mode = WAL');
+        // WAL needs a local disk. On a network share SQLite silently stays in "delete" mode.
+        if (file !== ':memory:' && String(mode).toLowerCase() !== 'wal') {
+          throw new Error(`database ${file} could not switch to WAL mode (got "${String(mode)}"); keep it on a local disk`);
+        }
+        this.raw.exec('PRAGMA synchronous = NORMAL');
       }
-      this.raw.exec('PRAGMA synchronous = NORMAL');
+      this.raw.exec('PRAGMA temp_store = MEMORY');
+    } catch (e) {
+      // A file that is not a database is only found out at the first pragma that reads it. The
+      // file must not stay held: on Windows a held file cannot be moved aside or deleted (found by
+      // the deploy of 2026-12-05, where a test could not remove its own folder).
+      this.raw.close();
+      throw e;
     }
-    this.raw.exec('PRAGMA temp_store = MEMORY');
   }
 
   /** Prepared statement, created on first use and reused afterwards. */
