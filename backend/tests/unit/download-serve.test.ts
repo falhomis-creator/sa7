@@ -255,6 +255,16 @@ describe('GET /dl/{grant}/{name} (contract 5.2 to 5.4)', () => {
     expect(ep.headers['content-disposition']).toBe(`attachment; filename*=UTF-8''${encodeURIComponent('باب الحارة - الحلقة 1')}.mp4`);
   });
 
+  it('T113: a download let through counts as "downloading now" on the statistics; a refused one does not (decision ن1)', async () => {
+    const now = async () => ((await admin('GET', '/api/admin/stats')).json() as { now: { playing: number; downloading: number } }).now;
+    expect(await now()).toMatchObject({ playing: 0, downloading: 0 });
+    const b = await link(FILM);
+    expect((await fetchDl(b.url, { ip: '10.9.99.9' })).statusCode).toBe(403);
+    expect(await now()).toMatchObject({ downloading: 0 });
+    expect((await fetchDl(b.url, { headers: { 'x-sa7-request': 'c'.repeat(32) } })).statusCode).toBe(200);
+    expect(await now()).toMatchObject({ playing: 0, downloading: 1 });
+  });
+
   it('a long Arabic title, and one with an emoji where the name is cut: the link, the type and a name that keeps the extension', async () => {
     const LONG = 'حصريا _ تحميل ومشاهدة اون لاين فيلم الأكشن والمغامرات والخيال العلمي الجزء الثالث مترجم للعربية بجودة عالية نسخة أصلية كاملة بدون حذف من موقع الأفلام العربية الأول';
     expect([...LONG].length).toBeGreaterThan(130);

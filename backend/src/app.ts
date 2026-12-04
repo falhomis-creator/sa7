@@ -34,6 +34,9 @@ import { suggestRoutes } from './stats/suggest.js';
 import { adminGenreRoutes } from './admin/genres.js';
 import { trendingRoutes } from './stats/trending.js';
 import { viewEventRoutes } from './stats/views.js';
+import { adminStatsRoutes } from './stats/dashboard.js';
+import { AccessLog } from './stats/nginxLog.js';
+import { Activity } from './stats/now.js';
 import { liveDirOf, liveRoutes } from './live/channels.js';
 import { matchRoutes } from './matches/routes.js';
 import { matchAdminRoutes } from './matches/admin.js';
@@ -77,6 +80,13 @@ export interface AppDeps {
   scan?: Omit<ScanDeps, 'db'>;
   /** T079: the live channels. dataDir holds the logos; liveDirInitial is SA7_LIVE_DIR, used until live.dir is set. */
   live?: { dataDir: string; liveDirInitial: string };
+  /**
+   * T113: nginx's access log (nginx\logs\access.log), read for "now" and the refusals of the
+   * statistics. Tests give their own AccessLog, or nothing (then "now" counts the last two minutes).
+   */
+  accessLog?: string | AccessLog;
+  /** T113: who is playing and downloading now; tests give their own clock. */
+  activity?: Activity;
   /** T100: the match providers that fetch on this server (['football-data'] with FOOTBALL_DATA_TOKEN). Without it, manual matches only. */
   matches?: { providers: readonly string[]; refresh?: () => Promise<RunResult> };
 }
@@ -175,6 +185,12 @@ export function buildApp(d: AppDeps): FastifyInstance {
   const blocked = d.stream?.blocked ?? new BlockedLog(d.db, { now: d.stream?.now });
   app.addHook('onClose', async () => blocked.close());
   adminBlockedRoutes(app, { db: d.db, now: d.stream?.now, flush: () => blocked.flush() });
+  // T113: the statistics. One memory of who plays now, fed by /s/ and /dl/ below and by nginx's log
+  const activity = d.activity ?? new Activity({ now: d.stream?.now });
+  const accessLog =
+    typeof d.accessLog === 'string' ? new AccessLog({ file: d.accessLog, activity, onError: (m) => app.log.warn(m) }) : (d.accessLog ?? null);
+  app.addHook('onClose', async () => accessLog?.close());
+  adminStatsRoutes(app, { db: d.db, activity, log: accessLog, now: d.admin?.now ?? d.stream?.now });
   const nginx = d.nginx;
   const mp = d.maintenance;
   const isMaintenance = (k: string) => (MAINTENANCE_KEYS as readonly string[]).includes(k);
@@ -208,9 +224,9 @@ export function buildApp(d: AppDeps): FastifyInstance {
     },
   });
   if (d.grantSecret) {
-    streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy, blocked });
+    streamRoutes(app, { ...d.stream, db: d.db, grantSecret: d.grantSecret, nasHost, policy, blocked, activity });
     playRoutes(app, { remux: null, now: d.stream?.now, ...d.play, db: d.db, grantSecret: d.grantSecret, nasHost, policy, hash });
-    downloadRoutes(app, { now: d.stream?.now, ...d.download, db: d.db, grantSecret: d.grantSecret, nasHost, policy, blocked });
+    downloadRoutes(app, { now: d.stream?.now, ...d.download, db: d.db, grantSecret: d.grantSecret, nasHost, policy, blocked, activity });
   }
 
   return app;

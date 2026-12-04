@@ -3,13 +3,14 @@
 //
 //   GET /api/admin/me   401 -> the sign-in page
 //                       403 -> "from the server only" with the address to open (decision d3)
-//                       ok  -> the frame: header (name, alerts, sign out), the pages of Phase 5
+//                       ok  -> the frame: header (name, alerts, sign out), the pages; /admin opens
+//                              the statistics (T113, decision ن7), with what waits above them
 // T097: the alerts (Alerts.tsx) are asked again every 10 seconds.
 // Any admin call that answers 401 later (the session ended) brings the sign-in page back.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, type ReactNode } from 'react';
-import { Link, NavLink, Route, Routes } from 'react-router';
+import { Link, Navigate, NavLink, Route, Routes } from 'react-router';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { ADMIN_KEY, adminApi, ME_KEY, ME_PATH, setUnauthorizedHandler, type AdminMe } from './api';
@@ -19,6 +20,7 @@ import { countFor, HeaderAlerts, ME_EVERY_MS, NavCount, OverviewAlerts, titleWit
 import Announcements from './Announcements';
 import Blocked from './Blocked';
 import Channels from './Channels';
+import Dashboard from './Dashboard';
 import Matches from './Matches';
 import Picks from './Picks';
 import Genres from './Genres';
@@ -29,7 +31,16 @@ import Scan from './Scan';
 import Sections from './Sections';
 
 /** Pages that are built; the others say which task builds them. */
-const BUILT: Record<string, () => ReactNode> = { sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked /> };
+const BUILT: Record<string, (me: AdminMe) => ReactNode> = {
+  // T113 (ن7): the first page, with what waits above the numbers
+  stats: (me) => (
+    <div className="space-y-6">
+      <OverviewAlerts me={me} />
+      <Dashboard />
+    </div>
+  ),
+  sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
+};
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
 
@@ -145,9 +156,10 @@ function Frame({ me }: { me: AdminMe }) {
         </nav>
         <main id="admin-main" className="min-w-0 flex-1">
           <Routes>
-            <Route index element={<Overview me={me} />} />
+            {/* T113 (ن7): the statistics are the first page */}
+            <Route index element={<Navigate to="stats" replace />} />
             {ADMIN_PAGES.map((p) => (
-              <Route key={p.path} path={p.path} element={BUILT[p.path]?.() ?? <NotYet page={p} />} />
+              <Route key={p.path} path={p.path} element={BUILT[p.path]?.(me) ?? <NotYet page={p} />} />
             ))}
             <Route path="*" element={<Page title="الصفحة غير موجودة">
               <Link to="/admin" className="text-accent underline underline-offset-4">العودة إلى لوحة الإدارة</Link>
@@ -165,24 +177,6 @@ function Page({ title, children }: { title: string; children?: ReactNode }) {
       <h1 className="text-xl font-bold">{title}</h1>
       {children}
     </section>
-  );
-}
-
-function Overview({ me }: { me: AdminMe }) {
-  return (
-    <Page title="لوحة الإدارة">
-      <OverviewAlerts me={me} />
-      <ul className="grid gap-3 sm:grid-cols-2">
-        {ADMIN_PAGES.map((p) => (
-          <li key={p.path}>
-            <Link to={`/admin/${p.path}`} className="block h-full space-y-1 rounded-card border border-line bg-surface p-4 hover:border-accent">
-              <span className="font-medium">{p.label}</span>
-              <span className="block text-sm text-muted">{p.about}</span>
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </Page>
   );
 }
 

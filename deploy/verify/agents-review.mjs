@@ -37,7 +37,8 @@ const PROPOSED = [
 // Browsers and the players that legitimately read /s/ (never on the list).
 const KNOWN = /(chrome|crios|safari|firefox|fxios|edg|opera|samsungbrowser|applecoremedia|vlc|libvlc|stagefright|exoplayer|dalvik|okhttp|mxplayer|nsplayer|kodi|mpv|ucbrowser)/i;
 
-const LINE = /^(\S+) \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+) (\S+) "(.*)"$/;
+// T113 added $request_id after the User-Agent; older lines have none.
+const LINE = /^(\S+) \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+) (\S+) "(.*)"(?: [0-9a-f]{32})?$/;
 const few = (set, n = 4) => [...set].slice(0, n).join(', ') + (set.size > n ? ` +${set.size - n}` : '');
 const mb = (b) => `${(b / 1024 / 1024).toFixed(b >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
 const clip = (s, n = 140) => (s.length > n ? `${s.slice(0, n)}...` : s) || '(none)';

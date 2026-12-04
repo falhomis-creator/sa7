@@ -26,6 +26,7 @@ import { isIntIn, readSetting } from '../settings/read.js';
 import { accelHeaders, contentTypeFor, jfStaticUri, nasAccelUri } from './accel.js';
 import { BlockedLog, type BlockedReason } from './blocked.js';
 import { DEFAULT_BLOCKED_AGENTS, isAgentList, isBlockedAgent, prepareAgents } from './blocklist.js';
+import { requestIdOf, type Activity } from '../stats/now.js';
 
 // ---- Settings read on the hot path, kept a few seconds ----
 
@@ -157,6 +158,8 @@ export interface StreamDeps {
   blocked?: BlockedLog;
   /** Route b (T043); without it /index.m3u8 and /hls/ answer 404. */
   hls?: HlsSource;
+  /** T113: who is playing now (stats/now.ts). */
+  activity?: Activity;
 }
 
 export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
@@ -203,6 +206,7 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
       return reply.code(503).header('Cache-Control', 'no-store').type('text/plain; charset=utf-8').send('unavailable');
     }
     if (text === null) return refuse(req, reply, c.ip, 'not_found');
+    deps.activity?.seen('play', c.ip);
     return reply.code(200).header('Cache-Control', 'no-cache').type('application/vnd.apple.mpegurl').send(text);
   });
 
@@ -218,6 +222,7 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
     // Segments are whole small files: the burst fills the buffer at the start only (first segment of the grant).
     const burst = req.method === 'HEAD' ? 0 : tracker.burst(req.params.grant, { start: 0, end: null }, { rate, burst: c.policy.rate.burstKb * 1024 });
     const contentType = /\.ts$/.test(req.params['*']) ? 'video/mp2t' : 'video/mp4';
+    deps.activity?.seen('play', c.ip);
     return reply.code(200).headers(accelHeaders({ uri, rate, burst, contentType })).send('');
   });
 
@@ -232,6 +237,7 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
     if (!m || !row || !track) return refuse(req, reply, c.ip, 'not_found');
     const ext = m[2] as 'vtt' | 'srt';
     const uri = `/_jf/Videos/${row.jf_item_id}/${row.jf_source_id}/Subtitles/${index}/0/Stream.${ext}`;
+    deps.activity?.seen('play', c.ip);
     return reply.code(200).headers(accelHeaders({ uri, rate: 0, burst: 0, contentType: contentTypeFor(`x.${ext}`) })).send('');
   });
 
@@ -254,6 +260,8 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
       ? `/_jf/Audio/${row.jf_item_id}/stream.mp3?mediaSourceId=${row.jf_source_id}&audioCodec=mp3&audioBitRate=${MP3_BITRATE}&static=false`
       : ((row.nas_path ? nasAccelUri(row.nas_path, deps.nasHost) : null) ?? jfStaticUri(row.jf_item_id, row.jf_source_id));
     const contentType = toMp3 ? 'audio/mpeg' : contentTypeFor(row.file_name);
+    // a file answer can last as long as the film: open until nginx logs its end (decision ن1)
+    deps.activity?.seen('play', c.ip, requestIdOf(req.headers));
     return reply.code(200).headers(accelHeaders({ uri, rate, burst, contentType })).send('');
   });
 }

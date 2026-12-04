@@ -47,6 +47,8 @@ export const HOURS: CountForms = { one: 'ساعة', two: 'ساعتان', few: '�
 export const MINUTES: CountForms = { one: 'دقيقة', two: 'دقيقتان', few: 'دقائق', many: 'دقيقة', unit: 'دقيقة', none: '' };
 export const RESULTS: CountForms = { one: 'نتيجة واحدة', two: 'نتيجتان', few: 'نتائج', many: 'نتيجة', unit: 'نتيجة', none: 'لا نتائج' };
 export const EPISODES: CountForms = { one: 'حلقة واحدة', two: 'حلقتان', few: 'حلقات', many: 'حلقة', unit: 'حلقة', none: 'لا حلقات' };
+export const DEVICES: CountForms = { one: 'جهاز واحد', two: 'جهازان', few: 'أجهزة', many: 'جهازاً', unit: 'جهاز', none: 'لا أجهزة' };
+export const TIMES: CountForms = { one: 'مرة واحدة', two: 'مرتان', few: 'مرات', many: 'مرة', unit: 'مرة', none: 'لا مرات' };
 
 /** 6120 -> "ساعة و42 دقيقة", 2580 -> "43 دقيقة", 7200 -> "ساعتان", 40 -> "دقيقة". Rounded to the minute. */
 export function duration(seconds: number | null): string {

@@ -36,6 +36,7 @@ import { maintenanceError, REFUSAL, type StreamPolicy } from '../stream/authoriz
 import type { BlockedLog, BlockedReason } from '../stream/blocked.js';
 import { fileDownloadable } from './permission.js';
 import { choiceOf, downloadRate, downloadTtl, effectiveRate, RATE_COLUMNS, readDownloadSettings, type RateLevels } from './rate.js';
+import { requestIdOf, type Activity } from '../stats/now.js';
 
 export interface DownloadDeps {
   db: Db;
@@ -49,6 +50,8 @@ export interface DownloadDeps {
   now?: () => number;
   /** contract 1.6: 30 a minute per address. */
   limiter?: RateLimiter;
+  /** T113: who is downloading now (stats/now.ts). */
+  activity?: Activity;
 }
 
 interface Row extends RateLevels {
@@ -169,6 +172,7 @@ export function downloadRoutes(app: FastifyInstance, d: DownloadDeps): void {
     if (d.policy().maintenance) return refuse(req, reply, ip, 'maintenance');
     const a = downloadAnswer(d.db, g.grant.id, nowS, d.nasHost);
     if (!a) return refuse(req, reply, ip, 'not_found');
+    d.activity?.seen('download', ip, requestIdOf(req.headers));
     return reply.code(200).headers(accelHeaders({ uri: a.uri, rate: a.rate, burst: 0, contentType: a.contentType, downloadName: a.name })).send('');
   });
 }

@@ -82,6 +82,8 @@ export async function main(): Promise<FastifyInstance> {
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
       // T101: "تحديث الآن" on the matches page is the scheduler's own fetch
       matches: { providers: matchProvider ? [matchProvider.id] : [], ...(matches ? { refresh: () => matches.refresh() } : {}) },
+      // T113: "now" and nginx's refusals on the statistics page
+      accessLog: path.join(config.paths.nginxDir, 'logs', 'access.log'),
       stream: { hls: remux },
       play: { remux },
       logger: {

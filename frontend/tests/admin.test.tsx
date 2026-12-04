@@ -176,13 +176,14 @@ describe('signing in', () => {
 });
 
 describe('the panel', () => {
-  it('lists the pages of Phase 5, all built now; an unknown page is "not found"', async () => {
+  it('lists the pages, all built now, the statistics first; /admin opens them; an unknown page is "not found"', async () => {
     signedIn();
     const router = renderAt('/admin');
     const nav = await screen.findByRole('navigation', { name: 'أقسام الإدارة' });
     expect([...nav.querySelectorAll('a')].map((a) => a.textContent)).toEqual(ADMIN_PAGES.map((p) => p.label));
     // every Phase 5 page is built now: none says "being built"
     expect(screen.queryByText(/قيد البناء/)).toBeNull();
+    await waitFor(() => expect(router.state.location.pathname).toBe('/admin/stats'));
     await act(() => router.navigate('/admin/nothing'));
     expect(screen.getByText('الصفحة غير موجودة')).toBeTruthy();
     expect(calls.filter((c) => c.url === '/api/admin/me')).toHaveLength(1);
@@ -193,7 +194,8 @@ describe('the panel', () => {
     renderAt('/admin');
     const badge = await screen.findByRole('link', { name: 'أقسام جديدة بانتظار التفعيل: 8' });
     expect(badge.getAttribute('href')).toBe('/admin/sections');
-    expect(screen.getByRole('status').textContent).toContain('8 أقسام جديدة');
+    // the overview's line is now at the top of the statistics, where /admin opens (T113, ن7)
+    expect((await screen.findByRole('status')).textContent).toContain('8 أقسام جديدة');
   });
 
   it('no alert when nothing waits', async () => {

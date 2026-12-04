@@ -1,5 +1,6 @@
 import { cleanup, configure } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
+import type * as DashboardModule from '../src/admin/Dashboard';
 import type * as AnnouncementModule from '../src/components/AnnouncementBar';
 
 afterEach(() => cleanup());
@@ -28,3 +29,8 @@ vi.mock('../src/components/TrendingRow', () => ({ TrendingRow: () => null, TREND
 // T120: the notices ask the state of the phone's requests and reports on every page; tested on
 // their own (notices.test.tsx, with vi.unmock).
 vi.mock('../src/components/ResolvedNotices', () => ({ ResolvedNotices: () => null }));
+
+// T113: the statistics are the first page of /admin and ask /api/admin/stats when opened. The
+// tests of the admin frame and its alerts answer their own requests; the page is tested on its own
+// (dashboard-admin.test.tsx, with vi.unmock).
+vi.mock('../src/admin/Dashboard', async (real) => ({ ...(await real<typeof DashboardModule>()), default: () => null }));

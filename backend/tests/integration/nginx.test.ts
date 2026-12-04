@@ -11,6 +11,7 @@
 //   - Jellyfin cannot redirect or change the speed, gets the token, never the subscriber's details
 //   - images: only the allowed sizes reach Jellyfin, and the second request is from the cache
 //   - maintenance flags, live channels, admin from the server only, hidden files
+//   - T113: the access log ends with $request_id, the id the backend got, and the backend reads every line
 
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -22,6 +23,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { nginxArgs } from '../../src/nginx/apply.js';
 import { renderNginx } from '../../src/nginx/render.js';
+import { AccessLog, parseLine } from '../../src/stats/nginxLog.js';
+import { Activity } from '../../src/stats/now.js';
 
 function findNginx(): string | null {
   if (process.env.SA7_TEST_NGINX) return process.env.SA7_TEST_NGINX;
@@ -374,6 +377,35 @@ describe.skipIf(!NGINX)('nginx.conf with a real nginx', () => {
     const log = readFileSync(path.join(nginxDir(), 'logs/access.log'), 'utf8');
     expect(log).toContain('"GET /s/AbCdEf~/film.mp4?x=1"');
     expect(log).not.toContain('123456789xyz');
+  });
+
+  it('T113: the log line ends with $request_id, the id the backend got in X-Sa7-Request; the 429s are read as refusals (ن1, ن6)', async () => {
+    const before = backendSeen.length;
+    expect((await get(port, '/s/g/nas?rate=0', { headers: { Range: 'bytes=0-99' } })).status).toBe(206);
+    const id = backendSeen[before]?.['x-sa7-request'];
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    // a phone cannot write its own id
+    expect((await get(port, '/s/g/nas?rate=0', { headers: { Range: 'bytes=0-9', 'X-Sa7-Request': 'f'.repeat(32) } })).status).toBe(206);
+    expect(backendSeen.at(-1)?.['x-sa7-request']).toMatch(/^[0-9a-f]{32}$/);
+    expect(backendSeen.at(-1)?.['x-sa7-request']).not.toBe('f'.repeat(32));
+    // a User-Agent with a quote and a byte outside ASCII: nginx escapes both, the line stays readable
+    expect((await get(port, '/s/g/nas?rate=0', { headers: { Range: 'bytes=0-9', 'User-Agent': 'Player "x" \u00e9' } })).status).toBe(206);
+    spawnSync(NGINX as string, nginxArgs(nginxDir(), ['-s', 'reopen']));
+    await new Promise((r) => setTimeout(r, 300));
+    const file = path.join(nginxDir(), 'logs/access.log');
+    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    // every line is one the backend reads, in ASCII
+    expect(lines.filter((l) => parseLine(l) === null)).toEqual([]);
+    expect(lines.filter((l) => /[^\x20-\x7e]/.test(l))).toEqual([]);
+    expect(lines.some((l) => l.includes('"Player \\x22x\\x22 \\xE9"'))).toBe(true);
+    expect(lines.map(parseLine).find((l) => l?.requestId === id)).toMatchObject({ ip: '127.0.0.1', path: '/s/g/nas?rate=0', status: 206 });
+    const activity = new Activity();
+    activity.seen('play', '127.0.0.1', id as string);
+    const log = new AccessLog({ file, autoPoll: false, activity });
+    await log.poll();
+    expect(activity.openCount).toBe(0);
+    // the 4th video of the limit test above, and the one with three open
+    expect(log.rejections.sum('2000-01-01').stream).toBeGreaterThanOrEqual(2);
   });
 
   it('wrote no request for a hidden or internal path to the backend', () => {

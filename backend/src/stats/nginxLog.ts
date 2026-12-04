@@ -1,0 +1,208 @@
+// T113 — nginx's access log, read for the statistics (FR-009; contract 6.7, decisions ن1 and ن6).
+//
+// Two things come from it:
+//   - the refusals of nginx's connection limit: lines answered 429 on /s/ (viewing) and /dl/
+//     (downloads). The backend never answers 429 on these two paths, so every such line is nginx's
+//     limit_conn (deploy/nginx/nginx.conf). Counted per Yemen day, per path and per address.
+//   - the end of a request: the line carries $request_id last, the same id the backend got in
+//     X-Sa7-Request, so Activity (stats/now.ts) knows the file answer is over.
+// The whole file is read when the backend starts, then what was added every 10 seconds (nginx
+// writes its buffer every 10 seconds: flush=10s). A file shorter than what was read was rotated or
+// emptied: it is read again from its start. The counts live in memory only (decision ن6).
+//
+// Line (log_format sa7):
+//   10.9.67.3 [2026-12-04T03:00:00+03:00] "GET /s/AbC123~/x.mp4" 206 1048576 12.004 "UA" 5f0e…(32 hex)
+// Lines written before $request_id was added have no id; they still count for the refusals.
+// nginx writes the log in ASCII: a quote, a backslash and every byte outside 32-126 become \xHH
+// (log_format escape=default), so a line cut between two reads is plain text either side.
+// Days older than KEEP_DAYS are dropped after each read (prune), whatever the file still holds.
+
+import { open, stat } from 'node:fs/promises';
+import { yemenClock } from '../jellyfin/schedule.js';
+import type { Activity } from './now.js';
+
+export interface LogLine {
+  ip: string;
+  atMs: number;
+  method: string;
+  path: string;
+  status: number;
+  requestId: string | null;
+}
+
+const LINE = /^(\S+) \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) \d+ \S+ "(?:[^"\\]|\\.)*"(?: ([0-9a-f]{32}))?$/;
+
+export function parseLine(text: string): LogLine | null {
+  const m = LINE.exec(text);
+  if (!m) return null;
+  const atMs = Date.parse(m[2] as string);
+  if (!Number.isFinite(atMs)) return null;
+  return { ip: m[1] as string, atMs, method: m[3] as string, path: m[4] as string, status: Number(m[5]), requestId: m[6] ?? null };
+}
+
+/** "/s/…" -> 'stream', "/dl/…" -> 'download', anything else null. The probe is the server's own. */
+export function pathKind(path: string): 'stream' | 'download' | null {
+  if (path.startsWith('/s/_probe/')) return null;
+  if (path.startsWith('/s/')) return 'stream';
+  if (path.startsWith('/dl/')) return 'download';
+  return null;
+}
+
+/** Days kept in memory: the longest range of the dashboard and one more. */
+export const KEEP_DAYS = 31;
+export const TOP_ADDRESSES = 10;
+
+interface Day {
+  stream: number;
+  download: number;
+  byIp: Map<string, number>;
+}
+
+export interface RejectionSum {
+  stream: number;
+  download: number;
+  addresses: { ip: string; count: number }[];
+}
+
+/** 429s of nginx's connection limit, per Yemen day. */
+export class Rejections {
+  private readonly days = new Map<string, Day>();
+
+  add(day: string, kind: 'stream' | 'download', ip: string): void {
+    let d = this.days.get(day);
+    if (!d) {
+      d = { stream: 0, download: 0, byIp: new Map() };
+      this.days.set(day, d);
+    }
+    d[kind]++;
+    d.byIp.set(ip, (d.byIp.get(ip) ?? 0) + 1);
+  }
+
+  /** Days from `fromDay` (YYYY-MM-DD, Yemen) on. */
+  sum(fromDay: string): RejectionSum {
+    const out = { stream: 0, download: 0 };
+    const byIp = new Map<string, number>();
+    for (const [day, d] of this.days) {
+      if (day < fromDay) continue;
+      out.stream += d.stream;
+      out.download += d.download;
+      for (const [ip, n] of d.byIp) byIp.set(ip, (byIp.get(ip) ?? 0) + n);
+    }
+    const addresses = [...byIp]
+      .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+      .slice(0, TOP_ADDRESSES)
+      .map(([ip, count]) => ({ ip, count }));
+    return { ...out, addresses };
+  }
+
+  /** Forget the days before `fromDay`. */
+  prune(fromDay: string): void {
+    for (const day of this.days.keys()) if (day < fromDay) this.days.delete(day);
+  }
+}
+
+const CHUNK = 1024 * 1024;
+export const POLL_MS = 10_000;
+/** The log is "read" while a read succeeded this recently (two missed polls and more). */
+export const STALE_MS = 120_000;
+
+export interface AccessLogOptions {
+  /** nginx\logs\access.log; null: there is no log to read (a backend without nginx, tests). */
+  file: string | null;
+  activity?: Activity;
+  now?: () => number;
+  /** Read every POLL_MS on its own (false in the tests, which call poll()). */
+  autoPoll?: boolean;
+  onError?: (message: string) => void;
+}
+
+export class AccessLog {
+  readonly rejections = new Rejections();
+  private readonly o: AccessLogOptions;
+  private readonly now: () => number;
+  private offset = 0;
+  private ino = -1;
+  private carry = '';
+  private lastOkAt: number | null = null;
+  private running: Promise<void> | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private lastError: string | null = null;
+
+  constructor(o: AccessLogOptions) {
+    this.o = o;
+    this.now = o.now ?? Date.now;
+    if (o.file && o.autoPoll !== false) {
+      void this.poll();
+      this.timer = setInterval(() => void this.poll(), POLL_MS);
+      this.timer.unref();
+    }
+  }
+
+  /** The log was read in the last STALE_MS. */
+  get healthy(): boolean {
+    return this.lastOkAt !== null && this.now() - this.lastOkAt <= STALE_MS;
+  }
+
+  /** Reads what was added since the last time. Never throws; one read at a time. */
+  poll(): Promise<void> {
+    this.running ??= this.read().finally(() => (this.running = null));
+    return this.running;
+  }
+
+  close(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  private restart(): void {
+    this.offset = 0;
+    this.carry = '';
+    // the counts stay: the lines of the old file happened, and the new file holds only new ones
+  }
+
+  private async read(): Promise<void> {
+    const file = this.o.file;
+    if (!file) return;
+    try {
+      const st = await stat(file);
+      // rotated (a new file in its place) or emptied: from the start again
+      const ino = Number(st.ino);
+      if (st.size < this.offset || (this.ino !== -1 && ino !== 0 && ino !== this.ino)) this.restart();
+      this.ino = ino;
+      if (st.size > this.offset) {
+        const fh = await open(file, 'r');
+        try {
+          const buf = Buffer.alloc(CHUNK);
+          while (this.offset < st.size) {
+            const { bytesRead } = await fh.read(buf, 0, Math.min(CHUNK, st.size - this.offset), this.offset);
+            if (bytesRead === 0) break;
+            this.offset += bytesRead;
+            this.take(buf.toString('latin1', 0, bytesRead));
+          }
+        } finally {
+          await fh.close();
+        }
+      }
+      this.lastOkAt = this.now();
+      this.lastError = null;
+      this.rejections.prune(yemenClock(this.now() - (KEEP_DAYS - 1) * 86_400_000).day);
+    } catch (e) {
+      const msg = `nginx access log not read: ${e instanceof Error ? e.message : String(e)}`;
+      if (msg !== this.lastError) this.o.onError?.(msg); // once, not every 10 seconds
+      this.lastError = msg;
+    }
+  }
+
+  private take(text: string): void {
+    const parts = (this.carry + text).split('\n');
+    this.carry = parts.pop() ?? '';
+    for (const raw of parts) {
+      const l = parseLine(raw.endsWith('\r') ? raw.slice(0, -1) : raw);
+      if (!l) continue;
+      const kind = pathKind(l.path);
+      if (!kind) continue;
+      if (l.requestId) this.o.activity?.finished(l.requestId);
+      if (l.status === 429) this.rejections.add(yemenClock(l.atMs).day, kind, l.ip);
+    }
+  }
+}

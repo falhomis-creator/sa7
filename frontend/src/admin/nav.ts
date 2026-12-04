@@ -14,6 +14,8 @@ export interface AdminPage {
 }
 
 export const ADMIN_PAGES: readonly AdminPage[] = [
+  // T113, decision ن7: the first page; /admin opens it
+  { path: 'stats', label: 'الإحصاءات', about: 'من يشغّل الآن، الأجهزة ومسارات التشغيل، الأعمال التي تحتاج VLC أو تحويلاً، البث والاتصالات المرفوضة.', task: 'T113' },
   { path: 'sections', label: 'الأقسام والترتيب', about: 'ترتيب الأقسام والتبويبات، الإخفاء، الاسم الظاهر، وتفعيل المكتبات الجديدة.', task: 'T069' },
   { path: 'protection', label: 'الحماية والسرعة', about: 'سقف السرعة، عدد الاتصالات، البرامج المحظورة، ووضع الصيانة.', task: 'T070' },
   { path: 'scan', label: 'تحديث المكتبة', about: 'فحص الملفات الجديدة على الـ NAS ومزامنة الفهرس، مع عرض التقدم.', task: 'T073' },
