@@ -212,6 +212,10 @@ export class CatalogSync {
         this.db.prepare('UPDATE sections SET item_count = (SELECT count(*) FROM titles WHERE section_id = ?), last_synced_at = ?, updated_at = ? WHERE id = ?')
           .run(s.id, this.nowS(), this.nowS(), s.id);
       }
+      // Every section's counter again, once all are done: a title that sits in two libraries
+      // (a library made twice on the same folders, 2026-12-03) is counted in the first and then
+      // taken by the second, and a library that is gone from Jellyfin is not synced at all.
+      this.db.prepare('UPDATE sections SET item_count = (SELECT count(*) FROM titles WHERE section_id = sections.id) WHERE item_count <> (SELECT count(*) FROM titles WHERE section_id = sections.id)').run();
       // Genres no title uses any more (stamps dropped by names.ts, T058b, or titles gone) leave the
       // filters. A genre that comes back is written again with its default label.
       this.db.prepare('DELETE FROM genres WHERE NOT EXISTS (SELECT 1 FROM title_genres tg WHERE tg.genre_id = genres.id)').run();

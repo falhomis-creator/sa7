@@ -24,8 +24,16 @@
 //   4. Runs the catalogue sync (backend\dist\cli\sync.js), lists the sections and activates the
 //      new ones. A section with no titles is not activated (the others still are).
 //   5. Runs verify-us1.ps1 and reports its result.
+// Guards added after 2026-12-03, when batch 7 made each Turkish library twice (decision ض):
+//   - with --apply only one copy runs at a time (logs\verify\jf-libraries.lock);
+//   - nothing is changed while Jellyfin holds a library named like another with a number after it,
+//     or two libraries of one kind on the same folder (jf-twins.mjs takes a twin out);
+//   - a library is looked for again just before it is created, and its numbered twin just after;
+//   - after the scan, the files on the NAS are counted against what Jellyfin read (full-audit.mjs):
+//     below 90% the batch fails; a few missing files are a warning.
 // Options: --stop-after=create|configure|scan|sync   --scan-timeout=<minutes> (default 240)
-//          --no-verify   --plan=<file> and --nas-root=<folder> (tests: another plan, a local folder instead of \\<host>)
+//          --no-verify   --no-file-count (skips the count of step 3a)
+//          --plan=<file> and --nas-root=<folder> (tests: another plan, a local folder instead of \\<host>)
 //
 // Safe to run again: it goes on from where things are. Results also in logs\verify\jf-libraries.txt.
 
@@ -35,6 +43,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT, fail, finish, heading, info, jfFetch, jfJson, pass, readEnv, sleep, warn } from './lib/common.mjs';
 import { describeSources, isLocalOnly, optionsDiff, optionsFor } from './lib/library-options.mjs';
+import { lockHolder, numberedTwins, readVerdict, samePath, sharedFolders } from './lib/library-guards.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -67,7 +76,6 @@ const SKIP = /^(\.|@|\$|#recycle|lost\+found$|System Volume Information$)/i;
 
 /** Folder names as people read them: tatweel, direction marks, case and extra spaces do not count. */
 const norm = (s) => s.normalize('NFC').replace(/[\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-const samePath = (p) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
 const related = (a, b) => {
   const [x, y] = [samePath(a), samePath(b)];
   return x === y || x.startsWith(y + '\\') || y.startsWith(x + '\\');
@@ -181,6 +189,13 @@ async function check(batch) {
     fail(name, detail);
     ok = false;
   };
+  // Jellyfin as it is, before the plan is looked at: a twin anywhere stops every batch.
+  for (const t of numberedTwins(libs)) {
+    bad(`"${t.twin}"`, `named like "${t.original}" with a number after it${t.sameFolders ? ', on the same folders' : ''}: Jellyfin makes such a library when it is asked twice to create one. Remove it first: node deploy\\verify\\jf-twins.mjs`);
+  }
+  for (const t of sharedFolders(libs)) {
+    bad(`"${t.a}" and "${t.b}"`, `two ${t.kind} libraries on the same folder (${t.folders.length} folder(s), first ${t.folders[0]}): they hold the same items. Remove one first: node deploy\\verify\\jf-twins.mjs`);
+  }
   for (const lib of batch) {
     const label = `"${lib.name}" [${lib.type}]`;
     if (!HOLDS[lib.type]) {
@@ -315,6 +330,8 @@ async function create(todo) {
   for (const t of todo) {
     let slow = false;
     if (t.create) {
+      // looked for again at the last moment: a second request for a name that exists makes "<name>2"
+      if (byName(await libraries(), t.lib.name)) stop(`"${t.lib.name}"`, 'appeared in Jellyfin since the checks above (another copy of this script, or the dashboard): nothing more was changed. Run this same command again: it goes on from what is there');
       const q = new URLSearchParams({ name: t.lib.name, collectionType: t.lib.type, refreshLibrary: 'false' });
       for (const p of t.create) q.append('paths', p);
       const r = await change(`/Library/VirtualFolders?${q}`, { LibraryOptions: optionsFor(t.lib.type, await available(t.lib.type)) });
@@ -340,6 +357,8 @@ async function create(todo) {
       await sleep(POLL_MS);
     }
     if (!now || (now.CollectionType ?? 'mixed') !== t.lib.type || lost.length) stop(`"${t.lib.name}"`, `Jellyfin does not show it as planned (kind ${now?.CollectionType ?? 'none'}, missing ${lost.join(', ') || 'nothing'})${slow ? '. Jellyfin was slow to answer: run this same command again, it goes on from where things are' : ''}`);
+    const twin = numberedTwins(await libraries()).find((x) => x.original === t.lib.name);
+    if (twin) stop(`"${twin.twin}"`, `Jellyfin now also holds a library named like "${t.lib.name}" with a number after it: the request reached it twice. Do not scan. Remove the twin: node deploy\\verify\\jf-twins.mjs`);
     pass(`"${t.lib.name}" ${t.create ? 'created' : 'extended'}`, `${t.lib.type}, ${want.length} folder(s), no scan started`);
   }
   if (!todo.length) info('Libraries', 'nothing to create');
@@ -449,6 +468,35 @@ async function scan(batch) {
     if (counts[0][1] === 0) fail(`"${lib.name}" in Jellyfin`, `${text}: the scan found nothing to play there`);
     else pass(`"${lib.name}" in Jellyfin`, text);
   }
+  if (flag('no-file-count')) return info('Files on the NAS', 'not counted, as asked (--no-file-count)');
+  heading('3a. The files on the NAS against what Jellyfin read (full-audit.mjs, reads only)');
+  for (const lib of batch) compareFiles(lib);
+}
+
+/**
+ * One item in a library is not a library that was read (gap b1 of audit-review.md): the full audit
+ * counts the library's files on the NAS and in Jellyfin by path. Its two reports for this library
+ * stay in logs\verify\batch-<n>\<library>\.
+ */
+function compareFiles(lib) {
+  const dir = path.join(OUT, `batch-${BATCH}`, lib.name);
+  const pass_ = ['--no-server', `--library=${lib.name}`, `--out=${dir}`];
+  if (opt('nas-root')) pass_.push(`--nas-root=${opt('nas-root')}`);
+  if (opt('plan')) pass_.push(`--plan=${opt('plan')}`);
+  info(`"${lib.name}"`, 'counting its files on the NAS (minutes on a large share)');
+  const r = node(path.join(here, 'full-audit.mjs'), pass_, { quiet: true });
+  let match = null;
+  try {
+    match = JSON.parse(fs.readFileSync(path.join(dir, 'full-audit.json'), 'utf8')).libraries.find((l) => l.name === lib.name)?.match ?? null;
+  } catch {
+    // said below
+  }
+  if (!match) return warn(`"${lib.name}" files`, `could not be counted (full-audit.mjs ended with ${r.code}: ${r.out.trim().split(/\r?\n/).pop() ?? ''}). Count them by hand: node deploy\\verify\\full-audit.mjs --library="${lib.name}"`);
+  const v = readVerdict(match.nas, match.inJellyfin);
+  const where = `details in ${path.join(dir, 'full-audit.md')}`;
+  if (v.level === 'fail') fail(`"${lib.name}" files`, `${v.text}. The library was not read: ${where}`);
+  else if (v.level === 'warn') warn(`"${lib.name}" files`, `${v.text}; ${where}`);
+  else pass(`"${lib.name}" files`, v.text);
 }
 
 async function sync() {
@@ -505,12 +553,60 @@ function verify() {
   else fail('verify-us1.ps1', `failed (exit ${r.status}); details above and in ${path.join(ROOT, 'logs', 'verify-us1.txt')}`);
 }
 
+// ---------------------------------------------------------------- one copy at a time
+
+const LOCK_FILE = path.join(OUT, 'jf-libraries.lock');
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0); // asks only whether the process is there
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM'; // there, and not ours to signal
+  }
+};
+/**
+ * Two copies changing the libraries at once is how batch 7 made each library twice. The file is
+ * made in one step that fails if it exists; one left by a copy that is gone is taken over.
+ */
+function takeLock() {
+  fs.mkdirSync(OUT, { recursive: true });
+  const mine = JSON.stringify({ pid: process.pid, since: new Date().toISOString(), batch: BATCH });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(LOCK_FILE, mine, { flag: 'wx' });
+      process.on('exit', () => {
+        try {
+          if (lockHolder(fs.readFileSync(LOCK_FILE, 'utf8'), (pid) => pid === process.pid).free === false) fs.unlinkSync(LOCK_FILE);
+        } catch {
+          // already gone
+        }
+      });
+      for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => process.exit(130));
+      return;
+    } catch (e) {
+      if (e.code !== 'EEXIST') stop('One copy at a time', `the lock file could not be written (${LOCK_FILE}): ${e.message}`);
+    }
+    let text = null;
+    try {
+      text = fs.readFileSync(LOCK_FILE, 'utf8');
+    } catch {
+      continue; // removed in between: try again
+    }
+    const held = lockHolder(text, alive);
+    if (!held.free) stop('One copy at a time', `another copy of this script is changing the libraries (process ${held.pid}, since ${held.since ?? 'an unknown time'}). Wait for it to end. Nothing was changed by this one`);
+    warn('One copy at a time', 'a lock file was left by a copy that is no longer running: taken over');
+    fs.rmSync(LOCK_FILE, { force: true });
+  }
+  stop('One copy at a time', `the lock file could not be taken (${LOCK_FILE})`);
+}
+
 // ----------------------------------------------------------------
 
 async function main() {
   const batch = plan.batches?.[BATCH ?? ''];
   if (!batch) stop('Batch', `--batch=<${Object.keys(plan.batches ?? {}).join('|')}> is needed`);
   if (!key) stop('Jellyfin', 'JELLYFIN_ADMIN_API_KEY not in .env');
+  if (APPLY) takeLock();
   const { todo, guards } = await check(batch);
   if (!APPLY) return info('Dry run', 'nothing was changed. To do it: the same command with --apply');
   keepGuards(guards);

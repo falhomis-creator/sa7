@@ -240,6 +240,8 @@ Start-Service Sa7Backend
 | «سجل Nginx غير مقروء» في الإحصاءات | هل يوجد `C:\Sa7Portal\nginx\logs\access.log`؟ أعد تشغيل `Sa7Nginx` ثم `Sa7Backend`. |
 | بعد نشر: شيء كان يعمل لم يعد يعمل | `deploy\rollback.ps1`، ثم أرسل `logs\deploy.txt`. |
 | أقسام ناقصة، أو أعمال على الـ NAS لا تظهر في البوابة | الفحص الشامل (قراءة فقط): `node deploy\verify\full-audit.mjs`، وتقريره في `logs\verify\full-audit.md`. لقسم واحد: `--library="اسم المكتبة"`. |
+| سكربت الدُّفَع يتوقف: «named like … with a number after it» أو «two … libraries on the same folder» | مكتبة مكررة في Jellyfin. عرض ثم إزالة: `node deploy\verify\jf-twins.mjs` ثم `--apply`، ثم «مزامنة كاملة» من اللوحة (`libraries-plan.md`، «حراسة السكربت») |
+| سكربت الدُّفَع يتوقف: «another copy of this script is changing the libraries» | نسخة أخرى منه تعمل: انتظر انتهاءها. لا تشغّله في نافذتين |
 | السيرفر أُعيد تشغيله | كل الخدمات تعود خلال 3 دقائق دون تدخل (SC-009). إن لم تعد: `service-diagnose.ps1`. |
 
 **السجلات:**

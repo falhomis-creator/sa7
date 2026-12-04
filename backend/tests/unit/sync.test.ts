@@ -22,6 +22,8 @@ class FakeJellyfin implements CatalogSource {
   seasons_ = new Map<string, BaseItemDto[]>();
   episodes_ = new Map<string, Item[]>();
   down = false;
+  /** Twin library id -> the library whose items it shares. */
+  twins = new Map<string, string>();
   /** Fail after this many calls (simulates Jellyfin stopping mid-run). */
   failAfter = Infinity;
   calls: string[] = [];
@@ -68,7 +70,9 @@ class FakeJellyfin implements CatalogSource {
     const since = q.minDateLastSaved ? new Date(q.minDateLastSaved).getTime() / 1000 : -Infinity;
     const types = new Set(q.includeItemTypes ?? []);
     const all = [...this.items_, ...[...this.episodes_.values()].flat()];
-    return all.filter((i) => (!q.parentId || i._lib === q.parentId) && (!types.size || types.has(i.Type as string)) && i._saved >= since && (!q.ids || q.ids.includes(i.Id as string)));
+    // a twin library holds the very items of the library whose folders it is on (an item's id comes from its path)
+    const lib = q.parentId ? (this.twins.get(q.parentId) ?? q.parentId) : undefined;
+    return all.filter((i) => (!lib || i._lib === lib) && (!types.size || types.has(i.Type as string)) && i._saved >= since && (!q.ids || q.ids.includes(i.Id as string)));
   }
   async views(): Promise<BaseItemDto[]> {
     this.hit('views');
@@ -435,6 +439,73 @@ describe('libraries that disappear', () => {
     expect(r?.status).toBe('partial');
     expect(q("SELECT status FROM sections WHERE status = 'gone'")).toEqual([]);
     expect(one('SELECT count(*) AS n FROM titles')).toEqual({ n: 1 });
+  });
+});
+
+describe('a library made twice on the same folders, then its twin removed (decision ز, 2026-12-04)', () => {
+  const TWIN = hex(3, 'f3');
+  const sectionOf = (jfId: string): number => one<{ id: number }>('SELECT id FROM sections WHERE jf_id = ?', jfId).id;
+  const where = (): Record<string, number> =>
+    Object.fromEntries(q<{ jf_id: string; n: number }>('SELECT s.jf_id, (SELECT count(*) FROM titles t WHERE t.section_id = s.id) AS n FROM sections s').map((r) => [r.jf_id, r.n]));
+  const keys = (): unknown[] => [
+    q('SELECT id, jf_id FROM titles ORDER BY id'),
+    q('SELECT id, jf_id, title_id FROM episodes ORDER BY id'),
+    q('SELECT id, jf_source_id, title_id, episode_id FROM media_files ORDER BY id'),
+    q('SELECT id, jf_id, title_id FROM seasons ORDER BY id'),
+  ];
+
+  beforeEach(() => {
+    jf.series(7, [[1, 2], [1]]);
+    jf.series(8, [[1]]);
+    // as Jellyfin lists them: the planned library, then the one it named "<name>2"
+    jf.views_.push({ Id: TWIN, Name: 'مسلسلات2', CollectionType: 'tvshows' });
+    jf.twins.set(TWIN, LIB_TV);
+  });
+
+  it('as found on the server: every title sits in the twin, the planned section is empty with a true counter', async () => {
+    await sync.run('full', { source: 'boot' });
+    expect(where()).toEqual({ [LIB_AR]: 0, [LIB_TV]: 0, [TWIN]: 2 });
+    expect(q('SELECT jf_id, item_count FROM sections ORDER BY id')).toEqual([{ jf_id: LIB_AR, item_count: 0 }, { jf_id: LIB_TV, item_count: 0 }, { jf_id: TWIN, item_count: 2 }]);
+  });
+
+  it('after the twin is removed from Jellyfin, one full sync puts every title in the planned section; no title, season, episode or file changes its row or its id', async () => {
+    await sync.run('full', { source: 'boot' });
+    db.raw.exec(`UPDATE sections SET status = 'hidden' WHERE jf_id = '${LIB_TV}'; UPDATE sections SET status = 'active' WHERE jf_id = '${TWIN}'`);
+    const before = keys();
+    // what the portal keeps about a title hangs on its public id (title_overrides, view_events, reports, picks),
+    // and what a subscriber keeps (favourites, where he stopped) is in his browser under the same ids
+    db.raw.exec(`INSERT INTO title_overrides (title_jf_id, hidden) VALUES ('${hex(8, 'b')}', 1)`);
+
+    jf.views_ = jf.views_.filter((v) => v.Id !== TWIN);
+    jf.twins.clear();
+    jf.clock += 100;
+    const r = await sync.run('full', { source: 'admin' });
+
+    expect(r).toMatchObject({ status: 'ok', removed: 0 });
+    expect(where()).toEqual({ [LIB_AR]: 0, [LIB_TV]: 2, [TWIN]: 0 });
+    expect(keys()).toEqual(before);
+    expect(q('SELECT jf_id, status, item_count FROM sections ORDER BY id')).toEqual([
+      { jf_id: LIB_AR, status: 'pending', item_count: 0 },
+      { jf_id: LIB_TV, status: 'hidden', item_count: 2 }, // the owner shows it himself: the sync never changes what he chose
+      { jf_id: TWIN, status: 'gone', item_count: 0 }, // and the twin's counter is true, not what it held last
+    ]);
+    expect(one('SELECT o.hidden FROM titles t JOIN title_overrides o ON o.title_jf_id = t.jf_id WHERE t.jf_id = ?', hex(8, 'b'))).toEqual({ hidden: 1 });
+    expect(one('SELECT season_count, episode_count FROM titles WHERE jf_id = ?', hex(7, 'b'))).toEqual({ season_count: 2, episode_count: 3 });
+    expect(sectionOf(TWIN)).toBe(3);
+  });
+
+  it('the sync of every few minutes sees the twin gone, and whichever sync moves the titles, nothing changes its row or its id', async () => {
+    await sync.run('full', { source: 'boot' });
+    const before = keys();
+    jf.views_ = jf.views_.filter((v) => v.Id !== TWIN);
+    jf.twins.clear();
+    jf.clock += 100;
+    await sync.run('incremental', { source: 'timer' });
+    expect(keys()).toEqual(before);
+    expect(one('SELECT status FROM sections WHERE jf_id = ?', TWIN)).toEqual({ status: 'gone' });
+    await sync.run('full', { source: 'admin' });
+    expect(where()).toEqual({ [LIB_AR]: 0, [LIB_TV]: 2, [TWIN]: 0 });
+    expect(keys()).toEqual(before);
   });
 });
 
