@@ -55,6 +55,36 @@ describe('authentication', () => {
     for (const c of f.calls) expect(c.headers.Authorization).toContain(`Token="${ADMIN}"`);
   });
 
+  it('addLibraryPath (ق-05): one POST with the admin key, no scan asked, never sent twice', async () => {
+    const f = fake(new Response(null, { status: 204 }));
+    await client(f.impl).addLibraryPath('المسلسلات الهندية', '\\\\192.168.50.233\\sa7-04\\مسلسلات\\2027');
+    expect(f.calls).toHaveLength(1);
+    const c = f.calls[0] as Call;
+    expect([c.method, c.url.pathname, c.url.search]).toEqual(['POST', '/Library/VirtualFolders/Paths', '?refreshLibrary=false']);
+    expect(c.body).toEqual({ Name: 'المسلسلات الهندية', PathInfo: { Path: '\\\\192.168.50.233\\sa7-04\\مسلسلات\\2027' } });
+    expect(c.headers.Authorization).toContain(`Token="${ADMIN}"`);
+    // a POST is not repeated after a network error or a 503: the folder may have been added
+    for (const answer of [netError('ECONNRESET'), json({}, 503)]) {
+      const g = fake(answer, new Response(null, { status: 204 }));
+      await expect(client(g.impl).addLibraryPath('أ', '\\\\h\\s\\a')).rejects.toBeInstanceOf(JellyfinError);
+      expect(g.calls).toHaveLength(1);
+    }
+    await expect(client(fake().impl, { adminKey: null }).addLibraryPath('أ', 'x')).rejects.toMatchObject({ kind: 'no_admin_key' });
+  });
+
+  it('canReadFolder (ق-05): 204 yes; 404 or another refusal of the path no; Jellyfin down or the key refused is an error', async () => {
+    const yes = fake(new Response(null, { status: 204 }));
+    expect(await client(yes.impl).canReadFolder('\\\\h\\s\\a')).toBe(true);
+    const c = yes.calls[0] as Call;
+    expect([c.method, c.url.pathname]).toEqual(['POST', '/Environment/ValidatePath']);
+    expect(c.body).toEqual({ Path: '\\\\h\\s\\a', IsFile: false, ValidateWritable: false });
+    expect(c.headers.Authorization).toContain(`Token="${ADMIN}"`);
+    expect(await client(fake(json({}, 404)).impl).canReadFolder('x')).toBe(false);
+    expect(await client(fake(json({}, 500)).impl).canReadFolder('x')).toBe(false);
+    await expect(client(fake(json({}, 401)).impl).canReadFolder('x')).rejects.toMatchObject({ kind: 'auth' });
+    await expect(client(fake(netError('ECONNREFUSED')).impl).canReadFolder('x')).rejects.toMatchObject({ kind: 'unreachable' });
+  });
+
   it('refuses admin calls without an admin key, before sending anything', async () => {
     const f = fake();
     const jf = client(f.impl, { adminKey: null });

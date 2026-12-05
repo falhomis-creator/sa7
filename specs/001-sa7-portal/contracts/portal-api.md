@@ -1212,7 +1212,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 ---
 
-### 6.8 مجلدات الـ NAS غير المربوطة — القرار ق-02 · FR-1606
+### 6.8 مجلدات الـ NAS غير المربوطة — القراران ق-02 وق-05 · FR-1606، FR-1607
 
 `backend/src/nas/watch.ts` و`backend/src/admin/nasFolders.ts` و`frontend/src/admin/NasFolders.tsx`، والجداول من `007_nas_watch`. الفحص وقراراته (ق-02.1 إلى ق-02.10) في `data-model.md`. لا مسار للمشترك هنا.
 
@@ -1221,6 +1221,9 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `GET /api/admin/nas-folders` | — | `NasFoldersPage` (أدناه): المجلدات التي ما زالت غير مربوطة، وآخر فحص انتهى، وما يُفحص. |
 | `POST /api/admin/nas-folders/scan` | `{}` | `202 { "scanId" }` والفحص يجري في الخلفية. `409 CONFLICT` إن كان فحص يجري. `422 VALIDATION` لأي حقل في الجسم. |
 | `PUT /api/admin/nas-folders/{id}` | `{ "status": "ignored" \| "new" }` | `NasFolder`. `404 NOT_FOUND` لمعرّف غير رقمي أو غير موجود أو لمجلد زال. `422 VALIDATION` لغير القيمتين أو لحقل زائد. |
+| `POST /api/admin/nas-folders/{id}/link` *(ق-05)* | `{ "library"?: "اسم مكتبة Jellyfin" }` | `202 { "opId" }` والعمل يجري في الخلفية. `library` لازم فقط حين `link.choose`؛ وإن وُجد اقتراح فغيره `422`. `409 CONFLICT` برسالة عربية لكل ما يرفضه حارس (أدناه) أو لعملية أو فحص يجري. `404` لمجلد غير موجود أو زال. `503 JELLYFIN_DOWN` إن لم يجب Jellyfin أو غاب مفتاح الإدارة. |
+| `POST /api/admin/nas-folders/sync` *(ق-05)* | `{ "sectionId"?: 12 \| null }` | `202 { "opId" }`: فحص مكتبة القسم ثم مزامنته؛ بلا `sectionId` كل المكتبات. `404` لقسم غير موجود، `409` لعملية أو فحص يجري. |
+| `GET /api/admin/nas-folders/ops/{id}` *(ق-05)* | — | `NasOp`. `404` إن لم توجد. |
 
 ```jsonc
 // NasFoldersPage
@@ -1232,7 +1235,12 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
   "last": { "scanId": 7, "source": "nightly" | "admin", "startedAt": "…", "finishedAt": "…",
             "status": "ok" | "partial" | "failed" | "interrupted", "foldersRead": 214, "foundNew": 1, "message": null } | null,
   "counts": { "new": 1, "known": 12, "ignored": 9 },   // كل المجلدات الموجودة، لا المعروض منها وحده
-  "folders": [NasFolder]                 // الجديدة أولاً، ثم المعروفة، ثم المتجاهَلة؛ 1000 على الأكثر
+  "folders": [NasFolder],                // الجديدة أولاً، ثم المعروفة، ثم المتجاهَلة؛ 1000 على الأكثر
+  "linking": {                           // ق-05
+    "libraries": [{ "sectionId": 12, "name": "المسلسلات الهندية", "kind": "series" }],   // المكتبات الموجودة (أقسام غير زائلة)
+    "running": NasOp | null,             // العملية الجارية
+    "recent": [NasOp]                    // آخر 8 عمليات انتهت، الأحدث أولاً
+  }
 }
 // NasFolder
 {
@@ -1243,6 +1251,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
   "mediaFiles": 12, "countedAll": true,          // countedAll=false: العدّ توقف عند سقفه («أكثر من»)
   "siblingLibrary": "المسلسلات الهندية" | null, // مكتبات تتبعها مجلدات بجانبه، بفاصلة عربية إن تعددت
   "hint": Hint,
+  "link": { "library": "المسلسلات الهندية" | null, "choose": false, "among": null | ["مكتبة", "مكتبة"], "refused": null | "سبب بالعربية" },   // ق-05.4
   "firstSeenAt": "…", "lastSeenAt": "…", "decidedAt": "…" | null, "decidedBy": "fares" | null
 }
 // Hint: ما تقوله خطة الدفعات (deploy\verify\libraries-plan.json) عن المجلد
@@ -1250,6 +1259,27 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 { "kind": "excepted", "batch": 5, "library": "المسلسلات العربية" }   // مسمّى في except
 { "kind": "library", "library": "الأفلام الهندية" }                 // لا دفعة تأخذه، وبجانبه مجلدات هذه المكتبة
 { "kind": "plan" }                                                  // يحتاج دفعة جديدة
+// NasOp (ق-05)
+{
+  "id": 4, "kind": "link" | "sync",
+  "status": "running" | "ok" | "partial" | "failed" | "interrupted",
+  "step": "add" | "scan" | "scan_all" | "verify" | "done",     // scan_all: فحص كل المكتبات
+  "folder": { "id": 3, "path": "\\\\192.168.50.233\\sa7-04\\…\\2027", "name": "2027" } | null,   // للربط
+  "library": "المسلسلات الهندية" | null, "sectionId": 12 | null,      // null في المزامنة: كل المكتبات
+  "message": "تم: أُضيف المسار وظهر 12 من 12 ملف (الأعمال: 1)." | null,   // بالعربية، يُعرض كما هو
+  "scanPhase": "scan" | "sync" | null, "scanProgress": 40 | null,   // أثناء خطوة الفحص
+  "result": LinkProof | SyncProof | null,
+  "startedAt": "…", "finishedAt": "…" | null, "startedBy": "fares" | null
+}
+// LinkProof
+{ "added": true, "scan": "library" | "all", "nasFiles": 12, "nasCounted": true, "portalFiles": 12,
+  "missingCount": 0, "missing": ["S01/E03.mkv"],                 // أول 20، مسارات تحت المجلد
+  "titleCount": 1, "titles": [{ "id": "<معرّف العمل العام>", "name": "…", "kind": "series" }],   // أول 50؛ الرابط /title/{id}
+  "visible": true }                                                    // false: القسم غير ظاهر للمشتركين (بانتظار التفعيل أو مخفي)
+// SyncProof
+{ "newTitleCount": 2, "newTitles": [{ "id", "name", "kind" }], "newFiles": 31,
+  "notShownCount": 1, "notShown": [{ "name": "مسلسل", "path": "\\\\…", "library": "…", "files": 4 }],   // أول 50
+  "checkedAll": true }                                               // false: النظر في المجلدات توقف عند سقفه
 ```
 
 - `PUT` بـ `ignored` هو زر «تجاهل»، وبـ `new` هو «إلغاء التجاهل» أو «نبّهني» لمجلد معروف مسبقاً. يُحفظ وقت القرار واسم المدير، ويُكتب في سجل الخلفية.
@@ -1257,7 +1287,9 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 - `last` هو آخر فحص **انتهى**؛ والجاري في `running`. الصفحة تسأل كل 3 ثوانٍ والفحص يجري، وكل 30 ثانية بعده.
 - `last.message` بالإنجليزية كسجل الخلفية (أول مجلد لم يُقرأ وسببه، أو أن الفحص بلغ سقفه، أو سبب الفشل).
 - تعديل ما يُفحص عبر `PUT /api/admin/settings` (§6.4) بالمفاتيح `nas.watch_enabled` و`nas.watch_shares` و`nas.watch_ignore`.
-- الربط بالمكتبة ليس من هنا (قرار المالك ق-02 (5)): `hint.command` يُشغَّل على السيرفر بلا `--apply` أولاً ثم معه.
+- *(ق-05، يعدّل ق-02 (5))* الربط بمكتبة **موجودة** من هنا: `link.library` هي المكتبة الوحيدة حين يوجد اقتراح (من الخطة أو من المجلدات المجاورة)، و`link.choose` حين لا اقتراح واحد فيختار المدير من `linking.libraries` (أو من `link.among` وحدها حين تتبع المجلدات المجاورة أكثر من مكتبة)، و`link.refused` حين لا يُربط من اللوحة أصلاً (مستثنى في الخطة، أو متجاهَل، أو مشاركة كاملة). `link` و`linking` يكونان `null` في خلفية بلا عمليات. إنشاء مكتبة جديدة يبقى بـ `hint.command` على السيرفر.
+- ما يرفضه `link` بـ `409` قبل أي تغيير (ق-05.2، ق-05.3): سكربت الدفعات يعمل (القفل)، عملية أو فحص يجري، مكتبة مكررة مرقّمة، مكتبتان من نوع واحد على مجلد واحد، المكتبة غير موجودة في Jellyfin أو لم تصل البوابة، المجلد مربوط أصلاً أو داخل مجلد مكتبة أو يحتويه، مجلد مواسم مسلسل مباشرة (لمكتبة `tvshows`)، لا ملفات من نوع المكتبة، Jellyfin لا يقرأ المسار، المجلد لا يُقرأ على الـ NAS.
+- الصفحة تسأل كل 3 ثوانٍ وعملية تجري. خطوات الربط: `add` ثم `scan` ثم (عند الحاجة فقط، ق-05.6) `scan_all` ثم `verify`.
 - الحماية كبقية مسارات الإدارة (§6.1).
 
 ### 6.9 التحميل: من يحمّل، وكم، وسرعة خاصة لمشترك — القرار ق-01 · FR-1506، FR-1507
@@ -1363,3 +1395,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `/api/admin/stats` | T113 | FR-009 |
 | `/api/admin/downloads`، `/api/admin/downloads/clients/{id}/limit`، و`deviceId` في `POST /api/download/{id}` | T122 (القرار ق-01) | FR-1506، FR-1507 |
 | `/api/admin/nas-folders`، `/api/admin/nas-folders/scan`، `/api/admin/nas-folders/{id}` | T121 (القرار ق-02) | FR-1606 |
+| `/api/admin/nas-folders/{id}/link`، `/api/admin/nas-folders/sync`، `/api/admin/nas-folders/ops/{id}` | T124 (القرار ق-05) | FR-1607 |

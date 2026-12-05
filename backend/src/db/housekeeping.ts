@@ -9,6 +9,7 @@
 //   matches         kicked off more than 7 days ago (T100)
 //   view_events     and live_views: started more than 30 days ago (FR-803, T104)
 //   nas_scans       beyond the last 200; nas_folders gone for more than 90 days (decision ق-02.10)
+//   nas_ops         beyond the last 200 (decision ق-05.10)
 //   download_usage  days older than 35; download_links and download_limits that ended; download_clients
 //                   unseen for 35 days with no totals and no limit (decision ق-01.12)
 // then PRAGMA optimize and the search index's own optimize.

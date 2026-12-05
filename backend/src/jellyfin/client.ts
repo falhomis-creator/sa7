@@ -390,6 +390,27 @@ export class JellyfinClient {
     });
   }
 
+  /**
+   * Adds a folder to a library that exists, without starting a scan (decision ق-05; the call
+   * jf-libraries.mjs makes). Jellyfin answers 204; a library it does not know, or a folder it
+   * cannot see, is an error.
+   */
+  addLibraryPath(libraryName: string, folder: string): Promise<void> {
+    return this.noBody('POST', '/Library/VirtualFolders/Paths', { admin: true, query: { refreshLibrary: false }, body: { Name: libraryName, PathInfo: { Path: folder } }, timeoutMs: 120_000 });
+  }
+
+  /** Can Jellyfin's own account see this folder? (POST /Environment/ValidatePath: 204 yes, 404 no.) Jellyfin not answering, or refusing the key, is thrown. */
+  async canReadFolder(folder: string): Promise<boolean> {
+    try {
+      await this.noBody('POST', '/Environment/ValidatePath', { admin: true, body: { Path: folder, IsFile: false, ValidateWritable: false }, timeoutMs: 20_000 });
+      return true;
+    } catch (e) {
+      // any refusal of the path itself, as jf-libraries.mjs reads it (it asks only whether the answer is 2xx)
+      if (e instanceof JellyfinError && (e.kind === 'not_found' || e.kind === 'http')) return false;
+      throw e;
+    }
+  }
+
   /** Libraries with the progress of a refresh of each (admin key; T073 follows one library's scan). */
   async virtualFolders(): Promise<VirtualFolderInfo[]> {
     return (await this.json<VirtualFolderInfo[]>('GET', '/Library/VirtualFolders', { admin: true })) ?? [];

@@ -23,7 +23,9 @@ import { JellyfinClient } from './jellyfin/client.js';
 import { nightlyCleanup } from './db/housekeeping.js';
 import { SyncScheduler } from './jellyfin/schedule.js';
 import { CatalogSync } from './jellyfin/sync.js';
+import { hintFor, planReader } from './admin/nasFolders.js';
 import { LibraryScanner } from './admin/scan.js';
+import { LibrariesLock } from './libraries/guards.js';
 import { RemuxManager, scheduleTranscodeCleaning } from './playback/remux.js';
 import { isIntIn, readSetting } from './settings/read.js';
 import { syncMaintenanceFiles } from './admin/maintenance.js';
@@ -32,7 +34,8 @@ import { LiveHealth } from './live/health.js';
 import { MatchScheduler } from './matches/scheduler.js';
 import { FootballDataProvider } from './matches/providers/footballData.js';
 import { backupAlert } from './upkeep/status.js';
-import { NasWatcher, readWatchSettings } from './nas/watch.js';
+import { NasOps } from './nas/ops.js';
+import { NasWatcher, listDir, readWatchSettings } from './nas/watch.js';
 
 export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
@@ -61,6 +64,19 @@ export async function main(): Promise<FastifyInstance> {
     const scanner = new LibraryScanner({ db, jf, sync, log: syncLog });
     // Decision ق-02: folders on the NAS that no library holds (names only; nothing is written there)
     const nasWatcher = new NasWatcher({ db, jf, nasRoot: `\\\\${config.nasHost}`, log: syncLog });
+    // Decision ق-05: "ربط ومزامنة" from /admin, under the batch script's own guards and lock file
+    const planFile = path.join(config.paths.root, 'deploy', 'verify', 'libraries-plan.json');
+    const readPlan = planReader(planFile);
+    const nasOps = new NasOps({
+      db,
+      jf,
+      scanner,
+      lock: new LibrariesLock(path.join(config.paths.logs, 'verify', 'jf-libraries.lock')),
+      nasRoot: `\\\\${config.nasHost}`,
+      list: listDir(),
+      hintFor: (key, sibling) => hintFor(readPlan(), key, sibling),
+      log: syncLog,
+    });
     // T100: without the token the card shows the admin's manual matches only (configNotices says so)
     const token = config.secrets.footballDataToken;
     const matchProvider = token ? new FootballDataProvider({ token }) : null;
@@ -83,7 +99,7 @@ export async function main(): Promise<FastifyInstance> {
       // T073: "تحديث المكتبة الآن" (Jellyfin scan with the admin key, then the catalogue sync)
       scan: { scanner, sync },
       // ق-02: the page of unlinked NAS folders; the plan of batches says which batch takes a folder
-      nasWatch: { watcher: nasWatcher, planFile: path.join(config.paths.root, 'deploy', 'verify', 'libraries-plan.json') },
+      nasWatch: { watcher: nasWatcher, planFile, ops: nasOps },
       // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
       // T101: "تحديث الآن" on the matches page is the scheduler's own fetch
@@ -116,6 +132,7 @@ export async function main(): Promise<FastifyInstance> {
     const interrupted = sync.recoverInterrupted();
     if (interrupted) log.warn(`${interrupted} catalogue sync(s) were interrupted by the last stop`);
     if (nasWatcher.recoverInterrupted()) log.warn('a look at the NAS folders was interrupted by the last stop');
+    if (nasOps.recoverInterrupted()) log.warn('a link or a library sync asked from /admin was interrupted by the last stop');
     const scheduler = new SyncScheduler(sync, db, {
       housekeeping: () => {
         const h = nightlyCleanup(db);

@@ -5,15 +5,22 @@
 //   POST /api/admin/nas-folders/scan   "فحص المجلدات الجديدة الآن" -> 202 { scanId }; 409 while one runs
 //   PUT  /api/admin/nas-folders/{id}   { status: "ignored" | "new" }: "تجاهل", or back to an alert
 //
+//
+// Decision ق-05 (it replaces the owner's decision ق-02 (5), "no linking from the panel"):
+//   POST /api/admin/nas-folders/{id}/link   { library? } -> 202 { opId }: the folder is added to a
+//                                           library that exists, that library is scanned and synced
+//   POST /api/admin/nas-folders/sync        { sectionId? } -> 202 { opId }: one library, or all
+//   GET  /api/admin/nas-folders/ops/{id}    one operation, with its proof once it ended
+// The work and its guards are nas/ops.ts. Creating a library stays with the guarded script.
+//
 // The count of folders that wait ('new', still there) goes in GET /api/admin/me (alerts.newFolders).
-// Linking a folder to its library is not done here (the owner's decision 5): the page says which
-// batch of deploy\verify\libraries-plan.json takes it, and the guarded script does the rest.
 
 import { readFileSync, statSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
+import { linkTarget, type NasOps } from '../nas/ops.js';
 import { readName, readWatchSettings, type FolderStatus, type NasWatcher } from '../nas/watch.js';
 
 // ------------------------------------------------------------------ what to do with a folder
@@ -106,6 +113,8 @@ export interface NasFoldersDeps {
   watcher: NasWatcher;
   /** deploy\verify\libraries-plan.json on the server; null: no plan to read. */
   planFile?: string | null;
+  /** Decision ق-05: "ربط ومزامنة" and "مزامنة مكتبة". Without it the page only reads and decides. */
+  ops?: NasOps;
   now?: () => number;
 }
 
@@ -126,6 +135,8 @@ interface FolderRow {
   decided_by: string | null;
 }
 const iso = (s: number | null) => (s === null ? null : new Date(Number(s) * 1000).toISOString());
+/** The last operations shown on the page (ق-05). */
+export const RECENT_OPS = 8;
 /** Folders in one answer; the alerts come first, so none of them is ever cut off. */
 export const MAX_FOLDERS = 1000;
 
@@ -137,7 +148,17 @@ export function newFolderCount(db: Db): number {
 export function adminNasFolderRoutes(app: FastifyInstance, d: NasFoldersDeps): void {
   const now = d.now ?? Date.now;
   const plan = planReader(d.planFile ?? null);
-  const shape = (r: FolderRow) => ({
+  const linkOf = (hint: Hint, status: FolderStatus, pathKey: string) => {
+    if (!d.ops) return null;
+    if (status === 'ignored') return { library: null, choose: false, among: null, refused: 'متجاهَل: ألغِ التجاهل أولاً.' };
+    const t = linkTarget(hint, pathKey);
+    return { library: t.library, choose: t.library === null && t.refused === null, among: t.among, refused: t.refused };
+  };
+  const shape = (r: FolderRow) => {
+    const hint = hintFor(plan(), r.path_key, r.sibling_library);
+    return { ...shapeRow(r, hint), link: linkOf(hint, r.status, r.path_key) };
+  };
+  const shapeRow = (r: FolderRow, hint: Hint) => ({
     id: Number(r.id),
     name: r.name,
     path: r.path,
@@ -147,7 +168,7 @@ export function adminNasFolderRoutes(app: FastifyInstance, d: NasFoldersDeps): v
     mediaFiles: Number(r.media_files),
     countedAll: Number(r.counted_all) === 1,
     siblingLibrary: r.sibling_library,
-    hint: hintFor(plan(), r.path_key, r.sibling_library),
+    hint,
     firstSeenAt: iso(r.first_seen_at),
     lastSeenAt: iso(r.last_seen_at),
     decidedAt: iso(r.decided_at),
@@ -179,7 +200,43 @@ export function adminNasFolderRoutes(app: FastifyInstance, d: NasFoldersDeps): v
         : null,
       counts,
       folders: rows.map(shape),
+      // ق-05: null when the backend runs without the operations (tests of other routes)
+      linking: d.ops
+        ? {
+            libraries: d.ops.sections().map((x) => ({ sectionId: Number(x.id), name: x.jf_name, kind: x.kind })),
+            running: d.ops.running === null ? null : d.ops.view(d.ops.running),
+            recent: d.ops.recent(RECENT_OPS).filter((o) => o.status !== 'running'),
+          }
+        : null,
     };
+  });
+
+  // ---------------------------------------------------------------- ق-05
+  const ops = (): NasOps => {
+    if (!d.ops) throw new AppError('CONFLICT', { message: 'الربط من اللوحة غير مفعّل في هذا التشغيل.' });
+    return d.ops;
+  };
+  const linkBody = z.object({ library: z.string().trim().min(1).max(200).optional() }).strict();
+  app.post<{ Params: { id: string } }>('/api/admin/nas-folders/:id/link', async (req, reply) => {
+    if (!/^\d{1,15}$/.test(req.params.id)) throw new AppError('NOT_FOUND', { message: 'لم نجد هذا المجلد.' });
+    const b = linkBody.safeParse(req.body ?? {});
+    if (!b.success) throw new AppError('VALIDATION', { details: { library: 'a library name' } });
+    const r = await ops().link(Number(req.params.id), b.data.library, req.admin?.username ?? null);
+    return reply.code(202).send(r);
+  });
+
+  const syncBody = z.object({ sectionId: z.number().int().positive().nullable().optional() }).strict();
+  app.post('/api/admin/nas-folders/sync', async (req, reply) => {
+    const b = syncBody.safeParse(req.body ?? {});
+    if (!b.success) throw new AppError('VALIDATION', { details: { sectionId: 'a section id, or nothing for every library' } });
+    const r = await ops().sync(b.data.sectionId ?? null, req.admin?.username ?? null);
+    return reply.code(202).send(r);
+  });
+
+  app.get<{ Params: { id: string } }>('/api/admin/nas-folders/ops/:id', async (req) => {
+    const v = /^\d{1,15}$/.test(req.params.id) ? ops().view(Number(req.params.id)) : null;
+    if (!v) throw new AppError('NOT_FOUND', { message: 'لا توجد عملية بهذا الرقم.' });
+    return v;
   });
 
   app.post('/api/admin/nas-folders/scan', async (req, reply) => {

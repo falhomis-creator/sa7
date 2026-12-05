@@ -7,15 +7,18 @@
 //   - what was already there at the first look ("معروفة مسبقاً"), and what is ignored, by the
 //     owner's list of names or by his own press
 //   - what is watched: the shares, the names left out, and whether the nightly look runs
-// Linking a folder to its library is not done from here (the owner's decision): the guarded batch
-// script does it. While a look runs the page asks every 3 seconds.
+// Decision ق-05 (it replaces "no linking from here" of ق-02): a folder is linked to a library that
+// exists with "ربط ومزامنة", and a library is scanned and synced with "مزامنة مكتبة"; both end
+// with a proof (NasLink.tsx). Creating a library stays with the guarded batch script.
+// While a look or an operation runs the page asks every 3 seconds.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { count, counted, FILES, FOLDERS } from '../lib/format';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
+import { intoView, LinkControl, OpDone, OpRunning, RecentOps, SyncBox, type LibraryRef, type LinkInfo, type Linking } from './NasLink';
 
 export type FolderStatus = 'new' | 'known' | 'ignored';
 export type Hint =
@@ -34,6 +37,8 @@ export interface NasFolder {
   countedAll: boolean;
   siblingLibrary: string | null;
   hint: Hint;
+  /** ق-05: where this folder may be linked from the page; null: this backend does not link. */
+  link: LinkInfo | null;
   firstSeenAt: string;
   lastSeenAt: string;
   decidedAt: string | null;
@@ -57,6 +62,8 @@ export interface NasFoldersData {
   last: NasLook | null;
   counts: Record<FolderStatus, number>;
   folders: NasFolder[];
+  /** ق-05: the libraries that exist, the operation that runs, and the last ones. */
+  linking: Linking | null;
 }
 
 const KEY = [ADMIN_KEY, 'nas-folders'] as const;
@@ -96,7 +103,11 @@ export function filesText(f: Pick<NasFolder, 'mediaFiles' | 'countedAll' | 'orig
 }
 
 /** What to do with a folder that waits, in the owner's words. */
-export function HintText({ hint }: { hint: Hint }) {
+export function HintText({ hint, linkable = false }: { hint: Hint; linkable?: boolean }) {
+  // ق-05: a folder that can be linked from the page needs no command
+  if (linkable && hint.kind === 'batch') return <>تتبع المجلدات التي بجانبه مكتبة «{hint.library}» في خطة المكتبات (الدفعة {hint.batch}).</>;
+  if (linkable && hint.kind === 'library') return <>بجانبه مجلدات مكتبة «{hint.library}».</>;
+  if (linkable && hint.kind === 'plan') return <>لا مكتبة بجانبه. إن كانت مكتبته موجودة فاخترها؛ وإن كان قسماً جديداً فإنشاء مكتبته من السيرفر (أبلغ المدير).</>;
   if (hint.kind === 'batch')
     return (
       <>
@@ -126,7 +137,7 @@ export default function NasFolders() {
     queryKey: KEY,
     queryFn: () => adminApi.get<NasFoldersData>('/api/admin/nas-folders'),
     staleTime: 0,
-    refetchInterval: (query) => (query.state.data?.running ? RUNNING_EVERY_MS : IDLE_EVERY_MS),
+    refetchInterval: (query) => (query.state.data?.running || query.state.data?.linking?.running ? RUNNING_EVERY_MS : IDLE_EVERY_MS),
   });
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const failed = (e: unknown) => setNotice({ ok: false, text: e instanceof ApiError ? e.message : 'حدث خطأ، حاول مرة أخرى.' });
@@ -155,19 +166,58 @@ export default function NasFolders() {
     },
   });
 
+  // ق-05: "ربط ومزامنة" and "مزامنة مكتبة"; the answer is the operation's number, the rest comes with the page
+  const started = (text: string) => () => {
+    setNotice({ ok: true, text });
+    void qc.invalidateQueries({ queryKey: KEY });
+  };
+  const refused = (e: unknown) => {
+    failed(e);
+    void qc.invalidateQueries({ queryKey: KEY });
+  };
+  const link = useMutation({
+    mutationFn: (v: { id: number; library: string | undefined }) => adminApi.post<{ opId: number }>(`/api/admin/nas-folders/${v.id}/link`, v.library === undefined ? {} : { library: v.library }),
+    onSuccess: started('بدأ الربط. تابع الخطوات أدناه.'),
+    onError: refused,
+  });
+  const sync = useMutation({
+    mutationFn: (sectionId: number | null) => adminApi.post<{ opId: number }>('/api/admin/nas-folders/sync', sectionId === null ? {} : { sectionId }),
+    onSuccess: started('بدأت المزامنة. تابع الخطوات أدناه.'),
+    onError: refused,
+  });
+  // an operation that just ended changed what waits: the header's count is asked again
+  const runningOp = q.data?.linking?.running?.id ?? null;
+  const lastRunning = useRef<number | null>(null);
+  /** The operation that ended while this page was open: its result is shown at the top. */
+  const [doneId, setDoneId] = useState<number | null>(null);
+  useEffect(() => {
+    if (lastRunning.current !== null && runningOp === null) {
+      setNotice(null);
+      setDoneId(lastRunning.current);
+      void qc.invalidateQueries({ queryKey: ME_KEY });
+    }
+    if (runningOp !== null) setDoneId(null);
+    lastRunning.current = runningOp;
+  }, [runningOp, qc]);
+
   if (q.isPending) return <Spinner />;
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
   const d = q.data;
   const by = (s: FolderStatus) => d.folders.filter((f) => f.status === s);
   const waiting = by('new');
   const busy = decide.isPending;
+  const linking = d.linking;
+  const libraries: LibraryRef[] = linking?.libraries ?? [];
+  const opBusy = (linking?.running ?? null) !== null || link.isPending || sync.isPending;
+  const onLink = (id: number, library: string | undefined) => link.mutate({ id, library });
+  const done = doneId === null ? null : (linking?.recent.find((o) => o.id === doneId) ?? null);
 
   return (
     <section className="space-y-6">
       <header className="space-y-1">
         <h1 className="text-xl font-bold">مجلدات الـ NAS</h1>
         <p className="text-sm text-muted">
-          المجلدات التي فيها ملفات وسائط ولا تتبع أي مكتبة في Jellyfin، فلا يراها المشتركون. الفحص يقرأ أسماء المجلدات فقط، ولا يكتب شيئاً على الـ NAS ولا يغيّر المكتبات.
+          المجلدات التي فيها ملفات وسائط ولا تتبع أي مكتبة في Jellyfin، فلا يراها المشتركون. «ربط ومزامنة» يضيف المجلد إلى مكتبته ويُظهره في البوابة. الفحص يقرأ أسماء المجلدات فقط، ولا يكتب شيئاً على الـ NAS ولا يغيّر المكتبات.
         </p>
       </header>
 
@@ -198,10 +248,13 @@ export default function NasFolders() {
       </div>
 
       {notice && (
-        <p role={notice.ok ? 'status' : 'alert'} className={`rounded-lg px-4 py-3 text-sm ${notice.ok ? 'bg-ok/10 text-ok' : 'bg-danger/10 text-danger'}`}>
+        <p ref={intoView} role={notice.ok ? 'status' : 'alert'} className={`rounded-lg px-4 py-3 text-sm ${notice.ok ? 'bg-ok/10 text-ok' : 'bg-danger/10 text-danger'}`}>
           {notice.text}
         </p>
       )}
+
+      {linking?.running && <OpRunning op={linking.running} />}
+      {done && !linking?.running && <OpDone op={done} />}
 
       <section aria-labelledby="nas-new" className="space-y-3">
         <h2 id="nas-new" className="font-medium">
@@ -225,8 +278,9 @@ export default function NasFolders() {
                 </div>
                 <PathText path={f.path} className="block break-all text-start text-xs text-muted" />
                 <p className="text-sm">
-                  <HintText hint={f.hint} />
+                  <HintText hint={f.hint} linkable={f.link !== null && f.link.refused === null} />
                 </p>
+                <LinkControl folder={f} link={f.link} libraries={libraries} busy={opBusy} onLink={onLink} />
               </li>
             ))}
           </ul>
@@ -244,6 +298,7 @@ export default function NasFolders() {
           { label: 'تجاهل', status: 'ignored' },
         ]}
         onDecide={(id, status) => decide.mutate({ id, status })}
+        extra={(f) => <LinkControl folder={f} link={f.link} libraries={libraries} busy={opBusy} onLink={onLink} />}
       />
       <FolderTable
         id="nas-ignored"
@@ -255,6 +310,9 @@ export default function NasFolders() {
         onDecide={(id, status) => decide.mutate({ id, status })}
       />
       {d.folders.length < d.counts.new + d.counts.known + d.counts.ignored && <p className="text-xs text-faint">تظهر أول {count(d.folders.length)} مجلد فقط؛ الجديدة كلها بينها.</p>}
+
+      {linking && <SyncBox libraries={libraries} busy={opBusy} onSync={(sectionId) => sync.mutate(sectionId)} />}
+      {linking && <RecentOps ops={done ? linking.recent.filter((o) => o.id !== done.id) : linking.recent} />}
 
       {/* a fresh form after each save: the key makes React start it again from the saved values */}
       <Watched key={JSON.stringify([d.enabled, d.shares, d.ignore])} data={d} onSaved={(text) => setNotice({ ok: true, text })} />
@@ -270,6 +328,8 @@ function FolderTable(p: {
   busy: boolean;
   actions: { label: string; status: 'ignored' | 'new' }[];
   onDecide: (id: number, status: 'ignored' | 'new') => void;
+  /** ق-05: under the folder's path (its "ربط ومزامنة"). */
+  extra?: (f: NasFolder) => ReactNode;
 }) {
   return (
     <section aria-labelledby={p.id} className="space-y-2">
@@ -294,9 +354,11 @@ function FolderTable(p: {
             <tbody className="divide-y divide-line">
               {p.folders.map((f) => (
                 <tr key={f.id}>
-                  <td className="max-w-md px-3 py-2">
+                  {/* min-w: on a phone the table scrolls sideways inside its box instead of breaking the sentence under the path word by word */}
+                  <td className={`max-w-md px-3 py-2 ${p.extra ? 'min-w-64' : ''}`}>
                     <bdi className="block font-medium">{f.name}</bdi>
                     <PathText path={f.path} className="block break-all text-start text-xs text-faint" />
+                    {p.extra && <div className="mt-2">{p.extra(f)}</div>}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2">{filesText(f)}</td>
                   <td className="whitespace-nowrap px-3 py-2 text-muted">{when(f.lastSeenAt)}</td>

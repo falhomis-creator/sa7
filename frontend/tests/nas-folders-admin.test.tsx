@@ -20,6 +20,7 @@ const folder = (o: Partial<NasFolder>): NasFolder => ({
   countedAll: true,
   siblingLibrary: 'المسلسلات الهندية',
   hint: { kind: 'batch', batch: 4, library: 'المسلسلات الهندية', command: 'node deploy\\verify\\jf-libraries.mjs --batch=4' },
+  link: null, // a backend without the operations of ق-05 (those are in nas-link-admin.test.tsx)
   firstSeenAt: '2026-12-05T01:05:00.000Z',
   lastSeenAt: '2026-12-05T01:05:00.000Z',
   decidedAt: null,
@@ -33,6 +34,7 @@ const DATA: NasFoldersData = {
   running: null,
   last: { scanId: 7, source: 'nightly', startedAt: '2026-12-05T01:05:00.000Z', finishedAt: '2026-12-05T01:05:20.000Z', status: 'ok', foldersRead: 214, foundNew: 1, message: null },
   counts: { new: 1, known: 2, ignored: 1 },
+  linking: null,
   folders: [
     folder({}),
     folder({ id: 2, name: 'وادي الذئاب', path: '\\\\192.168.50.233\\sa7-06\\قسم التركي المترجم\\وادي الذئاب', share: 'sa7-06', status: 'known', origin: 'baseline', mediaFiles: 300, countedAll: false, hint: { kind: 'excepted', batch: 7, library: 'المسلسلات التركية المترجمة' } }),

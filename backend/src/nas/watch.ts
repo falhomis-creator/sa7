@@ -46,6 +46,14 @@ export function isMediaFile(name: string): boolean {
   return VIDEO_EXT.has(e) || AUDIO_EXT.has(e);
 }
 
+export type MediaKind = 'video' | 'audio' | 'both';
+/** What kind of library reads this file (decision ق-05 counts a folder for one library): null for none. */
+export function mediaKind(name: string): MediaKind | null {
+  if (!isMediaFile(name)) return null;
+  const e = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
+  return VIDEO_EXT.has(e) ? (AUDIO_EXT.has(e) ? 'both' : 'video') : 'audio';
+}
+
 /** Folders never part of a library (the NAS's and Windows' own); the look does not enter them. */
 export const SKIP_DIR = /^(\.|@|\$|#recycle|lost\+found$|System Volume Information$|Network Recycle Bin)/i;
 
@@ -552,10 +560,13 @@ export class NasWatcher {
 // ------------------------------------------------------------------ the nightly clean-up
 export const SCANS_KEEP = 200;
 export const GONE_KEEP_DAYS = 90;
+export const OPS_KEEP = 200;
 
-/** Looks beyond the last 200, and folders gone for more than 90 days (decision ق-02.10). */
+/** Looks beyond the last 200, folders gone for more than 90 days (decision ق-02.10), operations beyond the last 200 (ق-05.10). */
 export function deleteOldNasRows(db: Db, nowS: number): number {
   const scans = Number(db.prepare("DELETE FROM nas_scans WHERE status <> 'running' AND id NOT IN (SELECT id FROM nas_scans ORDER BY id DESC LIMIT ?)").run(SCANS_KEEP).changes);
   const folders = Number(db.prepare('DELETE FROM nas_folders WHERE gone_at IS NOT NULL AND gone_at < ?').run(nowS - GONE_KEEP_DAYS * 86_400).changes);
-  return scans + folders;
+  // decision ق-05.10: the operations asked from the panel
+  const ops = Number(db.prepare("DELETE FROM nas_ops WHERE status <> 'running' AND id NOT IN (SELECT id FROM nas_ops ORDER BY id DESC LIMIT ?)").run(OPS_KEEP).changes);
+  return scans + folders + ops;
 }
