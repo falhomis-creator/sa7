@@ -2,6 +2,11 @@
 // localStorage. Nothing of it is ever sent to the server (FR-503): two phones on the same line see
 // nothing of each other. Fields this file does not know are kept as they are.
 //
+// One exception since the owner's decision ق-01 (2026-12-05): `id`, a random name of this phone,
+// made at the first press on "تحميل" and sent with the request for a download link only
+// (deviceId()). It says nothing of what the phone watched; it tells the owner's panel that two
+// downloads are the same phone when its address changed. "امسح بياناتي" removes it with the rest.
+//
 // T084 adds what "continue watching" and the favourites stand on (FR-501, FR-502, FR-505, FR-506):
 //   - progress: where each film or episode was left, 200 at most (the oldest go first). Less than
 //     two minutes in is not worth remembering; past 95% the work is finished and is forgotten.
@@ -88,6 +93,30 @@ export function clearDevice(): void {
     // no storage: what was kept in memory is gone already
   }
   changed();
+}
+
+// ---------------------------------------------------------------- the phone's random id (decision ق-01.1)
+/** 16 random bytes as 22 characters of base64url: what the backend takes as a device id. */
+export const DEVICE_ID = /^[A-Za-z0-9_-]{22}$/;
+
+function randomId(): string {
+  const bytes = new Uint8Array(16);
+  // getRandomValues works on plain http too (only crypto.subtle needs https)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * This phone's id, made the first time it is asked for and kept with the rest. Without storage it
+ * lasts for the visit. Something else under `id` (another program, a hand) is replaced.
+ */
+export function deviceId(): string {
+  const kept = readDevice().id;
+  if (typeof kept === 'string' && DEVICE_ID.test(kept)) return kept;
+  const id = randomId();
+  updateDevice((d) => ({ ...d, id }));
+  return id;
 }
 
 // ---------------------------------------------------------------- positions (FR-501, FR-505)

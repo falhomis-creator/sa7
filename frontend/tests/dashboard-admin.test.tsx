@@ -101,6 +101,12 @@ describe('the numbers', () => {
     expect(screen.getByText('آخر تحديث 12:15:02')).toBeTruthy(); // Yemen time
   });
 
+  it('"now" points to the downloads page: who downloads, how much, and a speed for one subscriber (decision ق-01)', async () => {
+    await open();
+    const link = within(region('الآن')).getByRole('link', { name: 'صفحة التحميل' });
+    expect(link.getAttribute('href')).toBe('/admin/downloads');
+  });
+
   it('without the log: the warning on "now" and on the refusals', async () => {
     data.now.exact = false;
     data.connRejected = { known: false, stream: 0, download: 0, addresses: [] };

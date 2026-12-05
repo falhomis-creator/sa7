@@ -36,6 +36,8 @@ import { adminGenreRoutes } from './admin/genres.js';
 import { trendingRoutes } from './stats/trending.js';
 import { viewEventRoutes } from './stats/views.js';
 import { adminStatsRoutes } from './stats/dashboard.js';
+import { adminDownloadRoutes } from './admin/downloads.js';
+import { DownloadUsage } from './downloads/usage.js';
 import { AccessLog } from './stats/nginxLog.js';
 import { Activity } from './stats/now.js';
 import { liveDirOf, liveRoutes } from './live/channels.js';
@@ -191,10 +193,14 @@ export function buildApp(d: AppDeps): FastifyInstance {
   adminBlockedRoutes(app, { db: d.db, now: d.stream?.now, flush: () => blocked.flush() });
   // T113: the statistics. One memory of who plays now, fed by /s/ and /dl/ below and by nginx's log
   const activity = d.activity ?? new Activity({ now: d.stream?.now });
+  // ق-01: the same log gives the bytes of every finished download, counted per client and day
   const accessLog =
-    typeof d.accessLog === 'string' ? new AccessLog({ file: d.accessLog, activity, onError: (m) => app.log.warn(m) }) : (d.accessLog ?? null);
+    typeof d.accessLog === 'string'
+      ? new AccessLog({ file: d.accessLog, activity, usage: new DownloadUsage(d.db), onError: (m) => app.log.warn(m) })
+      : (d.accessLog ?? null);
   app.addHook('onClose', async () => accessLog?.close());
   adminStatsRoutes(app, { db: d.db, activity, log: accessLog, now: d.admin?.now ?? d.stream?.now });
+  adminDownloadRoutes(app, { db: d.db, activity, log: accessLog, now: d.admin?.now ?? d.stream?.now });
   const nginx = d.nginx;
   const mp = d.maintenance;
   const isMaintenance = (k: string) => (MAINTENANCE_KEYS as readonly string[]).includes(k);

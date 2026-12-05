@@ -278,7 +278,8 @@ function FolderTable(p: {
       </h2>
       <p className="text-sm text-muted">{p.about}</p>
       {p.folders.length > 0 && (
-        <div className="overflow-x-auto rounded-card border border-line">
+        <div className="relative overflow-x-auto rounded-card border border-line">
+          {/* relative: the header's screen-reader word is absolute and must stay inside the box that scrolls, or a narrow page scrolls sideways */}
           <table className="w-full text-sm">
             <thead className="bg-surface text-muted">
               <tr>

@@ -120,7 +120,7 @@ export async function main(): Promise<FastifyInstance> {
       housekeeping: () => {
         const h = nightlyCleanup(db);
         if (h.error) log.warn(`database clean-up failed: ${h.error}`);
-        else log.info(`database clean-up: ${h.blocked} refused-attempt rows, ${h.sessions} admin sessions, ${h.syncRuns} sync runs, ${h.reports} reports, ${h.matches} matches, ${h.views} viewings, ${h.nas} NAS-folder rows removed`);
+        else log.info(`database clean-up: ${h.blocked} refused-attempt rows, ${h.sessions} admin sessions, ${h.syncRuns} sync runs, ${h.reports} reports, ${h.matches} matches, ${h.views} viewings, ${h.nas} NAS-folder rows, ${h.downloads} download rows removed`);
       },
       // ق-02: after the nightly sync and the clean-up; a look already running (asked from /admin) is enough
       afterNightly: () => {

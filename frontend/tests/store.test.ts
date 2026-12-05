@@ -6,7 +6,9 @@ import {
   clearDevice,
   clearProgress,
   continueWatching,
+  DEVICE_ID,
   DEVICE_KEY,
+  deviceId,
   FAVORITES_MAX,
   favorites,
   isFavorite,
@@ -285,3 +287,81 @@ describe('useDevice: a component follows the store', () => {
     expect(reads).toBe(afterClear);
   });
 });
+
+describe("the phone's random id (decision ق-01.1)", () => {
+  it('made the first time it is asked for, 22 characters of base64url, and the same from then on', () => {
+    expect(stored()).toBeNull(); // not before a download is asked for
+    const id = deviceId();
+    expect(id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(DEVICE_ID.test(id)).toBe(true);
+    expect(deviceId()).toBe(id);
+    expect(stored()).toEqual({ v: 1, id });
+    // what else the phone remembers stays as it is
+    toggleFavorite('f');
+    saveProgress('ep', 'show', 600, HOUR);
+    expect(deviceId()).toBe(id);
+    expect(favorites()).toEqual(['f']);
+  });
+
+  it('two phones do not get the same one', () => {
+    const a = deviceId();
+    clearDevice();
+    localStorage.clear();
+    const b = deviceId();
+    expect(b).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(b).not.toBe(a);
+  });
+
+  it('"امسح بياناتي" forgets it: the next download is a new phone to the server', () => {
+    const a = deviceId();
+    toggleFavorite('f');
+    clearDevice();
+    expect(localStorage.getItem(DEVICE_KEY)).toBeNull();
+    expect(deviceId()).not.toBe(a);
+  });
+
+  it('something under "id" that is not one of ours is replaced; the rest is kept', () => {
+    for (const odd of ['short', 5, null, 'a'.repeat(23), `${'a'.repeat(21)}+`]) {
+      put({ v: 1, id: odd, favorites: ['f'] });
+      const id = deviceId();
+      expect(id, String(odd)).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      expect(stored()).toEqual({ v: 1, id, favorites: ['f'] });
+    }
+  });
+
+  it('a browser that refuses storage: the same id for the visit', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('no', 'QuotaExceededError');
+    });
+    const id = deviceId();
+    expect(id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(deviceId()).toBe(id);
+  });
+
+  it('a browser without crypto still gets an id of the same shape', () => {
+    vi.stubGlobal('crypto', undefined);
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const id = deviceId();
+      expect(id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      // sixteen bytes of 128 each, not sixteen zeros
+      expect(random).toHaveBeenCalledTimes(16);
+      expect(id).toBe('gICAgICAgICAgICAgICAgA');
+      expect(deviceId()).toBe(id);
+    } finally {
+      random.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('the bytes are the ones the browser gave, as base64url without padding', () => {
+    const spy = vi.spyOn(crypto, 'getRandomValues').mockImplementation((arr) => {
+      (arr as Uint8Array).set([0xfb, 0xff, 0xbf, 0xfe, 0xfb, 0xff, 0xbf, 0xfe, 0xfb, 0xff, 0xbf, 0xfe, 0xfb, 0xff, 0xbf, 0xfe]);
+      return arr;
+    });
+    // + and / of plain base64 become - and _, and the == at the end is gone
+    expect(deviceId()).toBe('-_-__vv_v_77_7_--_-__g');
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+

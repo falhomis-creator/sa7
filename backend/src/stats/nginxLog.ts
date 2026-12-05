@@ -6,6 +6,10 @@
 //     limit_conn (deploy/nginx/nginx.conf). Counted per Yemen day, per path and per address.
 //   - the end of a request: the line carries $request_id last, the same id the backend got in
 //     X-Sa7-Request, so Activity (stats/now.ts) knows the file answer is over.
+//   - decision ق-01: the bytes of every finished download (GET on /dl/ answered 200 or 206), given
+//     to downloads/usage.ts with what Activity remembered of the request. Unlike the refusals these
+//     are kept in the database, so a line must be counted once: only lines after the place the
+//     count stopped at (kept with the totals) are given, across restarts and turned logs.
 // The whole file is read when the backend starts, with the copies the daily upkeep turned in the last
 // KEEP_DAYS days (T114, decision ل6), then what was added every 10 seconds (nginx writes its buffer
 // every 10 seconds: flush=10s). A new file in its place (turned) is read from its start, after the
@@ -22,6 +26,7 @@
 import { open, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { yemenClock } from '../jellyfin/schedule.js';
+import type { DownloadUsage } from '../downloads/usage.js';
 import type { Activity } from './now.js';
 
 export interface LogLine {
@@ -30,17 +35,19 @@ export interface LogLine {
   method: string;
   path: string;
   status: number;
+  /** $body_bytes_sent: what really left the server for this request. */
+  bytes: number;
   requestId: string | null;
 }
 
-const LINE = /^(\S+) \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) \d+ \S+ "(?:[^"\\]|\\.)*"(?: ([0-9a-f]{32}))?$/;
+const LINE = /^(\S+) \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+) \S+ "(?:[^"\\]|\\.)*"(?: ([0-9a-f]{32}))?$/;
 
 export function parseLine(text: string): LogLine | null {
   const m = LINE.exec(text);
   if (!m) return null;
   const atMs = Date.parse(m[2] as string);
   if (!Number.isFinite(atMs)) return null;
-  return { ip: m[1] as string, atMs, method: m[3] as string, path: m[4] as string, status: Number(m[5]), requestId: m[6] ?? null };
+  return { ip: m[1] as string, atMs, method: m[3] as string, path: m[4] as string, status: Number(m[5]), bytes: Number(m[6]), requestId: m[7] ?? null };
 }
 
 /** "/s/…" -> 'stream', "/dl/…" -> 'download', anything else null. The probe is the server's own. */
@@ -116,6 +123,8 @@ export interface AccessLogOptions {
   /** nginx\logs\access.log; null: there is no log to read (a backend without nginx, tests). */
   file: string | null;
   activity?: Activity;
+  /** Decision ق-01: where the bytes of finished downloads are counted (downloads/usage.ts). */
+  usage?: DownloadUsage;
   now?: () => number;
   /** Read every POLL_MS on its own (false in the tests, which call poll()). */
   autoPoll?: boolean;
@@ -134,6 +143,8 @@ export class AccessLog {
   private timer: NodeJS.Timeout | null = null;
   private lastError: string | null = null;
   private started = false;
+  /** Lines of the log that start at or after this byte count for the download totals (ق-01.9). */
+  private usageFrom = 0;
 
   constructor(o: AccessLogOptions) {
     this.o = o;
@@ -164,20 +175,27 @@ export class AccessLog {
   private restart(): void {
     this.offset = 0;
     this.carry = '';
+    this.usageFrom = 0; // a new file: all of it is new to the download totals too
     // the counts stay: the lines of the old file happened, and the new file holds only new ones
   }
 
-  /** Reads [from, to) of a file into take(). Returns where it stopped. */
-  private async readRange(file: string, from: number, to: number): Promise<number> {
+  /**
+   * Reads [from, to) of a file into take(). Returns where it stopped. usageFrom: the lines from
+   * this byte on are new to the download totals (always the start of a line: the end of the last
+   * whole line counted, kept with the totals).
+   */
+  private async readRange(file: string, from: number, to: number, usageFrom: number): Promise<number> {
     let at = from;
     const fh = await open(file, 'r');
     try {
       const buf = Buffer.alloc(CHUNK);
       while (at < to) {
-        const { bytesRead } = await fh.read(buf, 0, Math.min(CHUNK, to - at), at);
+        // the lines before usageFrom and those after it never share a chunk
+        const end = at < usageFrom && usageFrom < to ? usageFrom : to;
+        const { bytesRead } = await fh.read(buf, 0, Math.min(CHUNK, end - at), at);
         if (bytesRead === 0) break;
+        this.take(buf.toString('latin1', 0, bytesRead), at >= usageFrom);
         at += bytesRead;
-        this.take(buf.toString('latin1', 0, bytesRead));
       }
     } finally {
       await fh.close();
@@ -205,28 +223,37 @@ export class AccessLog {
     const file = this.o.file;
     if (!file) return;
     try {
+      const st = await stat(file);
+      const ino = Number(st.ino);
       // once, when the backend starts: the copies turned by the daily upkeep, for the refusals of
       // 7 and 30 days (decision ل6)
       if (!this.started) {
         this.started = true;
+        // ق-01.9: of all that is read now, only what follows the place the count of downloads
+        // stopped at is new to it. That place is in the log itself, or in a copy turned since.
+        const counted = this.o.usage?.position() ?? null;
         for (const r of await this.rotated(file)) {
           this.carry = '';
-          await this.readRange(r.path, 0, r.size);
+          await this.readRange(r.path, 0, r.size, counted && counted.fileId === String(r.ino) && counted.offset <= r.size ? counted.offset : r.size);
         }
         this.carry = '';
+        if (counted === null) this.usageFrom = st.size; // the very first time: nothing of the past is counted
+        else if (counted.fileId === String(ino) && counted.offset <= st.size) this.usageFrom = counted.offset;
+        else this.usageFrom = 0; // the count stopped in a file turned since: this one is all new
       }
-      const st = await stat(file);
-      const ino = Number(st.ino);
       const replaced = this.ino !== -1 && ino !== 0 && ino !== this.ino;
       if (replaced) {
         // turned: what nginx wrote into the old file after the last read is read from its new name
         const old = (await this.rotated(file)).find((r) => r.ino === this.ino);
-        if (old && old.size > this.offset) await this.readRange(old.path, this.offset, old.size);
+        if (old && old.size > this.offset) await this.readRange(old.path, this.offset, old.size, this.usageFrom);
       }
       // turned (a new file in its place) or emptied: from the start again
       if (replaced || st.size < this.offset) this.restart();
       this.ino = ino;
-      if (st.size > this.offset) this.offset = await this.readRange(file, this.offset, st.size);
+      if (st.size > this.offset) this.offset = await this.readRange(file, this.offset, st.size, this.usageFrom);
+      // ق-01.9: the totals of this read and the place it stopped at (the end of the last whole
+      // line), in one transaction. A refusal of the database keeps the lines for the next read.
+      this.o.usage?.flush({ fileId: String(ino), offset: this.offset - Buffer.byteLength(this.carry, 'latin1') }, Math.floor(this.now() / 1000));
       this.lastOkAt = this.now();
       this.lastError = null;
       this.rejections.prune(yemenClock(this.now() - (KEEP_DAYS - 1) * 86_400_000).day);
@@ -237,7 +264,8 @@ export class AccessLog {
     }
   }
 
-  private take(text: string): void {
+  /** countDownloads: these lines are new to the download totals (false for what was counted before a restart). */
+  private take(text: string, countDownloads: boolean): void {
     const parts = (this.carry + text).split('\n');
     this.carry = parts.pop() ?? '';
     for (const raw of parts) {
@@ -245,8 +273,12 @@ export class AccessLog {
       if (!l) continue;
       const kind = pathKind(l.path);
       if (!kind) continue;
-      if (l.requestId) this.o.activity?.finished(l.requestId);
+      const was = l.requestId ? (this.o.activity?.finished(l.requestId) ?? null) : null;
       if (l.status === 429) this.rejections.add(yemenClock(l.atMs).day, kind, l.ip);
+      // ق-01.8: a download that sent something (a HEAD or a refusal sends no file)
+      if (countDownloads && kind === 'download' && l.method === 'GET' && (l.status === 200 || l.status === 206) && l.bytes > 0) {
+        this.o.usage?.add(l, was?.dl ? { clientId: was.dl.clientId, fileId: was.dl.fileId } : null);
+      }
     }
   }
 }

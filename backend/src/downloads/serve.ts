@@ -20,6 +20,14 @@
 // T110): this is the path made for saving a file, one connection at a time and at the speed above,
 // and they resume a cut download better than a phone's browser. So check 4 of contract 5.2 is not
 // made on /dl/.
+//
+// Decision ق-01 (data-model "008_download_clients"):
+//   - the button sends the phone's random id with its request ({ deviceId }): the client is found or
+//     made (downloads/clients.ts), and download_links remembers that this link is its own
+//   - a speed the owner set for that subscriber takes the place of the policy's, at the link and
+//     again at every request on it, so it holds from the next request without any nginx reload
+//   - what is remembered of the request (client, file, speed, how much was asked for) is what
+//     "من يحمّل الآن" shows and what the day's totals are counted by
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -35,8 +43,9 @@ import { accelHeaders, contentTypeFor, dlAccelUri, downloadFileName } from '../s
 import { maintenanceError, REFUSAL, type StreamPolicy } from '../stream/authorize.js';
 import type { BlockedLog, BlockedReason } from '../stream/blocked.js';
 import { fileDownloadable } from './permission.js';
+import { clientAsking, DEVICE_ID, limitRate, linkOwner, rememberLink, type Limit } from './clients.js';
 import { choiceOf, downloadRate, downloadTtl, effectiveRate, RATE_COLUMNS, readDownloadSettings, type RateLevels } from './rate.js';
-import { requestIdOf, type Activity } from '../stats/now.js';
+import { expectedBytes, requestIdOf, type Activity } from '../stats/now.js';
 
 export interface DownloadDeps {
   db: Db;
@@ -86,8 +95,10 @@ export interface DownloadAnswer {
 /**
  * The file if it may be downloaded NOW, with its speed now; null otherwise, whatever the reason.
  * Two reads by primary key: the permission (one rule, one place), then the file with its policy.
+ * limit: the speed the owner set for the subscriber asking (ق-01); it takes the policy's place,
+ * whether it is lower or higher.
  */
-export function downloadAnswer(db: Db, fileId: number, nowS: number, nasHost: string): DownloadAnswer | null {
+export function downloadAnswer(db: Db, fileId: number, nowS: number, nasHost: string, limit: Limit | null = null): DownloadAnswer | null {
   if (!fileDownloadable(db, fileId, nowS, nasHost)) return null;
   const r = db
     .prepare(
@@ -107,7 +118,7 @@ export function downloadAnswer(db: Db, fileId: number, nowS: number, nasHost: st
   const ext = extOf(r);
   return {
     uri,
-    rate: downloadRate(policy, r, settings),
+    rate: limit ? limitRate(limit, settings) : downloadRate(policy, r, settings),
     name: downloadFileName(title, ext),
     title,
     ext,
@@ -117,7 +128,13 @@ export function downloadAnswer(db: Db, fileId: number, nowS: number, nasHost: st
   };
 }
 
-const bodySchema = z.object({ sourceId: z.string().regex(/^[0-9a-f]{32}$/).nullable().default(null) }).strict();
+const bodySchema = z
+  .object({
+    sourceId: z.string().regex(/^[0-9a-f]{32}$/).nullable().default(null),
+    // ق-01.1: the phone's random id; a page built before it sends none
+    deviceId: z.string().regex(DEVICE_ID).nullable().default(null),
+  })
+  .strict();
 
 export function downloadRoutes(app: FastifyInstance, d: DownloadDeps): void {
   const now = d.now ?? Date.now;
@@ -142,8 +159,12 @@ export function downloadRoutes(app: FastifyInstance, d: DownloadDeps): void {
     const p = id ? findPlayable(d.db, id, nowS) : null;
     const files = p ? filesOf(d.db, p) : [];
     const file = parsed.data.sourceId === null ? files[0] : files.find((f) => f.jf_source_id === parsed.data.sourceId);
-    const a = file ? downloadAnswer(d.db, file.id, nowS, d.nasHost) : null;
-    if (!file || !a) throw new AppError('NOT_FOUND');
+    // nothing is kept of someone who asks for what may not be downloaded
+    if (!file || !downloadAnswer(d.db, file.id, nowS, d.nasHost)) throw new AppError('NOT_FOUND');
+    // ق-01: who asks, and the speed the owner set for him, if any
+    const who = clientAsking(d.db, { deviceId: parsed.data.deviceId, ip, userAgent: req.headers['user-agent'], nowS });
+    const a = downloadAnswer(d.db, file.id, nowS, d.nasHost, who.limit);
+    if (!a) throw new AppError('NOT_FOUND');
 
     // Still on the NAS? The same look as before a viewing (contract 3.9).
     const state = await fileCheck(a.nasPath);
@@ -151,6 +172,7 @@ export function downloadRoutes(app: FastifyInstance, d: DownloadDeps): void {
     if (state === 'down') throw new AppError('NAS_DOWN');
 
     const expiresInS = downloadTtl(a.size, a.rate);
+    rememberLink(d.db, { ip, fileId: file.id, expiresAt: nowS + expiresInS, clientId: who.clientId });
     const grant = issueGrant(d.grantSecret, { kind: 'd', ip, expires: nowS + expiresInS, id: file.id, extra: 0 });
     return reply.send({ url: `/dl/${grant}/${urlName(a.title, a.ext)}`, name: a.name, sizeBytes: a.size, expiresInS });
   });
@@ -170,9 +192,12 @@ export function downloadRoutes(app: FastifyInstance, d: DownloadDeps): void {
     // A d grant always carries 0; anything else was never issued.
     if (g.grant.extra !== 0) return refuse(req, reply, ip, 'bad_grant');
     if (d.policy().maintenance) return refuse(req, reply, ip, 'maintenance');
-    const a = downloadAnswer(d.db, g.grant.id, nowS, d.nasHost);
+    // ق-01: whose link this is, and the speed the owner set for him now
+    const who = linkOwner(d.db, { ip, fileId: g.grant.id, expiresAt: g.grant.expires, nowS });
+    const a = downloadAnswer(d.db, g.grant.id, nowS, d.nasHost, who.limit);
     if (!a) return refuse(req, reply, ip, 'not_found');
-    d.activity?.seen('download', ip, requestIdOf(req.headers));
+    const range = req.headers.range;
+    d.activity?.seen('download', ip, requestIdOf(req.headers), { clientId: who.clientId, fileId: g.grant.id, rate: a.rate, expect: expectedBytes(Array.isArray(range) ? range[0] : range, a.size) });
     return reply.code(200).headers(accelHeaders({ uri: a.uri, rate: a.rate, burst: 0, contentType: a.contentType, downloadName: a.name })).send('');
   });
 }

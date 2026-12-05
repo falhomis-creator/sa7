@@ -9,6 +9,8 @@
 //   matches         kicked off more than 7 days ago (T100)
 //   view_events     and live_views: started more than 30 days ago (FR-803, T104)
 //   nas_scans       beyond the last 200; nas_folders gone for more than 90 days (decision ق-02.10)
+//   download_usage  days older than 35; download_links and download_limits that ended; download_clients
+//                   unseen for 35 days with no totals and no limit (decision ق-01.12)
 // then PRAGMA optimize and the search index's own optimize.
 // Never throws: a failed clean-up must not stop the backend; it is tried again the next night.
 
@@ -17,6 +19,7 @@ import type { Db } from './db.js';
 import { deleteOldMatches } from '../matches/store.js';
 import { deleteOldViews } from '../stats/views.js';
 import { deleteOldNasRows } from '../nas/watch.js';
+import { deleteOldDownloadRows } from '../downloads/clients.js';
 
 export const BLOCKED_KEEP_DAYS = 30;
 const SESSION_IDLE_S = 12 * 3600;
@@ -33,11 +36,13 @@ export interface Housekeeping {
   views: number;
   /** Decision ق-02: old looks at the NAS folders, and folders long gone. */
   nas: number;
+  /** Decision ق-01: old download totals, ended links and limits, clients long unseen. */
+  downloads: number;
   error: string | null;
 }
 
 export function nightlyCleanup(db: Db, nowMs: number = Date.now()): Housekeeping {
-  const out: Housekeeping = { blocked: 0, sessions: 0, syncRuns: 0, reports: 0, matches: 0, views: 0, nas: 0, error: null };
+  const out: Housekeeping = { blocked: 0, sessions: 0, syncRuns: 0, reports: 0, matches: 0, views: 0, nas: 0, downloads: 0, error: null };
   try {
     const cutoffDay = yemenClock(nowMs - BLOCKED_KEEP_DAYS * 86_400_000).day;
     const nowS = Math.floor(nowMs / 1000);
@@ -51,6 +56,7 @@ export function nightlyCleanup(db: Db, nowMs: number = Date.now()): Housekeeping
       out.matches = deleteOldMatches(db, nowS);
       out.views = deleteOldViews(db, nowS);
       out.nas = deleteOldNasRows(db, nowS);
+      out.downloads = deleteOldDownloadRows(db, nowMs);
     });
     db.raw.exec('PRAGMA optimize');
     db.raw.exec("INSERT INTO titles_fts (titles_fts) VALUES ('optimize')");

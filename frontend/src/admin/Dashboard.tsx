@@ -110,6 +110,13 @@ function Body({ s, within }: { s: Stats; within: string }) {
             سجل Nginx غير مقروء الآن، فالعدد من طلبات آخر دقيقتين وحدها، وقد يقلّ عمّن يشاهد فعلاً.
           </p>
         )}
+        <p className="text-sm text-muted">
+          من يحمّل، وكم حمّل، وسرعة خاصة لمشترك بعينه في{' '}
+          <Link to="/admin/downloads" className="text-accent underline underline-offset-4">
+            صفحة التحميل
+          </Link>
+          .
+        </p>
         <p className="text-xs text-faint">البث المباشر لا يُعدّ لحظياً: يقدّمه Nginx مباشرة دون أن يمرّ بالخلفية. أعداده في الفترة تحت.</p>
       </Block>
 

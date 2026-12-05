@@ -10,6 +10,10 @@
 // When the log is not read (exact = false) the open requests are not counted: without the end of
 // a request they could only grow. A restart of the backend forgets everything; the number comes
 // back with the next requests.
+//
+// Decision ق-01: an open download also remembers who asked and for what (the client, the file,
+// the speed it was given and how much of the file was asked for), for "من يحمّل الآن" and so that
+// the line nginx writes at its end is counted for the right client and file (downloads/usage.ts).
 
 export type ActivityKind = 'play' | 'download';
 
@@ -29,10 +33,54 @@ export function requestIdOf(headers: Record<string, string | string[] | undefine
   return v && REQUEST_ID.test(v) ? v : null;
 }
 
-interface Open {
+/** What is remembered of a download the backend let through (decision ق-01). */
+export interface DownloadInfo {
+  /** download_clients.id; null for a link issued before clients were kept. */
+  clientId: number | null;
+  /** media_files.id */
+  fileId: number;
+  /** Bytes per second this connection was given; 0 = no cap. */
+  rate: number;
+  /** Bytes this request will send if it runs to its end (the whole file, or the range asked for); null: not known. */
+  expect: number | null;
+}
+
+export interface Open {
   ip: string;
   kind: ActivityKind;
+  /** Milliseconds. */
   at: number;
+  /** Downloads only. */
+  dl?: DownloadInfo;
+}
+
+/** A download going on: the request remembered, or an address alone when the log is not read. */
+export interface DownloadNow {
+  ip: string;
+  at: number;
+  dl: DownloadInfo | null;
+}
+
+/**
+ * Bytes a request asks for: the whole file, or what its Range header names. null when the size is
+ * not known, or the header is not one range of bytes (then the whole file is the best guess).
+ */
+export function expectedBytes(range: string | undefined, size: number | null): number | null {
+  if (size === null || !(size > 0)) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec((range ?? '').trim());
+  if (!m || (m[1] === '' && m[2] === '')) return size;
+  if (m[1] === '') return Math.min(size, Number(m[2])); // the last N bytes
+  const from = Number(m[1]);
+  if (from >= size) return 0;
+  const to = m[2] === '' ? size - 1 : Math.min(size - 1, Number(m[2]));
+  return to >= from ? to - from + 1 : size;
+}
+
+/** What an open download has sent so far, at most: the time it ran at its speed, never more than it asked for. null: no cap, so no guess. */
+export function estimatedBytes(o: { at: number; dl?: DownloadInfo | null }, nowMs: number): number | null {
+  if (!o.dl || !(o.dl.rate > 0)) return null;
+  const sent = Math.floor(((nowMs - o.at) / 1000) * o.dl.rate);
+  return Math.max(0, o.dl.expect === null ? sent : Math.min(sent, o.dl.expect));
 }
 
 export class Activity {
@@ -45,20 +93,33 @@ export class Activity {
     this.now = o.now ?? Date.now;
   }
 
-  /** An authorised /s/ or /dl/ answer. requestId: X-Sa7-Request of a file answer, or nothing. */
-  seen(kind: ActivityKind, ip: string, requestId?: string | null): void {
+  /** An authorised /s/ or /dl/ answer. requestId: X-Sa7-Request of a file answer, or nothing. dl: who downloads what (ق-01). */
+  seen(kind: ActivityKind, ip: string, requestId?: string | null, dl?: DownloadInfo): void {
     const at = this.now();
     this.last[kind].set(ip, at);
     if (requestId && REQUEST_ID.test(requestId)) {
       this.open.delete(requestId);
-      this.open.set(requestId, { ip, kind, at });
+      this.open.set(requestId, dl ? { ip, kind, at, dl } : { ip, kind, at });
       while (this.open.size > OPEN_MAX) this.open.delete(this.open.keys().next().value as string);
     }
   }
 
-  /** nginx wrote the line of this request: it is over. Unknown ids are ignored. */
-  finished(requestId: string): void {
+  /** nginx wrote the line of this request: it is over. Returns what was remembered of it; null for an unknown id. */
+  finished(requestId: string): Open | null {
+    const o = this.open.get(requestId) ?? null;
     this.open.delete(requestId);
+    return o;
+  }
+
+  /**
+   * The downloads going on now (ق-01.10). exact: the requests still open, each with who and what;
+   * otherwise the addresses that asked in the last two minutes, and nothing more is known.
+   */
+  downloads(exact: boolean): DownloadNow[] {
+    const now = this.now();
+    this.sweep(now);
+    if (!exact) return [...this.last.download].map(([ip, at]) => ({ ip, at, dl: null }));
+    return [...this.open.values()].filter((o) => o.kind === 'download').map((o) => ({ ip: o.ip, at: o.at, dl: o.dl ?? null }));
   }
 
   /** Requests still open (for the tests and the log). */

@@ -115,7 +115,7 @@ describe('Activity: who plays now (ن1)', () => {
 describe('parseLine and pathKind', () => {
   it('reads the line of log_format sa7, with and without $request_id', () => {
     expect(parseLine(line({ status: 429 }).trimEnd())).toEqual({
-      ip: '10.9.67.3', atMs: Date.parse('2026-12-01T00:00:00Z'), method: 'GET', path: '/s/AbC123~/x.mp4', status: 429, requestId: rid(1),
+      ip: '10.9.67.3', atMs: Date.parse('2026-12-01T00:00:00Z'), method: 'GET', path: '/s/AbC123~/x.mp4', status: 429, bytes: 1048576, requestId: rid(1),
     });
     expect(parseLine(line({ id: null }).trimEnd())?.requestId).toBeNull();
   });

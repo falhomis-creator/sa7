@@ -1,7 +1,8 @@
 // T068 — The admin pages of Phase 5 (US3). Later stories add their own (channels T079,
 // announcements T094, requests T095, reports T096, matches T101, picks T106, statistics T113, NAS
-// folders ق-02): one line here and one route in AdminApp.tsx. Downloads have no page of their own: the permission is
-// on the tab, the section and the title (T109), the speed on "الحماية والسرعة" (T110).
+// folders ق-02, downloads ق-01): one line here and one route in AdminApp.tsx. The permission to
+// download is on the tab, the section and the title (T109), the general speed on "الحماية
+// والسرعة" (T110); who downloads, and a speed for one subscriber, are on "التحميل" (ق-01).
 
 export interface AdminPage {
   /** Path under /admin. */
@@ -16,6 +17,8 @@ export interface AdminPage {
 export const ADMIN_PAGES: readonly AdminPage[] = [
   // T113, decision ن7: the first page; /admin opens it
   { path: 'stats', label: 'الإحصاءات', about: 'من يشغّل الآن، الأجهزة ومسارات التشغيل، الأعمال التي تحتاج VLC أو تحويلاً، البث والاتصالات المرفوضة.', task: 'T113' },
+  // decision ق-01
+  { path: 'downloads', label: 'التحميل', about: 'من يحمّل الآن وكم حمّل، ملخص اليوم و7 و30 يوماً، الأكثر تحميلاً، وسرعة تحميل خاصة لمشترك بعينه.', task: 'ق-01' },
   { path: 'sections', label: 'الأقسام والترتيب', about: 'ترتيب الأقسام والتبويبات، الإخفاء، الاسم الظاهر، وتفعيل المكتبات الجديدة.', task: 'T069' },
   { path: 'protection', label: 'الحماية والسرعة', about: 'سقف السرعة، عدد الاتصالات، البرامج المحظورة، ووضع الصيانة.', task: 'T070' },
   { path: 'scan', label: 'تحديث المكتبة', about: 'فحص الملفات الجديدة على الـ NAS ومزامنة الفهرس، مع عرض التقدم.', task: 'T073' },

@@ -7,7 +7,8 @@
 // A press asks the backend for a link (POST /api/download/{id}) and opens it: the browser saves
 // the file under the title's name, and its own downloads list resumes it after a cut (Range). The
 // link is made at the press, never before: it is for this address and lasts as long as the
-// download needs.
+// download needs. The request carries this phone's random id (device/store.ts, decision ق-01):
+// the owner's panel then knows the same phone when its address changes.
 //
 // 404 means the owner turned the download off (or hid or removed the title) since the page was
 // read: the button goes at once, without a word, and the page is read again so everything else on
@@ -16,6 +17,7 @@
 
 import { useState } from 'react';
 import { DownloadIcon } from '../app/icons';
+import { deviceId } from '../device/store';
 import { ApiError, api } from '../lib/api';
 import { fileSize } from '../lib/format';
 import type { DownloadLink } from '../lib/types';
@@ -60,7 +62,7 @@ export function DownloadButton({ itemId, sourceId = null, label, sizeBytes = nul
   const press = async () => {
     setState({ kind: 'asking' });
     try {
-      const link = await api.post<DownloadLink>(`/api/download/${encodeURIComponent(itemId)}`, { sourceId });
+      const link = await api.post<DownloadLink>(`/api/download/${encodeURIComponent(itemId)}`, { sourceId, deviceId: deviceId() });
       start(link.url, link.name);
       setState({ kind: 'started' });
     } catch (e) {

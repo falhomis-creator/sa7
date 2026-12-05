@@ -119,7 +119,7 @@ describe('a film', () => {
     expect(s.posts()).toEqual([]);
     fireEvent.click(b);
     expect((await screen.findByRole('status')).textContent).toMatch(/^بدأ التحميل\./);
-    expect(s.posts()).toEqual([{ method: 'POST', url: `/api/download/${MOVIE}`, body: { sourceId: null } }]);
+    expect(s.posts()).toEqual([{ method: 'POST', url: `/api/download/${MOVIE}`, body: { sourceId: null, deviceId: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) } }]);
     // the real startDownload ran: a hidden link with "download", pressed and taken away
     expect(anchors).toEqual([{ href: LINK.url, download: LINK.name }]);
     expect(document.querySelector('a[download]')).toBeNull();
@@ -160,13 +160,15 @@ describe('a film', () => {
     expect(button().textContent).toBe('تحميل1.5 جيجابايت');
     fireEvent.click(button());
     await screen.findByRole('status');
-    expect(s.posts()[0]?.body).toEqual({ sourceId: V2 });
+    expect(s.posts()[0]?.body).toEqual({ sourceId: V2, deviceId: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) });
     // back to the first: a new button, without the word of the other one
     fireEvent.click(within(group).getAllByRole('button')[0] as HTMLElement);
     expect(screen.queryByRole('status')).toBeNull();
     fireEvent.click(button());
     await screen.findByRole('status');
-    expect(s.posts()[1]?.body).toEqual({ sourceId: null });
+    expect(s.posts()[1]?.body).toEqual({ sourceId: null, deviceId: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) });
+    // the same phone both times (decision ق-01)
+    expect((s.posts()[1]?.body as { deviceId: string }).deviceId).toBe((s.posts()[0]?.body as { deviceId: string }).deviceId);
   });
 
   it('404: the owner turned it off since the page was read. The button goes without a word and the title is read again', async () => {
@@ -256,7 +258,7 @@ describe('a series', () => {
     const { router, anchors } = open(`/title/${SERIES}`);
     fireEvent.click(await screen.findByRole('button', { name: 'تحميل الحلقة 1' }));
     expect((await screen.findByRole('status')).textContent).toMatch(/^بدأ التحميل\./);
-    expect(s.posts()).toEqual([{ method: 'POST', url: `/api/download/${'1'.padStart(32, 'e')}`, body: { sourceId: null } }]);
+    expect(s.posts()).toEqual([{ method: 'POST', url: `/api/download/${'1'.padStart(32, 'e')}`, body: { sourceId: null, deviceId: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) } }]);
     expect(anchors).toEqual([{ href: LINK.url, download: 'باب الحارة - 1.mp4' }]);
     expect(router.state.location.pathname).toBe(`/title/${SERIES}`);
   });

@@ -21,6 +21,7 @@ import Announcements from './Announcements';
 import Blocked from './Blocked';
 import Channels from './Channels';
 import Dashboard from './Dashboard';
+import Downloads from './Downloads';
 import Matches from './Matches';
 import NasFolders from './NasFolders';
 import Picks from './Picks';
@@ -40,6 +41,7 @@ const BUILT: Record<string, (me: AdminMe) => ReactNode> = {
       <Dashboard />
     </div>
   ),
+  downloads: () => <Downloads />,
   sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, 'nas-folders': () => <NasFolders />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
 };
 
