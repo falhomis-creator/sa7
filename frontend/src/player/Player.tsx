@@ -24,10 +24,14 @@
 //     computer's VLC link in route c is the one exception, decided with T054).
 //   - T096: "أبلغ عن مشكلة" under the player (with the route, the file and the minute), in route c,
 //     and under an error that kept it from starting.
+//   - Decision ق-04 (FR-507): what plays here, and what is sent to VLC, is written to the watch
+//     history of this phone (device/store.ts), an episode with its season and episode numbers
+//     (episodeNumbers.ts). A song is not: it belongs to the audio bar.
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { duration } from '../lib/format';
-import { clearProgress, playerPref, progressOf, saveProgress, setLastEpisode, setPlayerPref } from '../device/store';
+import { clearProgress, noteExternal, noteWatched, playerPref, progressOf, saveProgress, setEpisodeNumbers, setLastEpisode, setPlayerPref, watchedOf } from '../device/store';
 import { BackIcon, PlayIcon } from '../app/icons';
 import { ErrorState, Skeleton, Spinner } from '../app/states';
 import { HighBitrateNote } from '../components/HighBitrate';
@@ -35,6 +39,7 @@ import { ReportButton } from '../components/ReportSheet';
 import type { Caps, PlayRequest, PlayResponse } from '../lib/types';
 import { useAudio } from './AudioPlayer';
 import { browserCaps } from './capabilities';
+import { episodeNumbers } from './episodeNumbers';
 import { copyText, openExternal } from './external';
 import { NO_TOUCH_MENU, hardenedMediaProps, noMenu, refusePictureInPicture } from './harden';
 import { NEXT_EPISODE_S, NextEpisode } from './NextEpisode';
@@ -73,6 +78,20 @@ const TROUBLE: Record<Trouble, string> = {
 type Ask = Pick<PlayRequest, 'audioIndex' | 'subtitleIndex' | 'prefer' | 'startS'> & { n: number };
 /** The answer to one request (`for`); while `for` is not the current request, the page is loading. */
 type Answer = { for: Ask; kind: 'error'; error: unknown } | { for: Ask; kind: 'ready'; play: PlayResponse };
+
+/**
+ * ق-04: the episode in the history gets its season and episode numbers, unless it has them. A film
+ * has none. Asked once per episode that plays; an answer that comes after another episode took
+ * its place in the history is dropped there (setEpisodeNumbers).
+ */
+function learnNumbers(qc: QueryClient, item: PlayResponse['item']): void {
+  if (item.id === item.titleId) return;
+  // the entry is this episode's by now (noteWatched and noteExternal come first): numbers there are its own
+  if (watchedOf(item.titleId)?.episode !== undefined) return;
+  void episodeNumbers(qc, item.titleId, item.id).then((n) => {
+    if (n) setEpisodeNumbers(item.titleId, item.id, n);
+  });
+}
 
 /** Shows the chosen text subtitle and hides the others (<track> elements become TextTracks). */
 function showSubtitle(v: HTMLVideoElement | null, index: number): void {
@@ -227,6 +246,13 @@ function External({ play, caps, again, waiting, pref, choosePref, sourceId }: Sh
   // T088, FR-602: an episode goes to VLC as the rest of its season, so VLC goes on by itself
   const links = play.playlist ?? play.external;
   const episode = play.item.id !== play.item.titleId;
+  const qc = useQueryClient();
+  // ق-04: what is sent to VLC is in the history too, without a minute (a song is not)
+  useEffect(() => {
+    if (play.stream.mime.startsWith('audio/')) return;
+    noteExternal(play.item.id, play.item.titleId);
+    learnNumbers(qc, play.item);
+  }, [qc, play.item, play.stream.mime]);
   // FR-504: the episode opened in VLC is the one to go on with; VLC keeps the minute itself
   const send = useCallback(() => {
     if (episode) setLastEpisode(play.item.titleId, play.item.id);
@@ -369,6 +395,15 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resu
   const audio = useAudio();
   useEffect(() => audio?.pause(), [audio]);
   const lastTime = useRef(play.item.startS);
+  // ق-04: the film or the episode is written to the history once, when its picture first moves
+  const qc = useQueryClient();
+  const noted = useRef<string | null>(null);
+  const watched = () => {
+    if (noted.current === play.item.id) return;
+    noted.current = play.item.id;
+    noteWatched(play.item.id, play.item.titleId);
+    learnNumbers(qc, play.item);
+  };
   const [needsTap, setNeedsTap] = useState(false);
   const [trouble, setTrouble] = useState<Trouble | null>(null);
   const [subtitle, setSubtitle] = useState<number>(() => play.subtitles.find((s) => s.default && s.text)?.index ?? -1);
@@ -618,6 +653,7 @@ function Watching({ play, caps, again, recovery, waiting, pref, choosePref, resu
           onPlaying={() => {
             started.current = true;
             setNeedsTap(false);
+            watched();
           }}
           onTimeUpdate={() => {
             const t = video.current?.currentTime ?? 0;

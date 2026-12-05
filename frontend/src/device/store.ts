@@ -13,6 +13,16 @@
 //   - lastEpisode: the episode last opened of each series, 300 series at most.
 //   - favorites: 500 at most (the oldest go first).
 //   - clearDevice: everything this phone remembers, gone.
+//
+// The owner's decision ق-04 (2026-12-05) adds the watch history (FR-507), built on the same key
+// and, like the rest, never sent anywhere:
+//   - history: one entry per work (of a series, the episode watched last), 200 at most (the
+//     oldest go first): when it was last watched, and how far: started, left at a minute,
+//     finished, or opened in VLC. Unlike `progress`, a finished work stays in it.
+//   - written by the player through noteWatched, saveProgress and noteExternal; a phone that had
+//     places before this decision starts with them as its history.
+//   - removeFromHistory and clearHistory forget the places with the entries: what leaves the
+//     history leaves "أكمل المشاهدة" too.
 // What is read from storage is checked piece by piece: something odd there (an older build, a
 // hand, another program) is passed over, never an error on the screen.
 //
@@ -198,18 +208,33 @@ export function saveProgress(id: string, titleId: string, pos: number, dur: numb
     }
     const next: DeviceData = { ...d, progress };
     if (id !== titleId) next.lastEpisode = withLastEpisode(lastEpisodeMap(d), titleId, id);
+    // ق-04: the history follows in the same write; a finished work stays there as "done"
+    next.history = withHistory(d, titleId, (before) => ({
+      ...numbersOf(before, id),
+      id,
+      at,
+      state: finished ? 'done' : 'watching',
+      pos: Math.floor(finished ? dur : pos),
+      dur: Math.floor(dur),
+    }));
     return next;
   });
   return finished ? 'finished' : 'saved';
 }
 
-/** "من البداية": the place of one film or episode is forgotten. */
+/** "من البداية": the place of one film or episode is forgotten (in the history it is "started" again). */
 export function clearProgress(id: string): void {
-  if (!progressOf(id)) return;
+  const place = progressOf(id);
+  if (!place) return;
   updateDevice((d) => {
     const progress = progressMap(d);
     delete progress[id];
-    return { ...d, progress };
+    const history = historyMap(d);
+    const entry = history[place.t];
+    // a film or an episode that has a place is "watching" there; another episode's place: not this entry's
+    if (entry?.id !== id) return { ...d, progress };
+    history[place.t] = { ...entry, state: 'started', pos: 0, dur: 0 };
+    return { ...d, progress, history };
   });
 }
 
@@ -239,6 +264,185 @@ export function lastEpisode(titleId: string): string | null {
 export function setLastEpisode(titleId: string, episodeId: string): void {
   if (!isId(titleId) || !isId(episodeId) || lastEpisode(titleId) === episodeId) return;
   updateDevice((d) => ({ ...d, lastEpisode: withLastEpisode(lastEpisodeMap(d), titleId, episodeId) }));
+}
+
+// ---------------------------------------------------------------- the watch history (decision ق-04, FR-507)
+export const HISTORY_MAX = 200;
+/**
+ *   "started"   it played in the browser and no place is kept (the first two minutes)
+ *   "watching"  left at `pos` of `dur`
+ *   "done"      watched to its end (past 95%)
+ *   "external"  opened in VLC: the portal does not know the minute (FR-504)
+ */
+export type WatchState = 'started' | 'watching' | 'done' | 'external';
+const WATCH_STATES: readonly unknown[] = ['started', 'watching', 'done', 'external'];
+/** What is kept under the work's id. */
+interface KeptWatch {
+  /** The film itself, or the episode of the series watched last. */
+  id: string;
+  /** When it was last watched, in seconds since 1970. */
+  at: number;
+  state: WatchState;
+  /** Seconds from the start, and the length: 0 and 0 unless "watching" or "done". */
+  pos: number;
+  dur: number;
+  /** Of an episode, once the player learned them (player/episodeNumbers.ts). */
+  season?: number;
+  episode?: number;
+  episodeEnd?: number;
+}
+export interface Watched extends KeptWatch {
+  /** The work: the film itself, or the series of the episode. */
+  t: string;
+}
+export interface EpisodeNumbers {
+  season: number | null;
+  episode: number | null;
+  episodeEnd: number | null;
+}
+
+const isNo = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0 && x <= 100_000;
+
+function asWatch(x: unknown): KeptWatch | null {
+  // a time past the year 5000 is not a time (and no date could be made of it)
+  if (!isRecord(x) || !isId(x.id) || !isCount(x.at) || x.at > 1e11 || !WATCH_STATES.includes(x.state)) return null;
+  const state = x.state as WatchState;
+  const placed = state === 'watching' || state === 'done';
+  if (placed && (!isCount(x.pos) || !isCount(x.dur) || x.dur === 0 || x.pos > x.dur)) return null;
+  const out: KeptWatch = { id: x.id, at: x.at, state, pos: placed ? (x.pos as number) : 0, dur: placed ? (x.dur as number) : 0 };
+  if (isNo(x.season)) out.season = x.season;
+  if (isNo(x.episode)) out.episode = x.episode;
+  if (isNo(x.episodeEnd)) out.episodeEnd = x.episodeEnd;
+  return out;
+}
+
+/**
+ * The history kept on this phone that can be trusted, by work. A phone that never had one (it
+ * watched before decision ق-04) starts with what "أكمل المشاهدة" knows: the place of each work.
+ */
+function historyMap(d: DeviceData): Record<string, KeptWatch> {
+  const out: Record<string, KeptWatch> = {};
+  if (d.history === undefined) {
+    // the oldest first: of a series, the place written last is the one that stays
+    const places = Object.entries(progressMap(d)).sort(([, a], [, b]) => a.at - b.at);
+    for (const [id, p] of places) out[p.t] = { id, at: p.at, state: 'watching', pos: p.pos, dur: p.dur };
+    return out;
+  }
+  if (!isRecord(d.history)) return out;
+  for (const [t, raw] of Object.entries(d.history)) {
+    const w = isId(t) ? asWatch(raw) : null;
+    if (w) out[t] = w;
+  }
+  return out;
+}
+
+/** The numbers stay with the episode they belong to; another episode starts without them. */
+function numbersOf(before: KeptWatch | null, id: string): Pick<KeptWatch, 'season' | 'episode' | 'episodeEnd'> {
+  if (before?.id !== id) return {};
+  const out: Pick<KeptWatch, 'season' | 'episode' | 'episodeEnd'> = {};
+  if (before.season !== undefined) out.season = before.season;
+  if (before.episode !== undefined) out.episode = before.episode;
+  if (before.episodeEnd !== undefined) out.episodeEnd = before.episodeEnd;
+  return out;
+}
+
+/** The history with this work written last; past HISTORY_MAX the ones watched longest ago go. */
+function withHistory(d: DeviceData, titleId: string, next: (before: KeptWatch | null) => KeptWatch): Record<string, KeptWatch> {
+  const map = historyMap(d);
+  const before = map[titleId] ?? null;
+  delete map[titleId];
+  map[titleId] = next(before);
+  const ids = Object.keys(map);
+  if (ids.length > HISTORY_MAX) {
+    ids.sort((a, b) => (map[a] as KeptWatch).at - (map[b] as KeptWatch).at);
+    for (const old of ids.slice(0, ids.length - HISTORY_MAX)) delete map[old];
+  }
+  return map;
+}
+
+/** What the phone knows of this film or episode before it plays again: its entry, its kept place, or nothing. */
+function knownWatch(d: DeviceData, before: KeptWatch | null, id: string): KeptWatch {
+  if (before?.id === id) return before;
+  const place = progressMap(d)[id];
+  return place ? { id, at: place.at, state: 'watching', pos: place.pos, dur: place.dur } : { id, at: 0, state: 'started', pos: 0, dur: 0 };
+}
+
+/** "سجل المشاهدة": the work watched last first; of a series, the episode watched last. */
+export function watchHistory(): Watched[] {
+  // the one written last first, so two works of the same second keep the order they were watched in
+  const all = Object.entries(historyMap(readDevice())).map(([t, w]) => ({ t, ...w })).reverse();
+  return all.sort((a, b) => b.at - a.at);
+}
+
+/** The entry of one work, or null. */
+export function watchedOf(titleId: string): Watched | null {
+  const w = historyMap(readDevice())[titleId];
+  return w ? { t: titleId, ...w } : null;
+}
+
+/**
+ * A film or an episode started to play in the browser: its work is the newest of the history.
+ * What is known of it stays (its place, "done"); nothing known, or VLC only: "started".
+ */
+export function noteWatched(id: string, titleId: string, at: number = nowS()): void {
+  if (!isId(id) || !isId(titleId)) return;
+  updateDevice((d) => ({
+    ...d,
+    history: withHistory(d, titleId, (before) => {
+      const known = knownWatch(d, before, id);
+      return { ...known, at, state: known.state === 'external' ? 'started' : known.state };
+    }),
+  }));
+}
+
+/** Opened in VLC (FR-504): the newest of the history; a place or "done" the portal knows of it stays. */
+export function noteExternal(id: string, titleId: string, at: number = nowS()): void {
+  if (!isId(id) || !isId(titleId)) return;
+  updateDevice((d) => ({
+    ...d,
+    history: withHistory(d, titleId, (before) => {
+      const known = knownWatch(d, before, id);
+      return { ...known, at, state: known.state === 'started' ? 'external' : known.state };
+    }),
+  }));
+}
+
+/** The season and episode numbers of the episode in the history, once known. Another episode there by now: nothing. */
+export function setEpisodeNumbers(titleId: string, id: string, n: EpisodeNumbers): void {
+  const w = watchedOf(titleId);
+  if (!w || w.id !== id) return;
+  const want = { season: isNo(n.season) ? n.season : undefined, episode: isNo(n.episode) ? n.episode : undefined, episodeEnd: isNo(n.episodeEnd) ? n.episodeEnd : undefined };
+  if (w.season === want.season && w.episode === want.episode && w.episodeEnd === want.episodeEnd) return;
+  updateDevice((d) => {
+    const history = historyMap(d);
+    const next: KeptWatch = { id: w.id, at: w.at, state: w.state, pos: w.pos, dur: w.dur };
+    if (want.season !== undefined) next.season = want.season;
+    if (want.episode !== undefined) next.episode = want.episode;
+    if (want.episodeEnd !== undefined) next.episodeEnd = want.episodeEnd;
+    history[titleId] = next;
+    return { ...d, history };
+  });
+}
+
+/**
+ * One work leaves the history, and with it what the phone kept of watching it: the places of the
+ * film or of every episode of the series, and the episode to go on with. Its heart stays.
+ */
+export function removeFromHistory(titleId: string): void {
+  if (!watchedOf(titleId)) return;
+  updateDevice((d) => {
+    const history = historyMap(d);
+    delete history[titleId];
+    const progress = progressMap(d);
+    for (const [id, p] of Object.entries(progress)) if (p.t === titleId) delete progress[id];
+    const { [titleId]: _gone, ...lastEpisode } = lastEpisodeMap(d);
+    return { ...d, history, progress, lastEpisode };
+  });
+}
+
+/** "مسح السجل بالكامل": the history, every place and every episode to go on with. Favourites and the rest stay. */
+export function clearHistory(): void {
+  updateDevice((d) => ({ ...d, history: {}, progress: {}, lastEpisode: {} }));
 }
 
 // ---------------------------------------------------------------- favourites (FR-502)

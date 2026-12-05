@@ -12,6 +12,7 @@ import NotFound from '../pages/NotFound';
 import Request from '../pages/Request';
 import Favorites from '../pages/Favorites';
 import Help from '../pages/Help';
+import History from '../pages/History';
 import Search from '../pages/Search';
 import Section from '../pages/Section';
 import Tab from '../pages/Tab';
@@ -36,6 +37,7 @@ export const routes = [
       { path: 'live', element: <Live /> },
       { path: 'live/:id', element: <LivePlayer /> },
       { path: 'favorites', element: <Favorites /> },
+      { path: 'history', element: <History /> },
       { path: 'more', element: <More /> },
       { path: 'browse', element: <Browse /> },
       { path: 'tab/:id', element: <Tab /> },

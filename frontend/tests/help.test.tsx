@@ -54,7 +54,8 @@ describe('"امسح بياناتي من هذا الجهاز" (FR-506)', () => {
   it('says what is kept; the first tap only asks; "نعم، امسح" clears everything, nothing is asked of the server', async () => {
     keepSomething();
     open('/help');
-    expect(await screen.findByText('محفوظ على هذا الجهاز: عملان في «أكمل المشاهدة»، و3 أعمال في المفضلة.')).toBeTruthy();
+    // ق-04: the two works being watched are the watch history too, and it is named
+    expect(await screen.findByText('محفوظ على هذا الجهاز: عملان في «أكمل المشاهدة»، وعملان في سجل المشاهدة، و3 أعمال في المفضلة.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'امسح بياناتي من هذا الجهاز' }));
     expect(localStorage.getItem(DEVICE_KEY)).not.toBeNull();
     const ask = screen.getByRole('alertdialog', { name: 'تأكيد المسح' });

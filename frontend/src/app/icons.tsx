@@ -22,6 +22,10 @@ export const HeartIcon = (p: P) => (
 export const MoreIcon = (p: P) => (
   <svg {...base(p)}><path d="M4 6h16M4 12h16M4 18h16" /></svg>
 );
+/** A clock inside an arrow that turns back: "watch history" (decision ق-04). */
+export const HistoryIcon = (p: P) => (
+  <svg {...base(p)}><path d="M3.6 13.5a8.5 8.5 0 1 0 1.9-7" /><path d="M3 3.5v4h4" /><path d="M12 7.5V12l3 2" /></svg>
+);
 export const CloseIcon = (p: P) => (
   <svg {...base(p)}><path d="M6 6l12 12M18 6 6 18" /></svg>
 );

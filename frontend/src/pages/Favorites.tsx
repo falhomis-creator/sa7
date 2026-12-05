@@ -1,9 +1,11 @@
 // T086 — "مفضلتي" (FR-502, contract 3.6). The list is this phone's own (device/store.ts): the page
 // asks the portal only for the cards of those works, sixty at a time, the one added last first.
 // A work that is no longer in the catalogue leaves the list quietly.
+// Decision ق-04: above the heading, the way to "سجل المشاهدة" and back (LibraryTabs).
 import { useQueries } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { EmptyState, ErrorState, POSTER_GRID, POSTER_GRID_SIZES, PosterGridSkeleton } from '../app/states';
+import { LibraryTabs } from '../components/LibraryTabs';
 import { TitleCardView } from '../components/TitleCardView';
 import { favorites, removeFavorite } from '../device/store';
 import { useDevice } from '../device/useDevice';
@@ -46,6 +48,7 @@ export default function Favorites() {
   if (ids.length === 0) {
     return (
       <div className="space-y-4">
+        <LibraryTabs />
         {heading}
         <EmptyState title="لا شيء في مفضلتك بعد">اضغط «أضف إلى المفضلة» في صفحة أي عمل ليظهر هنا. المفضلة محفوظة على هذا الجهاز فقط.</EmptyState>
       </div>
@@ -58,6 +61,7 @@ export default function Favorites() {
   const loading = results.some((r) => r.isPending);
   return (
     <div className="space-y-4">
+      <LibraryTabs />
       <div className="flex items-baseline gap-3">
         {heading}
         <span className="text-sm text-muted">{counted(ids.length, TITLES)}</span>

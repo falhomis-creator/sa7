@@ -1,17 +1,22 @@
 // T089, FR-506: "امسح بياناتي من هذا الجهاز". Everything the portal keeps on this phone goes:
-// where films were left, the episodes to go on with, the favourites, "always in VLC", the last
-// live channel. Nothing of it is on the server (FR-503), so nothing is asked of it.
+// where films were left, the episodes to go on with, the watch history (ق-04), the favourites,
+// "always in VLC", the last live channel. Nothing of it is on the server (FR-503), so nothing is asked of it.
 // Two steps, both on the page (no browser dialog): the first tap only asks.
 import { useState } from 'react';
-import { clearDevice, continueWatching, favorites, readDevice } from '../device/store';
+import { clearDevice, continueWatching, favorites, readDevice, watchHistory } from '../device/store';
 import { useDevice } from '../device/useDevice';
 import { counted, TITLES } from '../lib/format';
 
 export function ClearDeviceData() {
   const [asking, setAsking] = useState(false);
   const [done, setDone] = useState(false);
-  const kept = useDevice(() => ({ watching: continueWatching().length, favs: favorites().length, any: Object.keys(readDevice()).length > 1 }));
-  const what = [kept.watching ? `${counted(kept.watching, TITLES)} في «أكمل المشاهدة»` : '', kept.favs ? `${counted(kept.favs, TITLES)} في المفضلة` : '']
+  const kept = useDevice(() => ({ watching: continueWatching().length, watched: watchHistory().length, favs: favorites().length, any: Object.keys(readDevice()).length > 1 }));
+  // ق-04: the watch history goes with the rest, and is named with it
+  const what = [
+    kept.watching ? `${counted(kept.watching, TITLES)} في «أكمل المشاهدة»` : '',
+    kept.watched ? `${counted(kept.watched, TITLES)} في سجل المشاهدة` : '',
+    kept.favs ? `${counted(kept.favs, TITLES)} في المفضلة` : '',
+  ]
     .filter(Boolean)
     .join('، و');
 

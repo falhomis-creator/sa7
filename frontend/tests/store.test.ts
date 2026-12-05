@@ -4,6 +4,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearDevice,
+  clearHistory,
   clearProgress,
   continueWatching,
   DEVICE_ID,
@@ -11,18 +12,26 @@ import {
   deviceId,
   FAVORITES_MAX,
   favorites,
+  HISTORY_MAX,
   isFavorite,
   LAST_EPISODE_MAX,
   lastEpisode,
+  noteExternal,
+  noteWatched,
   playerPref,
   PROGRESS_MAX,
   progressOf,
   readDevice,
+  removeFromHistory,
   saveProgress,
+  setEpisodeNumbers,
   setLastEpisode,
   setPlayerPref,
   toggleFavorite,
+  watchedOf,
+  watchHistory,
 } from '../src/device/store';
+import { deviceVersion } from '../src/device/store';
 import { useDevice } from '../src/device/useDevice';
 
 const stored = () => JSON.parse(localStorage.getItem(DEVICE_KEY) ?? 'null') as Record<string, unknown> | null;
@@ -43,7 +52,12 @@ describe('where a film or an episode was left (FR-501)', () => {
     expect(progressOf('film1')).toBeNull();
     expect(saveProgress('film1', 'film1', 1380.7, 5400.2, 1000)).toBe('saved');
     expect(progressOf('film1')).toEqual({ t: 'film1', pos: 1380, dur: 5400, at: 1000 });
-    expect(stored()).toEqual({ v: 1, progress: { film1: { t: 'film1', pos: 1380, dur: 5400, at: 1000 } } });
+    // ق-04: the same write puts the work in the watch history
+    expect(stored()).toEqual({
+      v: 1,
+      progress: { film1: { t: 'film1', pos: 1380, dur: 5400, at: 1000 } },
+      history: { film1: { id: 'film1', at: 1000, state: 'watching', pos: 1380, dur: 5400 } },
+    });
   });
 
   it('the time of saving is now, in seconds, when none is given', () => {
@@ -224,7 +238,12 @@ describe('what is in the storage is not trusted', () => {
     saveProgress('ep', 'show', 600, HOUR, 3);
     toggleFavorite('f');
     clearProgress('ep');
-    expect(stored()).toEqual({ v: 1, prefs: { player: 'vlc', subLang: 'ara' }, live: { lastChannelId: 2 }, requests: [12], somethingNew: { a: 1 }, progress: {}, lastEpisode: { show: 'ep' }, favorites: ['f'] });
+    expect(stored()).toEqual({
+      v: 1, prefs: { player: 'vlc', subLang: 'ara' }, live: { lastChannelId: 2 }, requests: [12], somethingNew: { a: 1 },
+      progress: {}, lastEpisode: { show: 'ep' }, favorites: ['f'],
+      // ق-04: watched, then "from the beginning": in the history it only started
+      history: { show: { id: 'ep', at: 3, state: 'started', pos: 0, dur: 0 } },
+    });
   });
 });
 
@@ -365,3 +384,320 @@ describe("the phone's random id (decision ق-01.1)", () => {
   });
 });
 
+
+// Decision ق-04 (2026-12-05) — the watch history (FR-507): everything this phone watched, one entry
+// per work, the newest first, kept after the work is finished.
+describe('the watch history (decision ق-04, FR-507)', () => {
+  const works = () => watchHistory().map((w) => w.t);
+
+  it('a film that starts to play is added: when, and that it only started; nothing else is written', () => {
+    expect(watchHistory()).toEqual([]);
+    expect(watchedOf('film1')).toBeNull();
+    noteWatched('film1', 'film1', 100);
+    expect(watchHistory()).toEqual([{ t: 'film1', id: 'film1', at: 100, state: 'started', pos: 0, dur: 0 }]);
+    expect(watchedOf('film1')).toEqual({ t: 'film1', id: 'film1', at: 100, state: 'started', pos: 0, dur: 0 });
+    expect(stored()).toEqual({ v: 1, history: { film1: { id: 'film1', at: 100, state: 'started', pos: 0, dur: 0 } } });
+    expect(continueWatching()).toEqual([]);
+  });
+
+  it('the time of watching is now, in seconds, when none is given', () => {
+    vi.useFakeTimers({ now: 1_764_567_890_400 });
+    noteWatched('film1', 'film1');
+    noteExternal('film2', 'film2');
+    expect(watchHistory().map((w) => w.at)).toEqual([1_764_567_890, 1_764_567_890]);
+  });
+
+  it('it is updated as the film goes on: its place in whole seconds, and when', () => {
+    noteWatched('film1', 'film1', 100);
+    expect(saveProgress('film1', 'film1', 1455.9, 5400.2, 200)).toBe('saved');
+    expect(watchHistory()).toEqual([{ t: 'film1', id: 'film1', at: 200, state: 'watching', pos: 1455, dur: 5400 }]);
+    saveProgress('film1', 'film1', 1500, 5400, 210);
+    expect(watchHistory()).toEqual([{ t: 'film1', id: 'film1', at: 210, state: 'watching', pos: 1500, dur: 5400 }]);
+  });
+
+  it('a finished film leaves "أكمل المشاهدة" and stays in the history as done, at its whole length', () => {
+    saveProgress('film1', 'film1', 1455, 5400, 200);
+    expect(saveProgress('film1', 'film1', 5300.5, 5400.7, 300)).toBe('finished');
+    expect(continueWatching()).toEqual([]);
+    expect(progressOf('film1')).toBeNull();
+    expect(watchHistory()).toEqual([{ t: 'film1', id: 'film1', at: 300, state: 'done', pos: 5400, dur: 5400 }]);
+  });
+
+  it('the first two minutes change nothing: a film that only started, an older place, and "done" all stay', () => {
+    noteWatched('film1', 'film1', 100);
+    expect(saveProgress('film1', 'film1', 60, 5400, 150)).toBe('ignored');
+    expect(watchedOf('film1')).toMatchObject({ at: 100, state: 'started' });
+    saveProgress('film2', 'film2', 1455, 5400, 200);
+    saveProgress('film2', 'film2', 30, 5400, 250);
+    expect(watchedOf('film2')).toMatchObject({ at: 200, state: 'watching', pos: 1455 });
+    saveProgress('film3', 'film3', 5399, 5400, 300);
+    saveProgress('film3', 'film3', 30, 5400, 350);
+    expect(watchedOf('film3')).toMatchObject({ at: 300, state: 'done' });
+  });
+
+  it('a film watched again moves to the top and keeps what is known of it', () => {
+    saveProgress('film1', 'film1', 1455, 5400, 100);
+    saveProgress('film2', 'film2', 5399, 5400, 200);
+    saveProgress('film3', 'film3', 600, 5400, 300);
+    expect(works()).toEqual(['film3', 'film2', 'film1']);
+    noteWatched('film1', 'film1', 400);
+    expect(works()).toEqual(['film1', 'film3', 'film2']);
+    expect(watchedOf('film1')).toEqual({ t: 'film1', id: 'film1', at: 400, state: 'watching', pos: 1455, dur: 5400 });
+    noteWatched('film2', 'film2', 500);
+    expect(watchedOf('film2')).toEqual({ t: 'film2', id: 'film2', at: 500, state: 'done', pos: 5400, dur: 5400 });
+    expect(works()).toEqual(['film2', 'film1', 'film3']);
+  });
+
+  it('the newest first whatever the order of writing; two works of the same second in the order they were watched', () => {
+    noteWatched('c', 'c', 300);
+    noteWatched('a', 'a', 100);
+    noteWatched('b', 'b', 200);
+    expect(works()).toEqual(['c', 'b', 'a']);
+    noteWatched('x', 'x', 300);
+    noteWatched('y', 'y', 300);
+    expect(works()).toEqual(['y', 'x', 'c', 'b', 'a']);
+  });
+
+  it('a series is one entry: the episode watched last, each episode with what is known of it', () => {
+    saveProgress('ep1', 'show', 600, 2400, 100);
+    setEpisodeNumbers('show', 'ep1', { season: 1, episode: 1, episodeEnd: null });
+    expect(watchHistory()).toEqual([{ t: 'show', id: 'ep1', at: 100, state: 'watching', pos: 600, dur: 2400, season: 1, episode: 1 }]);
+    // the next episode starts: the entry is that episode now, without the numbers of the one before
+    noteWatched('ep2', 'show', 200);
+    expect(watchHistory()).toEqual([{ t: 'show', id: 'ep2', at: 200, state: 'started', pos: 0, dur: 0 }]);
+    saveProgress('ep2', 'show', 2390, 2400, 300);
+    expect(watchedOf('show')).toMatchObject({ id: 'ep2', state: 'done', at: 300 });
+    // back to the first episode, which still has its place
+    noteWatched('ep1', 'show', 400);
+    expect(watchHistory()).toEqual([{ t: 'show', id: 'ep1', at: 400, state: 'watching', pos: 600, dur: 2400 }]);
+    // an episode written straight by the player's clock, without a start noted
+    saveProgress('ep3', 'show', 700, 2400, 500);
+    expect(watchHistory()).toEqual([{ t: 'show', id: 'ep3', at: 500, state: 'watching', pos: 700, dur: 2400 }]);
+    // and that way too the numbers of the episode before do not pass to it
+    setEpisodeNumbers('show', 'ep3', { season: 1, episode: 3, episodeEnd: null });
+    saveProgress('ep4', 'show', 800, 2400, 600);
+    expect(watchHistory()).toEqual([{ t: 'show', id: 'ep4', at: 600, state: 'watching', pos: 800, dur: 2400 }]);
+  });
+
+  it(`${HISTORY_MAX} works at most: the ones watched longest ago go first, whatever the order they were written in`, () => {
+    expect(HISTORY_MAX).toBe(200); // the owner's ceiling (150 to 200)
+    for (let i = HISTORY_MAX + 5; i >= 1; i--) noteWatched(`f${i}`, `f${i}`, i);
+    const kept = works();
+    expect(kept).toHaveLength(HISTORY_MAX);
+    expect(kept[0]).toBe(`f${HISTORY_MAX + 5}`);
+    expect(kept.at(-1)).toBe('f6');
+    expect(watchedOf('f5')).toBeNull();
+    // exactly the limit loses nothing
+    removeFromHistory('f6');
+    noteWatched('new', 'new', 1);
+    expect(works()).toHaveLength(HISTORY_MAX);
+    expect(watchedOf('new')).not.toBeNull();
+    expect(watchedOf('f7')).not.toBeNull();
+  });
+
+  it('opened in VLC: in the history without a minute; a place or "done" the portal knows stays', () => {
+    noteExternal('film1', 'film1', 100);
+    expect(watchHistory()).toEqual([{ t: 'film1', id: 'film1', at: 100, state: 'external', pos: 0, dur: 0 }]);
+    saveProgress('film2', 'film2', 1455, 5400, 200);
+    noteExternal('film2', 'film2', 300);
+    expect(watchedOf('film2')).toEqual({ t: 'film2', id: 'film2', at: 300, state: 'watching', pos: 1455, dur: 5400 });
+    saveProgress('film3', 'film3', 5399, 5400, 400);
+    noteExternal('film3', 'film3', 500);
+    expect(watchedOf('film3')).toMatchObject({ at: 500, state: 'done' });
+    // an episode with a kept place, opened in VLC after another episode took the entry
+    saveProgress('ep1', 'show', 600, 2400, 600);
+    noteWatched('ep2', 'show', 700);
+    noteExternal('ep1', 'show', 800);
+    expect(watchedOf('show')).toEqual({ t: 'show', id: 'ep1', at: 800, state: 'watching', pos: 600, dur: 2400 });
+    expect(works()).toEqual(['show', 'film3', 'film2', 'film1']);
+  });
+
+  it('what was only opened in VLC and then plays in the browser has started there; in VLC again after that, it is VLC again', () => {
+    noteExternal('film1', 'film1', 100);
+    noteWatched('film1', 'film1', 200);
+    expect(watchedOf('film1')).toEqual({ t: 'film1', id: 'film1', at: 200, state: 'started', pos: 0, dur: 0 });
+    noteExternal('film1', 'film1', 300);
+    expect(watchedOf('film1')).toMatchObject({ at: 300, state: 'external' });
+  });
+
+  it('the season and episode numbers: kept with their episode through its updates, and only numbers', () => {
+    noteWatched('ep5', 'show', 100);
+    setEpisodeNumbers('show', 'ep5', { season: 2, episode: 11, episodeEnd: 12 });
+    expect(watchedOf('show')).toMatchObject({ season: 2, episode: 11, episodeEnd: 12 });
+    saveProgress('ep5', 'show', 600, 2400, 200);
+    noteWatched('ep5', 'show', 300);
+    noteExternal('ep5', 'show', 400);
+    saveProgress('ep5', 'show', 2399, 2400, 500);
+    expect(watchedOf('show')).toEqual({ t: 'show', id: 'ep5', at: 500, state: 'done', pos: 2400, dur: 2400, season: 2, episode: 11, episodeEnd: 12 });
+    // the same numbers again: nothing is written
+    const before = deviceVersion();
+    setEpisodeNumbers('show', 'ep5', { season: 2, episode: 11, episodeEnd: 12 });
+    expect(deviceVersion()).toBe(before);
+    // the second number alone changed (the episode was split again): written
+    setEpisodeNumbers('show', 'ep5', { season: 2, episode: 11, episodeEnd: 13 });
+    expect(watchedOf('show')).toMatchObject({ season: 2, episode: 11, episodeEnd: 13 });
+    expect(deviceVersion()).toBe(before + 1);
+    // numbers that are not known leave no trace; season 0 (specials) is a number
+    setEpisodeNumbers('show', 'ep5', { season: 0, episode: null, episodeEnd: null });
+    expect(watchedOf('show')).toEqual({ t: 'show', id: 'ep5', at: 500, state: 'done', pos: 2400, dur: 2400, season: 0 });
+    expect(stored()?.history).toEqual({ show: { id: 'ep5', at: 500, state: 'done', pos: 2400, dur: 2400, season: 0 } });
+    for (const bad of [-1, 1.5, Number.NaN, 100_001, '3'] as unknown as number[]) {
+      setEpisodeNumbers('show', 'ep5', { season: bad, episode: bad, episodeEnd: bad });
+      expect(watchedOf('show')).toEqual({ t: 'show', id: 'ep5', at: 500, state: 'done', pos: 2400, dur: 2400 });
+      // not in the storage either
+      expect(stored()?.history).toEqual({ show: { id: 'ep5', at: 500, state: 'done', pos: 2400, dur: 2400 } });
+    }
+    setEpisodeNumbers('show', 'ep5', { season: 100_000, episode: 0, episodeEnd: null });
+    expect(watchedOf('show')).toMatchObject({ season: 100_000, episode: 0 });
+  });
+
+  it('numbers that come late, for an episode that is no longer the one in the history, are dropped', () => {
+    noteWatched('ep5', 'show', 100);
+    noteWatched('ep6', 'show', 200);
+    const before = deviceVersion();
+    setEpisodeNumbers('show', 'ep5', { season: 2, episode: 5, episodeEnd: null });
+    setEpisodeNumbers('nothing', 'ep5', { season: 2, episode: 5, episodeEnd: null });
+    expect(deviceVersion()).toBe(before);
+    expect(watchedOf('show')).toEqual({ t: 'show', id: 'ep6', at: 200, state: 'started', pos: 0, dur: 0 });
+  });
+
+  it('"من البداية": the place is forgotten, and in the history the work has only started; other entries are not touched', () => {
+    saveProgress('film1', 'film1', 1455, 5400, 100);
+    saveProgress('ep1', 'show', 600, 2400, 200);
+    saveProgress('ep2', 'show', 700, 2400, 300);
+    saveProgress('film2', 'film2', 5399, 5400, 400);
+    clearProgress('film1');
+    expect(watchedOf('film1')).toEqual({ t: 'film1', id: 'film1', at: 100, state: 'started', pos: 0, dur: 0 });
+    // the place of an episode that is not the one in the history: the entry stays as it is
+    clearProgress('ep1');
+    expect(watchedOf('show')).toEqual({ t: 'show', id: 'ep2', at: 300, state: 'watching', pos: 700, dur: 2400 });
+    clearProgress('film2'); // no place: nothing to forget
+    expect(watchedOf('film2')).toMatchObject({ state: 'done' });
+    expect(works()).toEqual(['film2', 'show', 'film1']);
+  });
+
+  it('one work taken out: its entry, the places of all its episodes and the episode to go on with; the rest stays, its heart too', () => {
+    saveProgress('ep1', 'show', 600, 2400, 100);
+    saveProgress('ep2', 'show', 700, 2400, 200);
+    saveProgress('film1', 'film1', 1455, 5400, 300);
+    saveProgress('epA', 'other', 800, 2400, 400);
+    toggleFavorite('show');
+    removeFromHistory('show');
+    expect(works()).toEqual(['other', 'film1']);
+    expect([progressOf('ep1'), progressOf('ep2'), lastEpisode('show')]).toEqual([null, null, null]);
+    expect(continueWatching().map((w) => w.id)).toEqual(['epA', 'film1']);
+    expect(lastEpisode('other')).toBe('epA');
+    expect(favorites()).toEqual(['show']);
+    expect(stored()).toEqual({
+      v: 1,
+      favorites: ['show'],
+      progress: { film1: { t: 'film1', pos: 1455, dur: 5400, at: 300 }, epA: { t: 'other', pos: 800, dur: 2400, at: 400 } },
+      lastEpisode: { other: 'epA' },
+      history: { film1: { id: 'film1', at: 300, state: 'watching', pos: 1455, dur: 5400 }, other: { id: 'epA', at: 400, state: 'watching', pos: 800, dur: 2400 } },
+    });
+    // a work that is not in the history: nothing is written
+    const before = deviceVersion();
+    removeFromHistory('show');
+    expect(deviceVersion()).toBe(before);
+  });
+
+  it('the whole history cleared: every entry, every place, every episode to go on with; the favourites and the rest stay', () => {
+    saveProgress('ep1', 'show', 600, 2400, 100);
+    saveProgress('film1', 'film1', 5399, 5400, 200);
+    noteExternal('film2', 'film2', 300);
+    toggleFavorite('film1');
+    setPlayerPref('vlc');
+    const id = deviceId();
+    clearHistory();
+    expect(watchHistory()).toEqual([]);
+    expect(continueWatching()).toEqual([]);
+    expect(lastEpisode('show')).toBeNull();
+    expect(stored()).toEqual({ v: 1, id, favorites: ['film1'], prefs: { player: 'vlc' }, history: {}, progress: {}, lastEpisode: {} });
+    // and it starts again from nothing
+    noteWatched('film3', 'film3', 400);
+    expect(works()).toEqual(['film3']);
+  });
+
+  it('a phone that watched before this decision starts with the places it has: one entry per work, the newest first', () => {
+    put({ v: 1, progress: { ep1: { t: 'show', pos: 600, dur: 2400, at: 300 }, film1: { t: 'film1', pos: 1455, dur: 5400, at: 200 }, ep2: { t: 'show', pos: 700, dur: 2400, at: 100 }, film2: { t: 'film2', pos: 900, dur: 5400, at: 400 } } });
+    expect(watchHistory()).toEqual([
+      { t: 'film2', id: 'film2', at: 400, state: 'watching', pos: 900, dur: 5400 },
+      { t: 'show', id: 'ep1', at: 300, state: 'watching', pos: 600, dur: 2400 },
+      { t: 'film1', id: 'film1', at: 200, state: 'watching', pos: 1455, dur: 5400 },
+    ]);
+    // reading writes nothing
+    expect(stored()).not.toHaveProperty('history');
+    // the first thing watched after it is written with them
+    saveProgress('film1', 'film1', 5399, 5400, 500);
+    expect(works()).toEqual(['film1', 'film2', 'show']);
+    expect(Object.keys(stored()?.history as object)).toEqual(['show', 'film2', 'film1']);
+  });
+
+  it('a history that was cleared is not filled again from places written later by an older tab', () => {
+    put({ v: 1, history: {}, progress: { film1: { t: 'film1', pos: 1455, dur: 5400, at: 200 } } });
+    expect(watchHistory()).toEqual([]);
+  });
+
+  it('what is in the storage is not trusted: odd entries are passed over, the good ones beside them are used', () => {
+    put({
+      v: 1,
+      history: {
+        good: { id: 'good', at: 100, state: 'watching', pos: 600, dur: 2400, season: 1, episode: 3, episodeEnd: 4, extra: 'x' },
+        vlc: { id: 'ep', at: 90, state: 'external', pos: 77, dur: 88, season: -1, episode: 1.5, episodeEnd: '2' },
+        whole: { id: 'whole', at: 80, state: 'done', pos: 2400, dur: 2400, season: 2.5, episode: 100_001, episodeEnd: Number.NaN },
+        noState: { id: 'a', at: 70, pos: 0, dur: 0 },
+        oddState: { id: 'a', at: 70, state: 'paused', pos: 0, dur: 0 },
+        noId: { at: 70, state: 'started', pos: 0, dur: 0 },
+        longId: { id: 'x'.repeat(65), at: 70, state: 'started', pos: 0, dur: 0 },
+        noTime: { id: 'a', state: 'started', pos: 0, dur: 0 },
+        farTime: { id: 'a', at: 1e12, state: 'started', pos: 0, dur: 0 },
+        noLength: { id: 'a', at: 70, state: 'watching', pos: 600, dur: 0 },
+        nothingAtAll: { id: 'a', at: 70, state: 'watching', pos: 0, dur: 0 },
+        pastEnd: { id: 'a', at: 70, state: 'watching', pos: 2401, dur: 2400 },
+        noPlace: { id: 'a', at: 70, state: 'done', dur: 2400 },
+        text: 'film',
+        list: ['film'],
+        nothing: null,
+        ['k'.repeat(65)]: { id: 'a', at: 70, state: 'started', pos: 0, dur: 0 },
+      },
+    });
+    expect(watchHistory()).toEqual([
+      { t: 'good', id: 'good', at: 100, state: 'watching', pos: 600, dur: 2400, season: 1, episode: 3, episodeEnd: 4 },
+      // without a place there is no minute, whatever was written
+      { t: 'vlc', id: 'ep', at: 90, state: 'external', pos: 0, dur: 0 },
+      { t: 'whole', id: 'whole', at: 80, state: 'done', pos: 2400, dur: 2400 },
+    ]);
+    // a time just inside the limit is a time
+    put({ v: 1, history: { a: { id: 'a', at: 1e11, state: 'started', pos: 0, dur: 0 } } });
+    expect(works()).toEqual(['a']);
+    for (const odd of ['films', 5, ['a'], null]) {
+      put({ v: 1, history: odd, progress: { film1: { t: 'film1', pos: 1455, dur: 5400, at: 200 } } });
+      expect(watchHistory()).toEqual([]);
+    }
+  });
+
+  it('ids that are not ids write nothing', () => {
+    const before = deviceVersion();
+    noteWatched('', 'film1', 1);
+    noteWatched('film1', '', 1);
+    noteExternal('', 'film1', 1);
+    noteExternal('film1', 'x'.repeat(65), 1);
+    expect(deviceVersion()).toBe(before);
+    expect(stored()).toBeNull();
+  });
+
+  it('"امسح بياناتي من هذا الجهاز" clears it with the rest', () => {
+    saveProgress('film1', 'film1', 1455, 5400, 100);
+    clearDevice();
+    expect(watchHistory()).toEqual([]);
+  });
+
+  it('a component that shows the history follows it', () => {
+    const { result } = renderHook(() => useDevice(watchHistory));
+    expect(result.current).toEqual([]);
+    act(() => noteWatched('film1', 'film1', 100));
+    expect(result.current.map((w) => w.t)).toEqual(['film1']);
+    act(() => removeFromHistory('film1'));
+    expect(result.current).toEqual([]);
+  });
+});

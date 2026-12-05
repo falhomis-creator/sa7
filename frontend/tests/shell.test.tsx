@@ -45,7 +45,8 @@ describe('layout', () => {
     renderAt('/more');
     const list = (await screen.findByRole('heading', { level: 1, name: 'المزيد' })).nextElementSibling as HTMLElement;
     const lines = [...list.querySelectorAll('li')];
-    expect(lines.map((li) => li.querySelector('a')?.getAttribute('href'))).toEqual(['/browse', '/request', '/get-vlc', '/help']);
+    // ق-04: the watch history is the second line
+    expect(lines.map((li) => li.querySelector('a')?.getAttribute('href'))).toEqual(['/browse', '/history', '/request', '/get-vlc', '/help']);
     expect(list.textContent).not.toMatch(/مركز التحميل|قريباً/);
   });
 

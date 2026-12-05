@@ -96,6 +96,19 @@ const probe = (url: string) => {
   return new Response(null, { status: probeStatus });
 };
 
+/**
+ * Decision ق-04: for the watch history the player asks the series of an episode for its season and
+ * episode numbers (GET /api/titles/…, then its seasons). In these tests no series stands behind the
+ * episode: the answer is "not found", and the history goes without numbers (watch-history.test.tsx
+ * tests the numbers). `lookups` keeps what was asked.
+ */
+let lookups: string[];
+const lookup = (url: string, init: RequestInit): Response | null => {
+  if (init.method !== 'GET' || !/^\/api\/(titles|seasons)\//.test(url)) return null;
+  lookups.push(url);
+  return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'غير موجود.', details: null } }), { status: 404 });
+};
+
 /** The backend: answers each POST /api/play with the next of `answers` (the last one repeats). */
 function serve(...answers: (PlayResponse | { status: number; code: string; message: string })[]) {
   const bodies: PlayRequest[] = [];
@@ -104,6 +117,8 @@ function serve(...answers: (PlayResponse | { status: number; code: string; messa
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
       if (init.method === 'HEAD') return probe(url);
+      const numbers = lookup(url, init);
+      if (numbers) return numbers;
       urls.push(url);
       bodies.push(JSON.parse(String(init.body)) as PlayRequest);
       const a = answers[Math.min(bodies.length - 1, answers.length - 1)];
@@ -125,6 +140,7 @@ beforeEach(() => {
   caps = ANDROID;
   probeStatus = 206;
   probes = [];
+  lookups = [];
   FakeHls.instances = [];
   beacons = [];
   Object.defineProperty(navigator, 'sendBeacon', {
@@ -468,8 +484,10 @@ describe('when playback breaks', () => {
       { index: 1, lang: 'ara', label: 'العربية', selected: true },
       { index: 5, lang: 'eng', label: 'الإنجليزية', selected: false },
     ];
-    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
+    vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => {
       if (init.method === 'HEAD') return new Promise<Response>((r) => (answerProbe = r));
+      const numbers = lookup(url, init);
+      if (numbers) return Promise.resolve(numbers);
       n += 1;
       return Promise.resolve(new Response(JSON.stringify(response({ n, audio: two })), { headers: { 'X-Sa7-Build': 'dev' } }));
     }));
@@ -489,6 +507,8 @@ describe('when playback breaks', () => {
     let n = 0;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       if (init.method === 'HEAD') return probe(url);
+      const numbers = lookup(url, init);
+      if (numbers) return numbers;
       n += 1;
       if (n === 2) await gate;
       return new Response(JSON.stringify(response({ n })), { headers: { 'X-Sa7-Build': 'dev' } });

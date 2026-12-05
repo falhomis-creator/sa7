@@ -71,3 +71,33 @@ export function fileSize(bytes: number | null): string {
   const mb = Math.round(bytes / 1_048_576);
   return mb < 1000 ? `${num(mb)} ميجابايت` : `${rating(bytes / 1_073_741_824)} جيجابايت`;
 }
+
+/** 1455 -> "24:15", 3727 -> "1:02:07": a place in a film as a player's clock shows it (decision ق-04). */
+export function clock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const two = (n: number): string => String(n).padStart(2, '0');
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h > 0 ? `${num(h)}:${two(m)}:${two(s % 60)}` : `${num(m)}:${two(s % 60)}`;
+}
+
+/** Yemen keeps UTC+3 all year: its day number, for "today" and "yesterday". */
+const yemenDay = (s: number): number => Math.floor((s + 3 * 3600) / 86_400);
+
+/**
+ * When something happened, as the history says it, in Yemen time whatever the phone's own zone
+ * (as the matches card does): "اليوم 9:45 م", "أمس 9:45 م", "3 ديسمبر، 9:45 م", and with the year
+ * alone once it is another year: "3 ديسمبر 2025". Both in seconds since 1970.
+ */
+export function watchedWhen(atS: number, nowS: number): string {
+  const at = new Date(atS * 1000);
+  if (Number.isNaN(at.getTime())) return '';
+  const zone = { timeZone: 'Asia/Aden', numberingSystem: 'latn' } as const;
+  const time = at.toLocaleTimeString('ar', { ...zone, hour: 'numeric', minute: '2-digit' });
+  const days = yemenDay(nowS) - yemenDay(atS);
+  if (days <= 0) return `اليوم ${time}`;
+  if (days === 1) return `أمس ${time}`;
+  const year = (s: number): number => new Date((s + 3 * 3600) * 1000).getUTCFullYear();
+  if (year(atS) !== year(nowS)) return at.toLocaleDateString('ar', { ...zone, day: 'numeric', month: 'long', year: 'numeric' });
+  return `${at.toLocaleDateString('ar', { ...zone, day: 'numeric', month: 'long' })}، ${time}`;
+}

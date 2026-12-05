@@ -6,6 +6,7 @@ import { BUILD } from '../lib/api';
 
 const ITEMS: { label: string; note: string; to: string }[] = [
   { label: 'الأقسام', note: 'أفلام، مسلسلات، وكل الأقسام', to: '/browse' },
+  { label: 'سجل المشاهدة', note: 'ما شاهدته على هذا الجهاز', to: '/history' },
   { label: 'اطلب فيلماً أو مسلسلاً', note: 'وحالة طلباتي', to: '/request' },
   { label: 'تحميل VLC', note: 'لتشغيل الصيغ القديمة', to: '/get-vlc' },
   { label: 'المساعدة', note: 'كيف تشاهد، وامسح بياناتي', to: '/help' },
