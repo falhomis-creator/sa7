@@ -8,6 +8,27 @@
 //
 // Pure functions: the scripts do the asking and the stopping.
 
+/**
+ * The folders of a would-be series library folder that are named like SEASONS ("S5", "Season 2",
+ * "الموسم الثاني"). Jellyfin takes every folder directly inside a library folder as a series: a
+ * folder that holds a series' seasons directly ("وادي الذئاب\\مترجم\\S5 ... S10") would give six
+ * series named S5 to S10. A number alone is not counted: year folders are numbers.
+ * (\u0645\u0648\u0633\u0645 and \u062c\u0632\u0621 below are the Arabic words for season and part.)
+ */
+export function seasonNamedFolders(names) {
+  return names.filter((n) => {
+    const t = String(n).trim().replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+    // the whole name is the mark: "S5", "Season 02", "الموسم 2", "الجزء الثاني". A series called "… الموسم الثاني" is a series.
+    return /^(?:s|se|season|saison)[\s._-]*\d{1,2}$/i.test(t) || /^(?:\u0627\u0644)?(?:\u0645\u0648\u0633\u0645|\u062c\u0632\u0621)\s+(?:\d{1,2}|[\u0621-\u064a]{3,8})$/.test(t);
+  });
+}
+
+/** True when a folder must not become a series library's folder as it is: half of its folders or more are seasons. */
+export function holdsSeasonsDirectly(names) {
+  const seasons = seasonNamedFolders(names).length;
+  return seasons > 0 && seasons * 2 >= names.length;
+}
+
 /** A path as Jellyfin and the plan write it, for comparing: one kind of separator, no ending one, lower case. */
 export const samePath = (p) => String(p).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
 
@@ -78,6 +99,17 @@ export function twinRemovalProblems(libs, keep, remove, { scanning = false } = {
   }
   if (scanning) problems.push('a library scan is running: wait for it to finish');
   return problems;
+}
+
+/**
+ * After the scan, one folder of a library on its own: the files on the NAS under it and how many
+ * of them Jellyfin read. folders: the audit's rows of a library (match.folders: path, nas,
+ * inJellyfin), one per folder directly inside a library folder.
+ */
+export function filesUnder(folders, location) {
+  const at = `${samePath(location)}\\`;
+  const under = folders.filter((f) => `${samePath(f.path)}\\`.startsWith(at));
+  return { folders: under.length, nas: under.reduce((n, f) => n + f.nas, 0), read: under.reduce((n, f) => n + f.inJellyfin, 0) };
 }
 
 /**

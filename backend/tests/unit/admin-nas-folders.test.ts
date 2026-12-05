@@ -1,7 +1,7 @@
 // Decision ق-02 — "مجلدات جديدة على الـ NAS" in /admin (contract 6.8): the list, the look asked by
 // the owner, "تجاهل", the alert in GET /api/admin/me, and what the plan of batches says of a folder.
 
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -277,6 +277,16 @@ describe('what the plan says of a folder', () => {
     expect(hintFor(entries, 'sa7-05/sa7/sa7/youtube', null)).toEqual({ kind: 'batch', batch: 9, library: 'يوتيوب', command: batchCommand(9) });
     // the plan names that folder alone, not every folder inside it
     expect(hintFor(entries, 'sa7-05/sa7/sa7/youtube/قناة', null)).toEqual({ kind: 'plan' });
+  });
+
+  it('«وادي الذئاب» in the real plan (2026-12-05): its two folders belong to batch 7, each to its library; the folder itself is still left out by name', () => {
+    const real = planEntries(JSON.parse(readFileSync(path.resolve(import.meta.dirname, '../../../deploy/verify/libraries-plan.json'), 'utf8')));
+    const wadi = 'sa7-06/قسم التركي المترجم/وادي الذئاب';
+    // before the batch is run the alert of /admin says which batch takes them; the films' library is only "beside"
+    expect(hintFor(real, `${wadi}/مترجم`, 'الأفلام التركية')).toEqual({ kind: 'batch', batch: 7, library: 'المسلسلات التركية المترجمة', command: batchCommand(7) });
+    expect(hintFor(real, `${wadi}/مدبلج`, 'الأفلام التركية')).toEqual({ kind: 'batch', batch: 7, library: 'المسلسلات التركية المدبلجة', command: batchCommand(7) });
+    expect(hintFor(real, wadi, null)).toEqual({ kind: 'excepted', batch: 7, library: 'المسلسلات التركية المترجمة' });
+    expect(hintFor(real, 'sa7-06/قسم التركي المترجم/2027', null)).toMatchObject({ kind: 'batch', batch: 7, library: 'المسلسلات التركية المترجمة' });
   });
 
   it('names are compared as people read them: tatweel, spaces and case do not count', () => {

@@ -268,6 +268,7 @@ Start-Service JellyfinServer
 | أقسام ناقصة، أو أعمال على الـ NAS لا تظهر في البوابة | الفحص الشامل (قراءة فقط): `node deploy\verify\full-audit.mjs`، وتقريره في `logs\verify\full-audit.md`. لقسم واحد: `--library="اسم المكتبة"`. |
 | سكربت الدُّفَع يتوقف: «named like … with a number after it» أو «two … libraries on the same folder» | مكتبة مكررة في Jellyfin. عرض ثم إزالة: `node deploy\verify\jf-twins.mjs` ثم `--apply`، ثم «مزامنة كاملة» من اللوحة (`libraries-plan.md`، «حراسة السكربت») |
 | سكربت الدُّفَع يتوقف: «another copy of this script is changing the libraries» | نسخة أخرى منه تعمل: انتظر انتهاءها. لا تشغّله في نافذتين |
+| سكربت الدُّفَع يتوقف: «holds seasons directly (S5, S6 …)» | المجلد فيه مواسم مسلسل واحد مباشرة. على الـ NAS: مجلد باسم المسلسل داخله، وتُنقل إليه مجلدات المواسم، ثم يُعاد الأمر (`libraries-plan.md`، «وادي الذئاب») |
 | السيرفر أُعيد تشغيله | كل الخدمات تعود خلال 3 دقائق دون تدخل (SC-009). إن لم تعد: `service-diagnose.ps1`. |
 
 **السجلات:**

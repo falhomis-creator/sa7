@@ -24,6 +24,9 @@ interface Guards {
   twinRemovalProblems(libs: Lib[], keep: string, remove: string, o?: { scanning?: boolean }): string[];
   lockHolder(text: string | null, isAlive: (pid: number) => boolean): { free: boolean; stale?: boolean; pid?: number; since?: string | null };
   readVerdict(nas: number, read: number): { level: 'pass' | 'warn' | 'fail'; missing: number; text: string };
+  seasonNamedFolders(names: string[]): string[];
+  holdsSeasonsDirectly(names: string[]): boolean;
+  filesUnder(folders: { path: string; nas: number; inJellyfin: number }[], location: string): { folders: number; nas: number; read: number };
   READ_SHARE_MIN: number;
 }
 const verifyDir = path.resolve(import.meta.dirname, '../../../deploy/verify');
@@ -135,6 +138,8 @@ let server: http.Server;
 let libs: Lib[];
 let posts: string[];
 let deletes: string[];
+/** Folders added to a library that exists: [library, folder]. */
+let added: [string, string][];
 /** What the stand-in does beyond its normal answers, per test. */
 let quirks: { createDelayMs?: number; createTwice?: boolean; appearOnTasks?: Lib; scanning?: boolean };
 
@@ -150,6 +155,7 @@ beforeEach(async () => {
   libs = [];
   posts = [];
   deletes = [];
+  added = [];
   quirks = {};
   server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
@@ -157,7 +163,8 @@ beforeEach(async () => {
       res.writeHead(code, { 'content-type': 'application/json' });
       res.end(body === undefined ? '' : JSON.stringify(body));
     };
-    req.resume();
+    let body = '';
+    req.on('data', (d: Buffer) => (body += d.toString()));
     req.on('end', () => {
       if (req.method === 'GET' && url.pathname === '/Library/VirtualFolders') return send(200, libs);
       if (req.method === 'POST' && url.pathname === '/Environment/ValidatePath') return send(204);
@@ -178,6 +185,14 @@ beforeEach(async () => {
           if (quirks.createTwice) create();
           send(204);
         }, quirks.createDelayMs ?? 0);
+      }
+      if (req.method === 'POST' && url.pathname === '/Library/VirtualFolders/Paths') {
+        const { Name, PathInfo } = JSON.parse(body) as { Name: string; PathInfo: { Path: string } };
+        const target = libs.find((l) => l.Name === Name);
+        if (!target) return send(404, { Name });
+        added.push([Name, PathInfo.Path]);
+        target.Locations.push(PathInfo.Path);
+        return send(204);
       }
       if (req.method === 'DELETE' && url.pathname === '/Library/VirtualFolders') {
         deletes.push(`${url.searchParams.get('name')}|refresh=${url.searchParams.get('refreshLibrary')}`);
@@ -299,6 +314,155 @@ describe('jf-libraries.mjs: a library is never made twice (decision ض)', () => 
     expect(r.out).toContain('"تركي2"');
     expect(r.out).toContain('the request reached it twice. Do not scan');
     expect(r.out).not.toContain('"تركي" created');
+  });
+});
+
+describe('a folder that holds seasons directly is not a series library\'s folder', () => {
+  it('seasonNamedFolders: the whole name is a season mark; a number alone (a year) and a series called "… الموسم الثاني" are not', () => {
+    const names = ['S5', 's10', ' S 03 ', 'Season.2', 'الموسم الثاني', 'الجزء 3', 'الموسم ٤', 'موسم 1', 'وادي الذئاب', '2017', '07', 'Extras', 'قلوب انانية الموسم الثاني', 'Lucifer S01', 'S100', 'الجزء الثاني مدبلج', 'الموسم'];
+    expect(g.seasonNamedFolders(names)).toEqual(['S5', 's10', ' S 03 ', 'Season.2', 'الموسم الثاني', 'الجزء 3', 'الموسم ٤', 'موسم 1']);
+  });
+  it('holdsSeasonsDirectly: half of its folders or more', () => {
+    expect(g.holdsSeasonsDirectly(['S5', 'S6', 'S7', 'S8', 'S9', 'S10'])).toBe(true); // وادي الذئاب\مترجم on 2026-12-05
+    expect(g.holdsSeasonsDirectly(['وادي الذئاب'])).toBe(false); // after the seasons were moved into it
+    expect(g.holdsSeasonsDirectly(['S1', 'صور'])).toBe(true);
+    expect(g.holdsSeasonsDirectly(['S1', 'مسلسل ا', 'مسلسل ب'])).toBe(false); // one stray folder among series
+    expect(g.holdsSeasonsDirectly(['2017', '2018', '2019'])).toBe(false);
+    expect(g.holdsSeasonsDirectly([])).toBe(false);
+  });
+  it('filesUnder: the count of one library folder, from the rows of the audit', () => {
+    const rows = [
+      { path: '\\\\h\\sa7-06\\tr\\وادي الذئاب\\مترجم\\وادي الذئاب', nas: 301, inJellyfin: 299 },
+      { path: '\\\\h\\sa7-06\\tr\\وادي الذئاب\\مترجم 2\\x', nas: 7, inJellyfin: 7 }, // another folder whose name only starts the same
+      { path: '\\\\h\\sa7-06\\tr\\2017\\a', nas: 10, inJellyfin: 10 },
+      { path: '\\\\H\\SA7-06\\tr\\2017\\b', nas: 5, inJellyfin: 4 },
+    ];
+    expect(g.filesUnder(rows, '\\\\h\\sa7-06\\tr\\وادي الذئاب\\مترجم')).toEqual({ folders: 1, nas: 301, read: 299 });
+    expect(g.filesUnder(rows, '//h/sa7-06/tr/2017/')).toEqual({ folders: 2, nas: 15, read: 14 });
+    expect(g.filesUnder(rows, '\\\\h\\sa7-06\\tr\\2030')).toEqual({ folders: 0, nas: 0, read: 0 });
+  });
+});
+
+describe('jf-libraries.mjs: seasons directly inside a folder', () => {
+  it('a series library is refused that folder, with the seasons named; a library of another kind is not', async () => {
+    for (const s of ['S2', 'S1', 'S3']) mkdirSync(nasDir('share', 'tv', s));
+    rmSync(nasDir('share', 'tv', 'مسلسل'), { recursive: true });
+    const tv = await batch('--apply', '--stop-after=create').done;
+    expect(tv.code).toBe(1);
+    expect(tv.out).toContain(`${nasDir('share', 'tv')} holds seasons directly (S1, S2, S3): each would become a series named like a season`);
+    expect(posts).toEqual([]);
+    writeFileSync(path.join(root, 'plan.json'), JSON.stringify({ host: 'nas', batches: { '7': [{ name: 'أفلام', type: 'movies', paths: ['share/tv'] }] } }));
+    const films = await batch('--apply', '--stop-after=create').done;
+    expect(films.code).toBe(0);
+    expect(posts).toEqual(['أفلام']);
+  });
+});
+
+// ---------------------------------------------------------------- batch 7 of the REAL plan: «وادي الذئاب»
+
+describe('batch 7 of libraries-plan.json: «وادي الذئاب», subtitled and dubbed (owner, 2026-12-05)', () => {
+  const TR = ['sa7-06', 'قسم التركي المترجم'];
+  const WADI = [...TR, 'وادي الذئاب'];
+  const DUB = ['sa7-07', 'مسلسلات تركية مدبلجة'];
+  const SUB_LIB = 'المسلسلات التركية المترجمة';
+  const DUB_LIB = 'المسلسلات التركية المدبلجة';
+  const put = (...p: string[]): void => {
+    mkdirSync(nasDir(...p.slice(0, -1)), { recursive: true });
+    writeFileSync(nasDir(...p), 'x');
+  };
+  /** The NAS and Jellyfin as the server showed them on 2026-12-05; moved: the seasons already inside a folder named for the series. */
+  const world = (moved: boolean): void => {
+    put(...TR, '2017', 'مسلسل ا', '01.mp4');
+    put(...TR, '2018', 'مسلسل ب', '01.mp4');
+    put(...DUB, '2019', 'مسلسل ج', '01.mp4');
+    put(...WADI, 'افلام', 'فيلم وادي الذئاب العراق مدبلج للعربية', 'Valley.of.the.Wolves.Iraq.2006.mkv');
+    const inside = moved ? ['وادي الذئاب'] : [];
+    for (const s of ['S5', 'S6', 'S7', 'S8', 'S9', 'S10']) put(...WADI, 'مترجم', ...inside, s, '01.mp4');
+    for (let n = 1; n <= 10; n += 1) put(...WADI, 'مدبلج', ...inside, `S${n}`, '01.mp4');
+    writeFileSync(nasDir(...WADI, 'مترجم', 'Thumbs.db'), 'x'); // each holds one file directly, not a video
+    libs = [
+      lib(SUB_LIB, [nasDir(...TR, '2017'), nasDir(...TR, '2018')]),
+      lib(DUB_LIB, [nasDir(...DUB, '2019')]),
+      lib('الأفلام التركية', [nasDir(...WADI, 'افلام')], 'movies'),
+    ];
+  };
+  const realBatch = (...more: string[]): Promise<Ran> => start('jf-libraries.mjs', ['--batch=7', `--nas-root=${path.join(root, 'nas')}`, ...more]).done;
+  const plan = JSON.parse(readFileSync(path.join(verifyDir, 'libraries-plan.json'), 'utf8')) as { batches: Record<string, { name: string; type: string; paths: (string | { each: string; except?: string[] })[] }[]> };
+
+  it('the plan: each library gets its own folder of the series; the folder «وادي الذئاب» itself stays out of every series library', () => {
+    expect(plan.batches['7']).toEqual([
+      { name: SUB_LIB, type: 'tvshows', paths: [{ each: 'sa7-06/قسم التركي المترجم', except: ['وادي الذئاب'] }, 'sa7-06/قسم التركي المترجم/وادي الذئاب/مترجم'] },
+      { name: DUB_LIB, type: 'tvshows', paths: [{ each: 'sa7-07/مسلسلات تركية مدبلجة' }, 'sa7-06/قسم التركي المترجم/وادي الذئاب/مدبلج'] },
+    ]);
+    const all = Object.values(plan.batches).flat();
+    // nowhere a path of its own, and nowhere taken by an "each" that does not leave it out
+    expect(all.flatMap((l) => l.paths).filter((p) => typeof p === 'string' && /وادي الذئاب$/.test(p))).toEqual([]);
+    expect(all.flatMap((l) => l.paths).filter((p) => typeof p !== 'string' && p.each === 'sa7-06/قسم التركي المترجم' && !(p.except ?? []).includes('وادي الذئاب'))).toEqual([]);
+    // its films are where they were: the second folder of the Turkish films
+    expect(all.filter((l) => l.paths.includes('sa7-06/قسم التركي المترجم/وادي الذئاب/افلام')).map((l) => [l.name, l.type])).toEqual([['الأفلام التركية', 'movies']]);
+  });
+
+  it('as the NAS is today (the seasons directly inside مترجم and مدبلج): refused before anything changes, with what to do', async () => {
+    world(false);
+    for (const args of [[], ['--apply', '--stop-after=create']]) {
+      const r = await realBatch(...args);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`${nasDir(...WADI, 'مترجم')} holds seasons directly (S5, S6, S7 ... 6 in all): each would become a series named like a season`);
+      expect(r.out).toContain(`${nasDir(...WADI, 'مدبلج')} holds seasons directly (S1, S2, S3 ... 10 in all)`);
+      expect(r.out).toContain('make one folder named for the series inside it and move the season folders into that folder');
+    }
+    expect(added).toEqual([]);
+    expect(posts).toEqual([]);
+    expect(libs.map((l) => l.Locations.length)).toEqual([2, 1, 1]);
+  }, 20_000);
+
+  it('after the seasons are moved into a folder named for the series: the dry run says one folder to add to each library, and changes nothing', async () => {
+    world(true);
+    const r = await realBatch();
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`"${SUB_LIB}" [tvshows] - already there; 1 folder(s) to add:`);
+    expect(r.out).toContain(`"${DUB_LIB}" [tvshows] - already there; 1 folder(s) to add:`);
+    expect(r.out).toContain(nasDir(...WADI, 'مترجم'));
+    expect(r.out).toContain('Dry run');
+    expect(added).toEqual([]);
+  });
+
+  it('--apply adds exactly those two folders to the two libraries that exist: no library is created, the films are untouched, the parent folder is nowhere', async () => {
+    world(true);
+    const r = await realBatch('--apply', '--stop-after=create');
+    expect(r.code).toBe(0);
+    expect(added).toEqual([[SUB_LIB, nasDir(...WADI, 'مترجم')], [DUB_LIB, nasDir(...WADI, 'مدبلج')]]);
+    expect(posts).toEqual([]); // no request to create a library: nothing that could make a "…2"
+    expect(Object.fromEntries(libs.map((l) => [l.Name, l.Locations]))).toEqual({
+      [SUB_LIB]: [nasDir(...TR, '2017'), nasDir(...TR, '2018'), nasDir(...WADI, 'مترجم')],
+      [DUB_LIB]: [nasDir(...DUB, '2019'), nasDir(...WADI, 'مدبلج')],
+      'الأفلام التركية': [nasDir(...WADI, 'افلام')],
+    });
+    expect(libs.flatMap((l) => l.Locations)).not.toContain(nasDir(...WADI));
+    expect(g.numberedTwins(libs)).toEqual([]);
+    expect(g.sharedFolders(libs)).toEqual([]);
+    expect(r.out).toContain(`"${SUB_LIB}" extended`);
+    // run again: nothing left to add, nothing sent
+    const again = await realBatch('--apply', '--stop-after=create');
+    expect(again.code).toBe(0);
+    expect(added).toHaveLength(2);
+  }, 20_000);
+
+  it('a new year folder beside «وادي الذئاب» is still taken by the same batch, and «وادي الذئاب» itself still is not', async () => {
+    world(true);
+    put(...TR, '2027', 'مسلسل د', '01.mp4');
+    const r = await realBatch('--apply', '--stop-after=create');
+    expect(r.code).toBe(0);
+    expect(added.filter(([name]) => name === SUB_LIB).map(([, folder]) => folder)).toEqual([nasDir(...TR, '2027'), nasDir(...WADI, 'مترجم')]);
+  });
+
+  it('if the folder «وادي الذئاب» itself were a folder of a series library, the batch stops: its films and its two folders are inside it', async () => {
+    world(true);
+    libs.push(lib('مكتبة أخرى', [nasDir(...WADI)]));
+    const r = await realBatch('--apply', '--stop-after=create');
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`${nasDir(...WADI, 'مترجم')} is the same as, inside or around ${nasDir(...WADI)} of library "مكتبة أخرى"`);
+    expect(added).toEqual([]);
   });
 });
 

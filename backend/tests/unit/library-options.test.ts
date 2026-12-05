@@ -199,12 +199,22 @@ describe('libraries-plan.json', () => {
     }
   });
 
-  it('the long series the owner has not reorganised stay out', () => {
+  it('the long Arabic series the owner has not reorganised stay out', () => {
     const all = JSON.stringify(plan.batches);
     const arabic = entries.find((e) => e.name === 'المسلسلات العربية');
     expect(arabic?.paths).toEqual([{ each: 'sa7-08/المسلسلات العربية', except: ['الهيبة', 'باب الحارة', 'شباب البومب'] }]);
-    expect(entries.find((e) => e.name === 'المسلسلات التركية المترجمة')?.paths).toEqual([{ each: 'sa7-06/قسم التركي المترجم', except: ['وادي الذئاب'] }]);
-    expect(all).not.toMatch(/وادي الذئاب\/(مترجم|مدبلج)/);
+    expect(all).not.toMatch(/المسلسلات العربية\/(الهيبة|باب الحارة|شباب البومب)/);
+  });
+
+  it('«وادي الذئاب»: the folder itself stays out by name; its two folders of seasons are paths of batch 7 (owner 2026-12-05)', () => {
+    expect(entries.find((e) => e.name === 'المسلسلات التركية المترجمة')?.paths).toEqual([
+      { each: 'sa7-06/قسم التركي المترجم', except: ['وادي الذئاب'] },
+      'sa7-06/قسم التركي المترجم/وادي الذئاب/مترجم',
+    ]);
+    expect(entries.find((e) => e.name === 'المسلسلات التركية المدبلجة')?.paths).toContain('sa7-06/قسم التركي المترجم/وادي الذئاب/مدبلج');
+    // each folder in one library only
+    const holders = (folder: string): string[] => entries.filter((e) => e.paths.includes(`sa7-06/قسم التركي المترجم/وادي الذئاب/${folder}`)).map((e) => e.name);
+    expect([holders('مترجم'), holders('مدبلج'), holders('افلام')]).toEqual([['المسلسلات التركية المترجمة'], ['المسلسلات التركية المدبلجة'], ['الأفلام التركية']]);
   });
 
   it('the Ramadan library is created with few folders (batch 5) and gets the rest later (batch 6)', () => {

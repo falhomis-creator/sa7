@@ -29,6 +29,7 @@
 //   - nothing is changed while Jellyfin holds a library named like another with a number after it,
 //     or two libraries of one kind on the same folder (jf-twins.mjs takes a twin out);
 //   - a library is looked for again just before it is created, and its numbered twin just after;
+//   - a folder that holds a series' seasons directly (S1, S2 ...) is not added to a series library;
 //   - after the scan, the files on the NAS are counted against what Jellyfin read (full-audit.mjs):
 //     below 90% the batch fails; a few missing files are a warning.
 // Options: --stop-after=create|configure|scan|sync   --scan-timeout=<minutes> (default 240)
@@ -43,7 +44,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT, fail, finish, heading, info, jfFetch, jfJson, pass, readEnv, sleep, warn } from './lib/common.mjs';
 import { describeSources, isLocalOnly, optionsDiff, optionsFor } from './lib/library-options.mjs';
-import { lockHolder, numberedTwins, readVerdict, samePath, sharedFolders } from './lib/library-guards.mjs';
+import { filesUnder, holdsSeasonsDirectly, lockHolder, numberedTwins, readVerdict, samePath, seasonNamedFolders, sharedFolders } from './lib/library-guards.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -238,7 +239,11 @@ async function check(batch) {
       const twin = planned.find((x) => related(p, x.path));
       if (clash) bad(label, `${p} is the same as, inside or around ${clash.loc} of library "${clash.lib}"`);
       else if (twin) bad(label, `${p} is the same as, inside or around ${twin.path}, planned for "${twin.lib}"`);
-      else if (!(await jellyfinReads(p))) bad(label, `Jellyfin cannot read ${p}`);
+      else if (lib.type === 'tvshows' && holdsSeasonsDirectly(folders(p))) {
+        // every folder directly inside a series library's folder becomes a series
+        const seasons = seasonNamedFolders(folders(p)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+        bad(label, `${p} holds seasons directly (${seasons.slice(0, 3).join(', ')}${seasons.length > 3 ? ` ... ${seasons.length} in all` : ''}): each would become a series named like a season. On the NAS, make one folder named for the series inside it and move the season folders into that folder; then run this again`);
+      } else if (!(await jellyfinReads(p))) bad(label, `Jellyfin cannot read ${p}`);
       else {
         missing.push(p);
         continue;
@@ -497,6 +502,20 @@ function compareFiles(lib) {
   if (v.level === 'fail') fail(`"${lib.name}" files`, `${v.text}. The library was not read: ${where}`);
   else if (v.level === 'warn') warn(`"${lib.name}" files`, `${v.text}; ${where}`);
   else pass(`"${lib.name}" files`, v.text);
+  // the folders the plan names one by one (not "each"), each with its own count: what a batch that
+  // adds one folder to a large library is run for
+  for (const entry of lib.paths.filter((p) => typeof p === 'string')) {
+    let c;
+    try {
+      c = filesUnder(match.folders, resolve(entry));
+    } catch {
+      continue; // said by the checks above
+    }
+    const { nas, read } = c;
+    const text = `${read} of ${nas} files read, in ${c.folders} folder(s)`;
+    if (nas > 0 && read === nas) pass(`  ${entry}`, text);
+    else warn(`  ${entry}`, nas ? text : 'no file of its kind found there');
+  }
 }
 
 async function sync() {
