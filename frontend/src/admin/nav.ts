@@ -1,6 +1,6 @@
 // T068 — The admin pages of Phase 5 (US3). Later stories add their own (channels T079,
-// announcements T094, requests T095, reports T096, matches T101, picks T106, statistics T113): one
-// line here and one route in AdminApp.tsx. Downloads have no page of their own: the permission is
+// announcements T094, requests T095, reports T096, matches T101, picks T106, statistics T113, NAS
+// folders ق-02): one line here and one route in AdminApp.tsx. Downloads have no page of their own: the permission is
 // on the tab, the section and the title (T109), the speed on "الحماية والسرعة" (T110).
 
 export interface AdminPage {
@@ -19,6 +19,8 @@ export const ADMIN_PAGES: readonly AdminPage[] = [
   { path: 'sections', label: 'الأقسام والترتيب', about: 'ترتيب الأقسام والتبويبات، الإخفاء، الاسم الظاهر، وتفعيل المكتبات الجديدة.', task: 'T069' },
   { path: 'protection', label: 'الحماية والسرعة', about: 'سقف السرعة، عدد الاتصالات، البرامج المحظورة، ووضع الصيانة.', task: 'T070' },
   { path: 'scan', label: 'تحديث المكتبة', about: 'فحص الملفات الجديدة على الـ NAS ومزامنة الفهرس، مع عرض التقدم.', task: 'T073' },
+  // decision ق-02
+  { path: 'nas-folders', label: 'مجلدات الـ NAS', about: 'مجلدات فيها وسائط ولا تتبع أي مكتبة: الجديدة التي تنتظرك، والمعروفة، والمتجاهَلة، وفحصها الآن.', task: 'ق-02' },
   { path: 'channels', label: 'القنوات المباشرة', about: 'إضافة القنوات وترتيبها وشعاراتها ومجموعاتها، ومجلد البث المباشر.', task: 'T079' },
   { path: 'announcements', label: 'الإعلانات', about: 'العروض والأخبار وإعلانات الصيانة أعلى صفحات المشتركين، بمواعيدها وترتيبها.', task: 'T094' },
   { path: 'requests', label: 'الطلبات', about: 'ما طلبه المشتركون من أفلام ومسلسلات، الأكثر طلباً أولاً، وربطها بالعمل حين يتوفر.', task: 'T095' },

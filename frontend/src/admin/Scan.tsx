@@ -7,6 +7,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
@@ -99,6 +100,13 @@ export default function Scan() {
         <h1 className="text-xl font-bold">تحديث المكتبة</h1>
         <p className="text-sm text-muted">
           «فحص» يجعل Jellyfin يبحث في مجلدات الـ NAS عن الملفات الجديدة والمحذوفة (يقرأ فقط ولا يكتب شيئاً)، ثم تُحدَّث الاستراحة. «مزامنة» تحدّث الاستراحة مما يعرفه Jellyfin الآن دون فحص.
+        </p>
+        <p className="text-sm text-muted">
+          الفحص يقرأ مجلدات المكتبات فقط. مجلد جديد على الـ NAS لم يُربط بمكتبة (مجلد سنة جديدة مثلاً) يظهر في{' '}
+          <Link to="/admin/nas-folders" className="text-accent underline underline-offset-4">
+            مجلدات الـ NAS
+          </Link>
+          .
         </p>
       </header>
 

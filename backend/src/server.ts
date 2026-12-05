@@ -32,6 +32,7 @@ import { LiveHealth } from './live/health.js';
 import { MatchScheduler } from './matches/scheduler.js';
 import { FootballDataProvider } from './matches/providers/footballData.js';
 import { backupAlert } from './upkeep/status.js';
+import { NasWatcher, readWatchSettings } from './nas/watch.js';
 
 export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
@@ -58,6 +59,8 @@ export async function main(): Promise<FastifyInstance> {
     const syncLog = { info: (s: string) => app?.log.info(s), warn: (s: string) => app?.log.warn(s) };
     const sync = new CatalogSync(db, jf, { log: syncLog });
     const scanner = new LibraryScanner({ db, jf, sync, log: syncLog });
+    // Decision ق-02: folders on the NAS that no library holds (names only; nothing is written there)
+    const nasWatcher = new NasWatcher({ db, jf, nasRoot: `\\\\${config.nasHost}`, log: syncLog });
     // T100: without the token the card shows the admin's manual matches only (configNotices says so)
     const token = config.secrets.footballDataToken;
     const matchProvider = token ? new FootballDataProvider({ token }) : null;
@@ -79,6 +82,8 @@ export async function main(): Promise<FastifyInstance> {
       maintenance: maintenancePaths,
       // T073: "تحديث المكتبة الآن" (Jellyfin scan with the admin key, then the catalogue sync)
       scan: { scanner, sync },
+      // ق-02: the page of unlinked NAS folders; the plan of batches says which batch takes a folder
+      nasWatch: { watcher: nasWatcher, planFile: path.join(config.paths.root, 'deploy', 'verify', 'libraries-plan.json') },
       // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
       // T101: "تحديث الآن" on the matches page is the scheduler's own fetch
@@ -110,11 +115,20 @@ export async function main(): Promise<FastifyInstance> {
 
     const interrupted = sync.recoverInterrupted();
     if (interrupted) log.warn(`${interrupted} catalogue sync(s) were interrupted by the last stop`);
+    if (nasWatcher.recoverInterrupted()) log.warn('a look at the NAS folders was interrupted by the last stop');
     const scheduler = new SyncScheduler(sync, db, {
       housekeeping: () => {
         const h = nightlyCleanup(db);
         if (h.error) log.warn(`database clean-up failed: ${h.error}`);
-        else log.info(`database clean-up: ${h.blocked} refused-attempt rows, ${h.sessions} admin sessions, ${h.syncRuns} sync runs, ${h.reports} reports, ${h.matches} matches, ${h.views} viewings removed`);
+        else log.info(`database clean-up: ${h.blocked} refused-attempt rows, ${h.sessions} admin sessions, ${h.syncRuns} sync runs, ${h.reports} reports, ${h.matches} matches, ${h.views} viewings, ${h.nas} NAS-folder rows removed`);
+      },
+      // ق-02: after the nightly sync and the clean-up; a look already running (asked from /admin) is enough
+      afterNightly: () => {
+        try {
+          if (readWatchSettings(db).enabled) void nasWatcher.start('nightly')?.done;
+        } catch (e) {
+          log.warn(`the look at the NAS folders did not start: ${e instanceof Error ? e.message : String(e)}`);
+        }
       },
     });
 

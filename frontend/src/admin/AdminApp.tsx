@@ -22,6 +22,7 @@ import Blocked from './Blocked';
 import Channels from './Channels';
 import Dashboard from './Dashboard';
 import Matches from './Matches';
+import NasFolders from './NasFolders';
 import Picks from './Picks';
 import Genres from './Genres';
 import Protection from './Protection';
@@ -39,7 +40,7 @@ const BUILT: Record<string, (me: AdminMe) => ReactNode> = {
       <Dashboard />
     </div>
   ),
-  sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
+  sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, 'nas-folders': () => <NasFolders />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
 };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';

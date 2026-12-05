@@ -110,6 +110,8 @@ export interface VirtualFolderInfo {
   Name?: string | null;
   ItemId?: string | null;
   CollectionType?: string | null;
+  /** The folders of the library, as they were given to Jellyfin (decision ق-02 reads them). */
+  Locations?: string[] | null;
   /** 0-100 while a refresh of this library runs. */
   RefreshProgress?: number | null;
   RefreshStatus?: 'Idle' | 'Active' | string | null;

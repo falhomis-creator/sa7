@@ -11,6 +11,7 @@ import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 import { SyncScheduler } from '../../src/jellyfin/schedule.js';
 import { readDownloadSettings } from '../../src/downloads/rate.js';
+import { readWatchSettings } from '../../src/nas/watch.js';
 import { readRateSettings } from '../../src/playback/rate.js';
 import { crossCheck, REGISTRY, SETTINGS } from '../../src/settings/registry.js';
 import { readStreamPolicy } from '../../src/stream/authorize.js';
@@ -91,6 +92,10 @@ describe('the readers take what the registry lets through, and nothing else', ()
     'suggest.min_rating': minRating,
     'sync.interval_min': (db) => scheduler(db).settings().intervalMin,
     'sync.nightly_at': (db) => scheduler(db).settings().nightlyAt,
+    // decision ق-02: the look at the NAS folders
+    'nas.watch_enabled': (db) => readWatchSettings(db).enabled,
+    'nas.watch_shares': (db) => readWatchSettings(db).shares,
+    'nas.watch_ignore': (db) => readWatchSettings(db).ignore,
   };
   const candidates = (key: string): unknown[] => {
     const d = REGISTRY.get(key);
@@ -100,6 +105,8 @@ describe('the readers take what the registry lets through, and nothing else', ()
     if (key === 'dl.rate_mbps' || key === 'dl.ratio_max_mbps') base.push(0.1, 0.05, 0.3, 99.9, 99.95, 12.34);
     if (key === 'maintenance.message') base.push('نعود قريباً', 'سطر\nثانٍ', 'م'.repeat(300), 'م'.repeat(301), '  ', 'tab\tx');
     if (key === 'stream.blocked_agents') base.push(['wget', 'aria2'], ['x'], ['a'.repeat(60)], ['a'.repeat(61)], Array.from({ length: 200 }, (_, i) => `agent${i}`), Array.from({ length: 201 }, (_, i) => `agent${i}`));
+    if (key === 'nas.watch_shares') base.push(['sa7-02'], ['sa7-02', 'SA7-02', ' sa7-03 '], ['a/b'], ['قسم'], Array.from({ length: 20 }, (_, i) => `s${i}`), Array.from({ length: 21 }, (_, i) => `s${i}`));
+    if (key === 'nas.watch_ignore') base.push(['NVR'], ['قسم الجوال', 'قسم  الجوال'], ['a/b'], [''], ['م'.repeat(120)], ['م'.repeat(121)], Array.from({ length: 100 }, (_, i) => `f${i}`), Array.from({ length: 101 }, (_, i) => `f${i}`));
     return base;
   };
   for (const [key, read] of Object.entries(readers)) {

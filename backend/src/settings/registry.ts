@@ -11,6 +11,7 @@
 //   T110  dl.rate_kbps became dl.rate_mode, dl.rate_mbps and dl.rate_percent (with dl.ratio_max_mbps),
 //         dl.allowed_exts went: story 10 as rewritten on 2026-12-03 (done). No key waits for a task now.
 
+import { cleanIgnore, cleanShares, DEFAULT_IGNORE, DEFAULT_SHARES, IGNORE_MAX, SHARES_MAX } from '../nas/watch.js';
 import { DEFAULT_BLOCKED_AGENTS } from '../stream/blocklist.js';
 
 export type SettingValue = number | boolean | string | string[];
@@ -70,6 +71,15 @@ const agents: Check = (v) => {
   }
   return out.length <= 200 ? ok(out) : no('at most 200 entries');
 };
+/** nas.watch_shares and nas.watch_ignore (decision ق-02): the lists as nas/watch.ts reads them. */
+const shares: Check = (v) => {
+  const s = cleanShares(v);
+  return s ? ok(s) : no(`1 to ${SHARES_MAX} share names (letters, digits, . _ -)`);
+};
+const folderNames: Check = (v) => {
+  const s = cleanIgnore(v);
+  return s ? ok(s) : no(`at most ${IGNORE_MAX} folder names of 1 to 120 characters, without / or \\`);
+};
 /** live.dir: nginx/manager.ts checks that nginx can take the path and that the folder exists. */
 const folder: Check = (v) => (typeof v === 'string' && v.trim() !== '' ? ok(v.trim()) : no('a folder on the server'));
 
@@ -103,6 +113,10 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('sync.interval_min', 15, int(5, 120), { min: 5, max: 120, unit: 'minutes' }),
   def('sync.nightly_at', '04:00', clock),
   def('remux.temp_max_gb', 50, int(5, 500), { min: 5, max: 500, unit: 'GB' }),
+  // decision ق-02: the look for folders on the NAS that no library holds
+  def('nas.watch_enabled', true, bool),
+  def('nas.watch_shares', [...DEFAULT_SHARES], shares, { min: 1, max: SHARES_MAX }),
+  def('nas.watch_ignore', [...DEFAULT_IGNORE], folderNames, { min: 0, max: IGNORE_MAX }),
 ]);
 
 export const REGISTRY: ReadonlyMap<string, SettingDef> = new Map(SETTINGS.map((d) => [d.key, d]));

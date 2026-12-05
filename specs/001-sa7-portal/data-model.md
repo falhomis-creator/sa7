@@ -58,6 +58,7 @@
    مستقلة: settings · settings_audit · sync_runs · admin_users · admin_sessions · blocked_log · live_views
            channel_groups · channels · channel_health · announcements · requests · request_votes
            competitions · matches · name_map · match_rules · provider_state
+           nas_folders · nas_shares · nas_scans
 ```
 
 ## توزيع الجداول على الترحيلات
@@ -70,6 +71,7 @@
 | `004_matches.sql` | T100 (US8) | `competitions`، `matches`، `name_map`، `match_rules`، `provider_state` |
 | `005_stats.sql` | T104 (US9) | `view_events`، `live_views`، `picks` |
 | `006_downloads.sql` | T109 (US10) | أعمدة `download` و`download_rate_mode` و`download_rate_value` في `tabs` و`sections` و`title_overrides`، والجدول `episode_overrides` *(عُدّل 2026-12-03: كان جداول مركز التحميل)* |
+| `007_nas_watch.sql` | القرار ق-02 | `nas_folders`، `nas_shares`، `nas_scans` |
 
 `admin_users` و`admin_sessions` و`blocked_log` في الأساس رغم أن مهامها في US2 وUS3، لأن الإدارة والحماية من أولوية P1 وتُنشر قبل الانتقال للمنفذ 80.
 
@@ -131,6 +133,9 @@ CREATE TABLE settings (
 | `sync.interval_min` | `15` | 5–120 | الخلفية | لا | FR-005 |
 | `sync.nightly_at` | `"04:00"` | `HH:MM` بتوقيت اليمن | الخلفية | لا | FR-005 |
 | `remux.temp_max_gb` | `50` | 5–500 | الخلفية (منظِّف المؤقت) | لا | FR-103 |
+| `nas.watch_enabled` | `true` | — | الخلفية (فحص المجلدات بعد المزامنة الليلية) | لا | ق-02 |
+| `nas.watch_shares` | `["sa7-02", "sa7-03", "sa7-04", "sa7-05", "sa7-06", "sa7-07", "sa7-08"]` | 1–20 عنصر، كل عنصر اسم مشاركة (حروف لاتينية وأرقام و`.` و`_` و`-`) | الخلفية | لا | ق-02 |
+| `nas.watch_ignore` | `["NVR", "استراحة صح", "Ply", "قسم اللعاب الكمبيوتر", "قسم الجوال", "قسم التصاميم والجرافيكس", "برامج الكمبيوتر", "homes", "all", "Public"]` | 0–100 عنصر، كل عنصر 1–120 حرفاً | الخلفية | لا | ق-02 |
 
 **قائمة الحظر الأولية** (`stream.blocked_agents`): نصوص تُطابق جزءاً من User-Agent بلا حساسية للأحرف.
 `["internet download manager", "idm/", "1dm", "advanced download manager", "adm/", "wget", "curl/", "aria2", "axel", "free download manager", "fdm/", "download accelerator", "xtreme download", "python-requests", "httrack"]`.
@@ -983,6 +988,83 @@ X-Accel-Limit-Rate: rate
 
 ---
 
+# 007_nas_watch — المجلدات الجديدة على الـ NAS (القرار ق-02)
+
+*(اعتمد المالك القرار ونقاطه يوم 2026-12-05.)* البوابة تكتشف أي مجلد على الـ NAS فيه ملفات وسائط ولا يتبع أي مكتبة في Jellyfin (مجلد سنة جديد مثل `2027`، أو قسم جديد داخل مشاركة)، وتنبّه المدير في «ما ينتظرك». الكود في `backend/src/nas/watch.ts` و`backend/src/admin/nasFolders.ts`، والمسارات في العقد §6.8.
+
+```sql
+-- أعلى مجلد غير مربوط بأي مكتبة وفيه وسائط (ما تحته يتبعه ولا يُسجَّل وحده)
+CREATE TABLE nas_folders (
+  id              INTEGER PRIMARY KEY,
+  path_key        TEXT    NOT NULL UNIQUE,   -- "sa7-04/مسلسلات/المسلسلات الهندية/2027": بلا اسم الخادم، أحرف صغيرة، NFC
+  path            TEXT    NOT NULL,          -- كما هو على الـ NAS: \\192.168.50.233\sa7-04\مسلسلات\المسلسلات الهندية\2027
+  name            TEXT    NOT NULL,
+  share           TEXT    NOT NULL,          -- المشاركة بأحرف صغيرة
+  status          TEXT    NOT NULL CHECK (status IN ('new', 'known', 'ignored')),
+  origin          TEXT    NOT NULL CHECK (origin IN ('scan', 'baseline', 'rule')),   -- كيف أخذ حالته الأولى
+  media_files     INTEGER NOT NULL DEFAULT 0 CHECK (media_files >= 0),
+  counted_all     INTEGER NOT NULL DEFAULT 1 CHECK (counted_all IN (0, 1)),          -- 0: العدّ توقف عند سقفه («أكثر من»)
+  sibling_library TEXT,                      -- مكتبة Jellyfin التي تتبعها مجلدات بجانبه، إن وُجدت
+  first_seen_at   INTEGER NOT NULL,
+  last_seen_at    INTEGER NOT NULL,
+  gone_at         INTEGER,                   -- لم يعد غير مربوط: رُبط بمكتبة أو نُقل أو حُذف
+  decided_at      INTEGER,                   -- آخر «تجاهل» أو «إلغاء التجاهل» من المدير
+  decided_by      TEXT
+) STRICT;
+CREATE INDEX nas_folders_open ON nas_folders (status) WHERE gone_at IS NULL;
+
+-- المشاركات التي قُرئت كاملة مرة: ما وُجد فيها حتى تلك القراءة «معروف مسبقاً»
+CREATE TABLE nas_shares (
+  share       TEXT    PRIMARY KEY,           -- بأحرف صغيرة
+  baseline_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- الفحوص، آخر 200
+CREATE TABLE nas_scans (
+  id           INTEGER PRIMARY KEY,
+  source       TEXT    NOT NULL CHECK (source IN ('nightly', 'admin')),
+  started_at   INTEGER NOT NULL,
+  finished_at  INTEGER,
+  status       TEXT    NOT NULL CHECK (status IN ('running', 'ok', 'partial', 'failed', 'interrupted')),
+  folders_read INTEGER NOT NULL DEFAULT 0,
+  found_new    INTEGER NOT NULL DEFAULT 0,
+  message      TEXT
+) STRICT;
+```
+
+**كيف يعمل الفحص.** يسأل Jellyfin عن مجلدات مكتباته (`GET /Library/VirtualFolders` بمفتاح الإدارة)، ثم يقرأ **أسماء** المجلدات في كل مشاركة من `nas.watch_shares`، نزولاً في المجلدات المؤدية إلى مجلد مكتبة فقط:
+
+- مجلد هو مجلد مكتبة: لا يُفتح (ما بداخله شأن فحص Jellyfin).
+- مجلد يؤدي إلى مجلد مكتبة: تُقرأ أسماء ما فيه ويُكمَل النزول.
+- غير ذلك: هو «أعلى مجلد غير مربوط». تُعدّ ملفات الوسائط فيه بسقف، وإن وُجدت سُجّل في `nas_folders`.
+
+المقارنة بالمسار بلا اسم الخادم وبأحرف صغيرة و`NFC` (كما في `full-audit.mjs`)، وأنواع الملفات قوائم Jellyfin نفسها. لا يُفتح ملف، ولا يُكتب شيء على الـ NAS ولا في Jellyfin.
+
+**قرارات المالك (2026-12-05):**
+
+| | القرار |
+|---|---|
+| ق-02 (3) | ما يجده الفحص الأول يُسجَّل «معروفاً مسبقاً» (`known`) بلا تنبيه، والتنبيه (`new`) لما يظهر بعده فقط. |
+| ق-02 (4) | `برامج الكمبيوتر` (`\\192.168.50.233\sa7-05\SA7\sa7\برامج الكمبيوتر`) مجلد مستقل يُضاف للمستثنيات. |
+| ق-02 (5) | لا ربط بنقرة من اللوحة: الربط عبر `jf-libraries.mjs` المحروس، واللوحة ترشد إليه فقط. |
+
+**قرارات التنفيذ (ق-02.1 إلى ق-02.10، تنتظر اعتماد المالك):**
+
+| | القرار |
+|---|---|
+| ق-02.1 | يُسجَّل أعلى مجلد غير مربوط وحده، وما تحته يتبعه. المجلد بلا ملفات وسائط لا يُسجَّل، ويُنظر فيه من جديد في كل فحص حتى تظهر فيه. |
+| ق-02.2 | «الفحص الأول» لكل مشاركة على حدة (`nas_shares`): المشاركة تُعدّ مقروءة حين تُقرأ كل مجلداتها المؤدية إلى مكتبات بلا خطأ. قبل ذلك كل ما يوجد فيها «معروف مسبقاً»، فقراءة ناقصة في الليلة الأولى لا تملأ «ما ينتظرك» في الثانية. ومشاركة تُضاف إلى الإعداد لاحقاً تأخذ فحصها الأول كذلك. |
+| ق-02.3 | المستثنيات بالاسم في الإعداد `nas.watch_ignore` (قائمة المالك من `libraries-plan.md` «خارج الخطة»، و`برامج الكمبيوتر`). الاسم يطابق أعلى مجلد غير مربوط أينما كان (بلا التطويل والعلامات الخفية والمسافات الزائدة)، فيُسجَّل «متجاهَلاً» (`ignored`، `origin = rule`) ولا تُعدّ ملفاته. مجلدات النظام (`@Recycle` وما يبدأ بـ `.` أو `@` أو `$`) لا تُقرأ أصلاً. والمشاركة `sa7-01` خارج `nas.watch_shares`. |
+| ق-02.4 | العدّ بسقف 300 مجلد لكل مجلد مكتشف؛ بعده يُكتب العدد «أكثر من» (`counted_all = 0`). يُعدّ الجديد وما ينتظر (`new`) في كل فحص، أما «المعروف» و«المتجاهَل» فيُكتفى بوجودهما. |
+| ق-02.5 | الفحص كله يتوقف بعد 10 دقائق أو 6000 مجلد مقروء، ونتيجته `partial`. مجلد لا يجيب خلال 15 ثانية يُعدّ غير مقروء. ما لم يصل إليه الفحص لا تتغير حالته. |
+| ق-02.6 | المجلد الذي صار داخل مكتبة، أو نُقل أو حُذف، يزول تنبيهه وحده (`gone_at`) في الفحص التالي الذي يقرأ مجلده الأب. إن عاد غير مربوط رجع بحالته السابقة. |
+| ق-02.7 | «تجاهل» على الصف يحفظ `ignored` باسم المدير، و«إلغاء التجاهل» يعيده `new` (تنبيهاً). والمجلد «المعروف مسبقاً» يمكن طلب التنبيه عليه بالزر نفسه. |
+| ق-02.8 | الإرشاد من `deploy\verify\libraries-plan.json` على السيرفر: مجلد داخل مجلد تأخذ الخطة كل ما فيه (`each`) يُعرض له أمر دفعته الجاهز (أعلى دفعة رقماً)؛ مجلد مسمّى في `except` يُكتب أنه مستثنى في الخطة؛ مجلد بجانب مجلدات مكتبة يُكتب اسم المكتبة؛ وغير ذلك «يحتاج دفعة جديدة في الخطة». إن لم يُقرأ ملف الخطة بقي اسم المكتبة المجاورة وحده. |
+| ق-02.9 | الفحص يعمل بعد المزامنة الليلية وبعد تنظيف القاعدة (`nas.watch_enabled`)، وبزر «فحص المجلدات الجديدة الآن». فحص واحد في الوقت نفسه. بلا مفتاح إدارة Jellyfin، أو إن لم يجب Jellyfin، يفشل الفحص ولا يتغير شيء. |
+| ق-02.10 | الحذف في الصيانة الليلية: ما زاد على آخر 200 فحص، وصفوف المجلدات التي زالت (`gone_at`) منذ أكثر من 90 يوماً. المتجاهَل بيد المدير يبقى ما دام المجلد موجوداً. |
+
+---
+
 ## البحث: التطبيع والجذوع
 
 تنفيذه في `backend/src/db/normalize.ts` (T023). نفس الدالة تُطبَّق على النص عند الفهرسة وعلى ما يكتبه المشترك، وإلا لن يتطابقا.
@@ -1158,6 +1240,8 @@ X-Accel-Limit-Rate: rate
 | `sync_runs` | ما زاد على آخر 500 |
 | `reports` المغلقة | أقدم من 180 يوماً |
 | `matches` | أقدم من 7 أيام |
+| `nas_scans` | ما زاد على آخر 200 (ق-02.10) |
+| `nas_folders` | زال (`gone_at`) منذ أكثر من 90 يوماً (ق-02.10) |
 
 ثم `PRAGMA optimize` ثم `INSERT INTO titles_fts(titles_fts) VALUES ('optimize')`. النسخة الاحتياطية اليومية للقاعدة (T114) تستخدم `VACUUM INTO` إلى `F:\Sa7Backup\` فلا تحتاج إيقاف الخلفية.
 
@@ -1209,3 +1293,4 @@ X-Accel-Limit-Rate: rate
 | إعدادات الحماية | `settings`، `settings_audit` |
 | بيانات الجهاز | `localStorage` (أعلاه) |
 | (إضافي) المزامنة والإدارة والمحظورون | `sync_runs`، `admin_users`، `admin_sessions`، `blocked_log` |
+| (إضافي) المجلدات غير المربوطة على الـ NAS (ق-02) | `nas_folders`، `nas_shares`، `nas_scans`، والإعدادات `nas.watch_*` |

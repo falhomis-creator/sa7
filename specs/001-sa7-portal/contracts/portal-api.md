@@ -807,7 +807,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 |---|---|---|
 | `POST /api/admin/login` | `{ "username", "password" }` | `200 { "username" }` + الكوكي. `401 BAD_CREDENTIALS` (رسالة واحدة للاسم أو الكلمة الخاطئين). `423 LOCKED` مع `Retry-After` بعد 5 محاولات فاشلة (القفل 15 دقيقة). |
 | `POST /api/admin/logout` | — | `204` |
-| `GET /api/admin/me` | — | `{ "username", "alerts": { "reports": 0, "requests": 0, "channelsDown": 0, "pendingSections": 1 } }`. العدادات لرأس اللوحة (T097)؛ ما لم تُبنَ قصته بعد يبقى `0`. `channelsDown` (T080): عدد القنوات التي توقفت ولم يقل المدير بعدُ إنه اطّلع عليها. *(T114، ل8 في `data-model.md`)* و`backup`: `null` ما دامت نسخة احتياطية نجحت في آخر 48 ساعة، وإلا `{ "lastOkAt", "lastRunAt", "lastError" }` (كلها قد تكون `null`: لم تعمل المهمة قط) من `data\upkeep-status.json`، فيظهر «النسخة الاحتياطية متأخرة» أول «ما ينتظرك» بالأحمر، بلا صفحة تُفتح، ويزيد عنوان التبويب واحداً. |
+| `GET /api/admin/me` | — | `{ "username", "alerts": { "reports": 0, "requests": 0, "channelsDown": 0, "pendingSections": 1, "newFolders": 0 } }`. العدادات لرأس اللوحة (T097)؛ ما لم تُبنَ قصته بعد يبقى `0`. `newFolders` *(القرار ق-02، §6.8)*: مجلدات على الـ NAS فيها وسائط ولا تتبع أي مكتبة، ظهرت بعد الفحص الأول وما زالت موجودة ولم يتجاهلها المدير. `channelsDown` (T080): عدد القنوات التي توقفت ولم يقل المدير بعدُ إنه اطّلع عليها. *(T114، ل8 في `data-model.md`)* و`backup`: `null` ما دامت نسخة احتياطية نجحت في آخر 48 ساعة، وإلا `{ "lastOkAt", "lastRunAt", "lastError" }` (كلها قد تكون `null`: لم تعمل المهمة قط) من `data\upkeep-status.json`، فيظهر «النسخة الاحتياطية متأخرة» أول «ما ينتظرك» بالأحمر، بلا صفحة تُفتح، ويزيد عنوان التبويب واحداً. |
 
 **قرارات T067** (اعتُمدت 2026-12-02، ويثبّتها `backend/tests/unit/admin-auth.test.ts`):
 
@@ -1211,6 +1211,54 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 ---
 
+### 6.8 مجلدات الـ NAS غير المربوطة — القرار ق-02 · FR-1606
+
+`backend/src/nas/watch.ts` و`backend/src/admin/nasFolders.ts` و`frontend/src/admin/NasFolders.tsx`، والجداول من `007_nas_watch`. الفحص وقراراته (ق-02.1 إلى ق-02.10) في `data-model.md`. لا مسار للمشترك هنا.
+
+| المسار | الطلب | الرد |
+|---|---|---|
+| `GET /api/admin/nas-folders` | — | `NasFoldersPage` (أدناه): المجلدات التي ما زالت غير مربوطة، وآخر فحص انتهى، وما يُفحص. |
+| `POST /api/admin/nas-folders/scan` | `{}` | `202 { "scanId" }` والفحص يجري في الخلفية. `409 CONFLICT` إن كان فحص يجري. `422 VALIDATION` لأي حقل في الجسم. |
+| `PUT /api/admin/nas-folders/{id}` | `{ "status": "ignored" \| "new" }` | `NasFolder`. `404 NOT_FOUND` لمعرّف غير رقمي أو غير موجود أو لمجلد زال. `422 VALIDATION` لغير القيمتين أو لحقل زائد. |
+
+```jsonc
+// NasFoldersPage
+{
+  "enabled": true,                       // nas.watch_enabled: الفحص بعد المزامنة الليلية
+  "shares": ["sa7-02", "sa7-04"],        // nas.watch_shares
+  "ignore": ["NVR", "قسم الجوال"],       // nas.watch_ignore
+  "running": { "scanId": 8, "startedAt": "…" } | null,
+  "last": { "scanId": 7, "source": "nightly" | "admin", "startedAt": "…", "finishedAt": "…",
+            "status": "ok" | "partial" | "failed" | "interrupted", "foldersRead": 214, "foundNew": 1, "message": null } | null,
+  "counts": { "new": 1, "known": 12, "ignored": 9 },   // كل المجلدات الموجودة، لا المعروض منها وحده
+  "folders": [NasFolder]                 // الجديدة أولاً، ثم المعروفة، ثم المتجاهَلة؛ 1000 على الأكثر
+}
+// NasFolder
+{
+  "id": 3, "name": "2027", "share": "sa7-04",
+  "path": "\\\\192.168.50.233\\sa7-04\\مسلسلات\\المسلسلات الهندية\\2027",
+  "status": "new" | "known" | "ignored",
+  "origin": "scan" | "baseline" | "rule",       // كيف أخذ حالته الأولى: ظهر بعد الفحص الأول، أو كان موجوداً عنده، أو اسمه في nas.watch_ignore
+  "mediaFiles": 12, "countedAll": true,          // countedAll=false: العدّ توقف عند سقفه («أكثر من»)
+  "siblingLibrary": "المسلسلات الهندية" | null, // مكتبات تتبعها مجلدات بجانبه، بفاصلة عربية إن تعددت
+  "hint": Hint,
+  "firstSeenAt": "…", "lastSeenAt": "…", "decidedAt": "…" | null, "decidedBy": "fares" | null
+}
+// Hint: ما تقوله خطة الدفعات (deploy\verify\libraries-plan.json) عن المجلد
+{ "kind": "batch", "batch": 4, "library": "المسلسلات الهندية", "command": "node deploy\\verify\\jf-libraries.mjs --batch=4" }
+{ "kind": "excepted", "batch": 5, "library": "المسلسلات العربية" }   // مسمّى في except
+{ "kind": "library", "library": "الأفلام الهندية" }                 // لا دفعة تأخذه، وبجانبه مجلدات هذه المكتبة
+{ "kind": "plan" }                                                  // يحتاج دفعة جديدة
+```
+
+- `PUT` بـ `ignored` هو زر «تجاهل»، وبـ `new` هو «إلغاء التجاهل» أو «نبّهني» لمجلد معروف مسبقاً. يُحفظ وقت القرار واسم المدير، ويُكتب في سجل الخلفية.
+- المجلد المتجاهَل أو المعروف لا يُفتح في الفحص (`mediaFiles` يبقى على آخر عدّ، و`0` لما تجاهلته القائمة بالاسم). المجلد الذي عاد `new` يُعدّ في الفحص التالي.
+- `last` هو آخر فحص **انتهى**؛ والجاري في `running`. الصفحة تسأل كل 3 ثوانٍ والفحص يجري، وكل 30 ثانية بعده.
+- `last.message` بالإنجليزية كسجل الخلفية (أول مجلد لم يُقرأ وسببه، أو أن الفحص بلغ سقفه، أو سبب الفشل).
+- تعديل ما يُفحص عبر `PUT /api/admin/settings` (§6.4) بالمفاتيح `nas.watch_enabled` و`nas.watch_shares` و`nas.watch_ignore`.
+- الربط بالمكتبة ليس من هنا (قرار المالك ق-02 (5)): `hint.command` يُشغَّل على السيرفر بلا `--apply` أولاً ثم معه.
+- الحماية كبقية مسارات الإدارة (§6.1).
+
 ## 7. رموز الأخطاء
 
 | الرمز | HTTP | المعنى | الرسالة للمشترك |
@@ -1267,3 +1315,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `/api/vlc`، `/apps/*` | T055 | FR-104، FR-1502 |
 | `/img/*` | T029 | FR-006 |
 | `/api/admin/stats` | T113 | FR-009 |
+| `/api/admin/nas-folders`، `/api/admin/nas-folders/scan`، `/api/admin/nas-folders/{id}` | T121 (القرار ق-02) | FR-1606 |

@@ -5,7 +5,8 @@
 // A tick every minute decides; a tick that finds a run going does nothing. Settings are read at
 // every tick, so a change in /admin applies without a restart.
 // The nightly database clean-up (db/housekeeping.ts, T060) runs at start-up and after each
-// nightly run, however that run ended.
+// nightly run, however that run ended. After it, on nightly runs only, afterNightly: the look for
+// NAS folders no library holds (nas/watch.ts, decision ق-02).
 
 import type { Db } from '../db/db.js';
 import { isClockTime, isIntIn, readSetting } from '../settings/read.js';
@@ -54,13 +55,15 @@ export class SyncScheduler {
   private readonly now: () => number;
   private readonly tickMs: number;
   private readonly housekeeping: () => void;
+  private readonly afterNightly: () => void;
 
-  constructor(sync: CatalogSync, db: Db, o: { now?: () => number; tickMs?: number; housekeeping?: () => void } = {}) {
+  constructor(sync: CatalogSync, db: Db, o: { now?: () => number; tickMs?: number; housekeeping?: () => void; afterNightly?: () => void } = {}) {
     this.sync = sync;
     this.db = db;
     this.now = o.now ?? Date.now;
     this.tickMs = o.tickMs ?? 60_000;
     this.housekeeping = o.housekeeping ?? (() => undefined);
+    this.afterNightly = o.afterNightly ?? (() => undefined);
   }
 
   settings(): ScheduleSettings {
@@ -97,7 +100,12 @@ export class SyncScheduler {
     this.state.lastIncrementalAt = now;
     if (next.source === 'nightly') {
       this.state.lastNightlyDay = yemenClock(now).day;
-      void run.done.then(() => this.housekeeping()); // done never rejects (sync.ts)
+      // done never rejects (sync.ts), and neither of the two throws (housekeeping.ts; server.ts).
+      // After the clean-up: the look at the NAS folders (decision ق-02).
+      void run.done.then(() => {
+        this.housekeeping();
+        this.afterNightly();
+      });
     }
     return next;
   }

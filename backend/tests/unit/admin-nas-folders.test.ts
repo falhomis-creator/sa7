@@ -1,0 +1,325 @@
+// Decision ق-02 — "مجلدات جديدة على الـ NAS" in /admin (contract 6.8): the list, the look asked by
+// the owner, "تجاهل", the alert in GET /api/admin/me, and what the plan of batches says of a folder.
+
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setPassword } from '../../src/admin/auth.js';
+import { batchCommand, hintFor, MAX_FOLDERS, planEntries, planReader } from '../../src/admin/nasFolders.js';
+import { buildApp } from '../../src/app.js';
+import { openDatabase, type Db } from '../../src/db/db.js';
+import { migrate } from '../../src/db/migrate.js';
+import { NasWatcher, type DirEntry } from '../../src/nas/watch.js';
+
+const NOW = Date.parse('2026-12-05T01:00:00Z');
+const S = Math.floor(NOW / 1000);
+const PW = 'كلمة-سر-طويلة 2026';
+const HINDI = 'sa7-04/مسلسلات/المسلسلات الهندية';
+
+const PLAN = {
+  batches: {
+    3: [{ name: 'المسلسلات الهندية', type: 'tvshows', paths: [`${HINDI}/2020`] }],
+    4: [{ name: 'المسلسلات الهندية', type: 'tvshows', paths: [{ each: HINDI }] }],
+    5: [{ name: 'المسلسلات العربية', type: 'tvshows', paths: [{ each: 'sa7-08/المسلسلات العربية', except: ['الهيبة', 'باب الحارة'] }] }],
+    9: [{ name: 'يوتيوب', type: 'tvshows', paths: ['sa7-05/SA7/sa7/Youtube'] }],
+  },
+};
+
+type Tree = { [name: string]: Tree | 1 };
+let tree: Tree;
+let hold: Promise<void> | null;
+let dir: string;
+let planFile: string;
+let db: Db;
+let app: ReturnType<typeof buildApp>;
+let watcher: NasWatcher;
+let cookie: string;
+
+const list = async (p: string): Promise<DirEntry[]> => {
+  if (hold) await hold;
+  let at: Tree | 1 | undefined = tree;
+  for (const seg of p.slice('//nas/'.length).split('/')) at = at === 1 || at === undefined ? undefined : at[seg];
+  if (at === undefined || at === 1) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  return Object.entries(at).map(([name, v]) => ({ name, dir: v !== 1 }));
+};
+
+beforeEach(async () => {
+  tree = { 'sa7-04': { مسلسلات: { 'المسلسلات الهندية': { 2020: { م: { 'e.mkv': 1 } } } } }, 'sa7-08': { 'المسلسلات العربية': { 2024: { م: { 'e.mkv': 1 } } } } };
+  hold = null;
+  dir = mkdtempSync(path.join(tmpdir(), 'sa7-plan-'));
+  planFile = path.join(dir, 'libraries-plan.json');
+  writeFileSync(planFile, JSON.stringify(PLAN));
+  db = openDatabase(':memory:');
+  migrate(db);
+  setPassword(db, 'fares', PW, NOW);
+  db.prepare("INSERT INTO settings (key, value) VALUES ('nas.watch_shares', '[\"sa7-04\", \"sa7-08\"]')").run();
+  const jf = {
+    hasAdminKey: true,
+    virtualFolders: async () => [
+      { Name: 'المسلسلات الهندية', Locations: [`\\\\192.168.50.233\\${HINDI.replace(/\//g, '\\')}\\2020`] },
+      { Name: 'المسلسلات العربية', Locations: ['\\\\192.168.50.233\\sa7-08\\المسلسلات العربية\\2024'] },
+    ],
+  };
+  watcher = new NasWatcher({ db, jf, nasRoot: '//nas', sep: '/', list, now: () => NOW });
+  app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => NOW }, nasWatch: { watcher, planFile } });
+  const r = await app.inject({ method: 'POST', url: '/api/admin/login', remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { username: 'fares', password: PW } });
+  cookie = String(r.headers['set-cookie']).split(';')[0] as string;
+});
+afterEach(async () => {
+  await app.close();
+  db.close();
+  // after everything that read the plan file is closed (Windows refuses to remove a file in use)
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const call = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) =>
+  app.inject({ method, url, remoteAddress: '127.0.0.1', headers: { cookie, ...(method === 'GET' ? {} : { 'x-sa7-admin': '1' }) }, ...(payload === undefined ? {} : { payload: payload as object }) });
+const page = async () => (await call('GET', '/api/admin/nas-folders')).json();
+const alerts = async () => (await call('GET', '/api/admin/me')).json().alerts.newFolders;
+/** A look from start to end. */
+const scan = async () => {
+  const r = await call('POST', '/api/admin/nas-folders/scan', {});
+  expect(r.statusCode).toBe(202);
+  await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 200 && watcher.running; i++) await new Promise((resolve) => setImmediate(resolve));
+  expect(watcher.running).toBeNull();
+  return r.json().scanId as number;
+};
+const hindi = () => ((tree['sa7-04'] as Tree)['مسلسلات'] as Tree)['المسلسلات الهندية'] as Tree;
+
+describe('GET /api/admin/nas-folders', () => {
+  it('before any look: what is watched and left out, nothing found, no alert', async () => {
+    const p = await page();
+    expect(p).toEqual({
+      enabled: true,
+      shares: ['sa7-04', 'sa7-08'],
+      ignore: expect.arrayContaining(['قسم الجوال', 'برامج الكمبيوتر', 'NVR']),
+      running: null,
+      last: null,
+      counts: { new: 0, known: 0, ignored: 0 },
+      folders: [],
+    });
+    expect(await alerts()).toBe(0);
+  });
+
+  it('the first look leaves what it finds known; a year folder added later is an alert with the batch that takes it', async () => {
+    hindi()['قديم'] = { 'a.mkv': 1 };
+    hindi()['قسم الجوال'] = { 'b.mp4': 1 };
+    expect(await scan()).toBe(1);
+    expect(await alerts()).toBe(0);
+    hindi()['2027'] = { م: { 'e1.mkv': 1, 'e2.mkv': 1 } };
+    expect(await scan()).toBe(2);
+    expect(await alerts()).toBe(1);
+    const p = await page();
+    expect(p.counts).toEqual({ new: 1, known: 1, ignored: 1 });
+    expect(p.last).toEqual({ scanId: 2, source: 'admin', startedAt: new Date(S * 1000).toISOString(), finishedAt: new Date(S * 1000).toISOString(), status: 'ok', foldersRead: expect.any(Number), foundNew: 1, message: null });
+    // the alert first, then the known, then the ignored
+    expect(p.folders.map((f: { name: string; status: string }) => [f.name, f.status])).toEqual([['2027', 'new'], ['قديم', 'known'], ['قسم الجوال', 'ignored']]);
+    expect(p.folders[0]).toEqual({
+      id: 3,
+      name: '2027',
+      path: `//nas/${HINDI}/2027`,
+      share: 'sa7-04',
+      status: 'new',
+      origin: 'scan',
+      mediaFiles: 2,
+      countedAll: true,
+      siblingLibrary: 'المسلسلات الهندية',
+      // batch 4 takes every folder there; batch 3 named one year only
+      hint: { kind: 'batch', batch: 4, library: 'المسلسلات الهندية', command: 'node deploy\\verify\\jf-libraries.mjs --batch=4' },
+      firstSeenAt: new Date(S * 1000).toISOString(),
+      lastSeenAt: new Date(S * 1000).toISOString(),
+      decidedAt: null,
+      decidedBy: null,
+    });
+    expect(p.folders[2]).toMatchObject({ origin: 'rule', mediaFiles: 0 });
+  });
+
+  it('a folder that is gone (linked, moved, deleted) is not listed and not counted', async () => {
+    await scan();
+    hindi()['2027'] = { 'a.mkv': 1 };
+    await scan();
+    expect(await alerts()).toBe(1);
+    delete hindi()['2027'];
+    await scan();
+    expect(await alerts()).toBe(0);
+    const p = await page();
+    expect(p.folders).toEqual([]);
+    expect(p.counts).toEqual({ new: 0, known: 0, ignored: 0 });
+  });
+
+  it('a failed look says why; the page shows the last finished one while another runs', async () => {
+    delete tree['sa7-04'];
+    delete tree['sa7-08'];
+    await scan();
+    expect((await page()).last).toMatchObject({ status: 'failed', message: 'the NAS did not answer: //nas/sa7-04 (ENOENT)' });
+    let release: () => void = () => undefined;
+    hold = new Promise((resolve) => (release = resolve));
+    const r = await call('POST', '/api/admin/nas-folders/scan', {});
+    expect(r.statusCode).toBe(202);
+    const during = await page();
+    expect(during.running).toEqual({ scanId: 2, startedAt: new Date(S * 1000).toISOString() });
+    expect(during.last.scanId).toBe(1);
+    // one look at a time
+    const again = await call('POST', '/api/admin/nas-folders/scan', {});
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error).toMatchObject({ code: 'CONFLICT', message: 'فحص المجلدات جارٍ الآن، انتظر انتهاءه.' });
+    release();
+    hold = null;
+    for (let i = 0; i < 200 && watcher.running; i++) await new Promise((resolve) => setImmediate(resolve));
+    expect((await page()).running).toBeNull();
+  });
+
+  it('the alerts are never cut off by the limit of one answer', async () => {
+    const ins = db.prepare("INSERT INTO nas_folders (path_key, path, name, share, status, origin, first_seen_at, last_seen_at) VALUES (?, ?, ?, 's', ?, 'scan', ?, ?)");
+    db.tx(() => {
+      for (let i = 0; i < MAX_FOLDERS + 20; i++) ins.run(`s/k${i}`, `p${i}`, `k${i}`, 'known', S, S);
+      ins.run('s/alert', 'p', 'alert', 'new', S - 999, S);
+    });
+    const p = await page();
+    expect(p.folders).toHaveLength(MAX_FOLDERS);
+    expect(p.folders[0].name).toBe('alert');
+    expect(p.counts).toEqual({ new: 1, known: MAX_FOLDERS + 20, ignored: 0 });
+  });
+});
+
+describe('POST /api/admin/nas-folders/scan', () => {
+  it('takes no body fields', async () => {
+    const r = await call('POST', '/api/admin/nas-folders/scan', { shares: ['x'] });
+    expect(r.statusCode).toBe(422);
+    expect(watcher.running).toBeNull();
+    expect(db.prepare('SELECT count(*) AS n FROM nas_scans').get()).toEqual({ n: 0 });
+  });
+});
+
+describe('PUT /api/admin/nas-folders/{id}', () => {
+  beforeEach(async () => {
+    await scan();
+    hindi()['2027'] = { 'a.mkv': 1 };
+    await scan();
+  });
+
+  it('"تجاهل" takes the alert away and keeps who decided; "إلغاء التجاهل" brings it back', async () => {
+    const r = await call('PUT', '/api/admin/nas-folders/1', { status: 'ignored' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ id: 1, name: '2027', status: 'ignored', origin: 'scan', decidedAt: new Date(S * 1000).toISOString(), decidedBy: 'fares' });
+    expect(await alerts()).toBe(0);
+    // ignored, it is only seen to be there: the next look changes nothing
+    hindi()['2027'] = { 'a.mkv': 1, 'b.mkv': 1 };
+    await scan();
+    expect(await alerts()).toBe(0);
+    expect((await page()).folders[0]).toMatchObject({ status: 'ignored', mediaFiles: 1 });
+    const back = await call('PUT', '/api/admin/nas-folders/1', { status: 'new' });
+    expect(back.json()).toMatchObject({ status: 'new', decidedBy: 'fares' });
+    expect(await alerts()).toBe(1);
+    await scan();
+    expect((await page()).folders[0]).toMatchObject({ status: 'new', mediaFiles: 2 });
+  });
+
+  it('refuses another status, another field, an unknown folder and one that is gone', async () => {
+    for (const body of [{ status: 'known' }, { status: 'ignored', name: 'x' }, {}, { status: 5 }]) {
+      const r = await call('PUT', '/api/admin/nas-folders/1', body);
+      expect(r.statusCode, JSON.stringify(body)).toBe(422);
+    }
+    // "0x1" and " 1" would be folder 1 to a number parser
+    for (const id of ['99', 'abc', '1e3', '-1', '1.5', '0x1', '%201', '9'.repeat(16)]) {
+      const r = await call('PUT', `/api/admin/nas-folders/${id}`, { status: 'ignored' });
+      expect(r.statusCode, id).toBe(404);
+      expect(r.json().error.message).toBe('لم نجد هذا المجلد.');
+    }
+    delete hindi()['2027'];
+    await scan();
+    expect((await call('PUT', '/api/admin/nas-folders/1', { status: 'ignored' })).statusCode).toBe(404);
+    expect(db.prepare('SELECT status, decided_by FROM nas_folders WHERE id = 1').get()).toEqual({ status: 'new', decided_by: null });
+  });
+});
+
+describe('who may ask', () => {
+  it('the owner, from the server, with the admin header on changes', async () => {
+    expect((await app.inject({ url: '/api/admin/nas-folders', remoteAddress: '127.0.0.1' })).statusCode).toBe(401);
+    expect((await app.inject({ url: '/api/admin/nas-folders', remoteAddress: '127.0.0.1', headers: { cookie, 'x-real-ip': '10.9.1.1' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: '/api/admin/nas-folders/scan', remoteAddress: '127.0.0.1', headers: { cookie }, payload: {} })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: '/api/admin/nas-folders/1', remoteAddress: '127.0.0.1', headers: { cookie }, payload: { status: 'ignored' } })).statusCode).toBe(403);
+    expect(watcher.running).toBeNull();
+  });
+
+  it('a backend built without the watcher has no such routes, and no alert', async () => {
+    const bare = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => NOW } });
+    expect((await bare.inject({ url: '/api/admin/nas-folders', remoteAddress: '127.0.0.1', headers: { cookie } })).statusCode).toBe(404);
+    expect((await bare.inject({ url: '/api/admin/me', remoteAddress: '127.0.0.1', headers: { cookie } })).json().alerts.newFolders).toBe(0);
+    await bare.close();
+  });
+});
+
+describe('what the plan says of a folder', () => {
+  const entries = planEntries(PLAN);
+
+  it('the plan as entries, the highest batch first', () => {
+    expect(entries.map((e) => [e.batch, e.library, e.each])).toEqual([
+      [9, 'يوتيوب', false],
+      [5, 'المسلسلات العربية', true],
+      [4, 'المسلسلات الهندية', true],
+      [3, 'المسلسلات الهندية', false],
+    ]);
+    expect(batchCommand(12)).toBe('node deploy\\verify\\jf-libraries.mjs --batch=12');
+  });
+
+  it('a folder inside a folder the plan takes whole: its batch; named in "except": left out by the plan', () => {
+    expect(hintFor(entries, `${HINDI}/2027`, 'المسلسلات الهندية')).toEqual({ kind: 'batch', batch: 4, library: 'المسلسلات الهندية', command: batchCommand(4) });
+    expect(hintFor(entries, 'sa7-08/المسلسلات العربية/2027', null)).toMatchObject({ kind: 'batch', batch: 5 });
+    expect(hintFor(entries, 'sa7-08/المسلسلات العربية/الهيبة', 'المسلسلات العربية')).toEqual({ kind: 'excepted', batch: 5, library: 'المسلسلات العربية' });
+    // one level deeper is not "inside it"
+    expect(hintFor(entries, 'sa7-08/المسلسلات العربية/2027/x', null)).toEqual({ kind: 'plan' });
+  });
+
+  it('a folder the plan names itself (planned, not applied yet): its batch', () => {
+    expect(hintFor(entries, 'sa7-05/sa7/sa7/youtube', null)).toEqual({ kind: 'batch', batch: 9, library: 'يوتيوب', command: batchCommand(9) });
+    // the plan names that folder alone, not every folder inside it
+    expect(hintFor(entries, 'sa7-05/sa7/sa7/youtube/قناة', null)).toEqual({ kind: 'plan' });
+  });
+
+  it('names are compared as people read them: tatweel, spaces and case do not count', () => {
+    const tatweel = String.fromCharCode(0x0640);
+    const odd = planEntries({ batches: { 9: [{ name: 'برامج', paths: [{ each: 'sa7-05/SA7/sa7/البرامج التلفزيونية', except: ['قديم  جداً'] }] }] } });
+    expect(hintFor(odd, `sa7-05/sa7/sa7/البر${tatweel}امج   التلفزيونية/2027`, null)).toMatchObject({ kind: 'batch', batch: 9 });
+    expect(hintFor(odd, `sa7-05/sa7/sa7/البرامج التلفزيونية/قديم جد${tatweel}اً`, null)).toMatchObject({ kind: 'excepted' });
+  });
+
+  it('nothing in the plan: the library of its neighbours, or a new batch', () => {
+    expect(hintFor(entries, 'sa7-02/الافلام/افلام جديدة', 'الأفلام الهندية، الأفلام التركية')).toEqual({ kind: 'library', library: 'الأفلام الهندية، الأفلام التركية' });
+    expect(hintFor(entries, 'sa7-02/قسم جديد', null)).toEqual({ kind: 'plan' });
+    expect(hintFor([], `${HINDI}/2027`, null)).toEqual({ kind: 'plan' });
+  });
+
+  it('a plan that is not what is expected is passed over piece by piece', () => {
+    expect(planEntries(null)).toEqual([]);
+    expect(planEntries({ batches: [] })).toEqual([]);
+    expect(planEntries({ batches: 'x' })).toEqual([]);
+    const odd = planEntries({ batches: { x: [{ name: 'a', paths: ['s/a'] }], 2: 'no', 3: [{ name: 5, paths: ['s/b'] }, { name: 'c' }, { name: 'd', paths: [5, { each: 7 }, { each: 's/d', except: 'x' }, { each: 's/e', except: ['ok', 3] }] }] } });
+    expect(odd.map((e) => [e.batch, e.library, e.segs.join('/'), e.except])).toEqual([
+      [3, 'd', 's/d', []],
+      [3, 'd', 's/e', ['ok']],
+    ]);
+  });
+
+  it('the plan file is read again when it changes; a missing or broken file is an empty plan', async () => {
+    hindi()['2027'] = { 'a.mkv': 1 };
+    db.prepare("INSERT INTO nas_shares (share, baseline_at) VALUES ('sa7-04', 1), ('sa7-08', 1)").run();
+    await scan();
+    expect((await page()).folders[0].hint).toMatchObject({ kind: 'batch', batch: 4 });
+    writeFileSync(planFile, JSON.stringify({ batches: { 12: [{ name: 'هندي', paths: [{ each: HINDI }] }] } }));
+    utimesSync(planFile, new Date(NOW + 5000), new Date(NOW + 5000));
+    expect((await page()).folders[0].hint).toMatchObject({ kind: 'batch', batch: 12, library: 'هندي' });
+    writeFileSync(planFile, '{ not json');
+    utimesSync(planFile, new Date(NOW + 9000), new Date(NOW + 9000));
+    expect((await page()).folders[0].hint).toEqual({ kind: 'library', library: 'المسلسلات الهندية' });
+    rmSync(planFile);
+    expect((await page()).folders[0].hint).toEqual({ kind: 'library', library: 'المسلسلات الهندية' });
+    // back again, with a time of its own
+    writeFileSync(planFile, JSON.stringify(PLAN));
+    utimesSync(planFile, new Date(NOW + 12_000), new Date(NOW + 12_000));
+    expect((await page()).folders[0].hint).toMatchObject({ kind: 'batch', batch: 4 });
+    expect(planReader(null)()).toEqual([]);
+  });
+});

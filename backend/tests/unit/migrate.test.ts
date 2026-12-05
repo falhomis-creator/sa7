@@ -26,17 +26,17 @@ const tables = (db: Db): string[] =>
   (db.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'titles_fts_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
 
 /** The migrations that ship: add the new number here with its tables below. */
-const SHIPPED = [1, 2, 3, 4, 5, 6];
+const SHIPPED = [1, 2, 3, 4, 5, 6, 7];
 
 describe('001_init', () => {
-  it('creates the foundation tables listed in data-model.md, 002_live the live channels, 003_community the announcements, requests and reports, 004_matches the matches, 005_stats the viewing events and picks, 006_downloads the episodes that differ from their series', () => {
+  it('creates the foundation tables listed in data-model.md, 002_live the live channels, 003_community the announcements, requests and reports, 004_matches the matches, 005_stats the viewing events and picks, 006_downloads the episodes that differ from their series, 007_nas_watch the NAS folders no library holds', () => {
     const db = newDb();
     const r = migrate(db);
     expect(r.applied.map((m) => m.version)).toEqual(SHIPPED);
-    expect(r.current).toBe(6);
+    expect(r.current).toBe(7);
     expect(tables(db)).toEqual([
       'admin_sessions', 'admin_users', 'announcements', 'blocked_log', 'channel_groups', 'channel_health', 'channels', 'competitions', 'episode_overrides', 'episodes', 'genres', 'live_views', 'match_rules', 'matches',
-      'media_files', 'name_map', 'picks', 'provider_state', 'reports', 'request_votes', 'requests', 'schema_migrations', 'seasons', 'sections', 'settings', 'settings_audit', 'sync_runs', 'tabs', 'title_genres', 'title_overrides', 'titles', 'titles_fts', 'view_events',
+      'media_files', 'name_map', 'nas_folders', 'nas_scans', 'nas_shares', 'picks', 'provider_state', 'reports', 'request_votes', 'requests', 'schema_migrations', 'seasons', 'sections', 'settings', 'settings_audit', 'sync_runs', 'tabs', 'title_genres', 'title_overrides', 'titles', 'titles_fts', 'view_events',
     ]);
     expect(db.prepare('SELECT name FROM tabs ORDER BY sort_order').all()).toEqual([
       { name: 'أفلام' }, { name: 'مسلسلات' }, { name: 'منوعات' }, { name: 'صوتيات' },
@@ -77,7 +77,7 @@ describe('migrate', () => {
     migrate(db);
     const again = migrate(db);
     expect(again.applied).toEqual([]);
-    expect(again.current).toBe(6);
+    expect(again.current).toBe(7);
   });
 
   it('applies new files in number order and records each', () => {
@@ -176,12 +176,12 @@ describe('migrate', () => {
     db.prepare("INSERT INTO settings (key, value) VALUES ('stream.conn_per_client', '4')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-02T12:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([2, 3, 4, 5, 6]);
+    expect(r.applied.map((m) => m.version)).toEqual([2, 3, 4, 5, 6, 7]);
     expect(r.backupFile).toMatch(/sa7-20261202-120000-before-002[.]db$/);
     expect(db.prepare('SELECT jf_name, status FROM sections').all()).toEqual([{ jf_name: 'الأفلام العربية', status: 'active' }]);
     expect(db.prepare("SELECT value FROM settings WHERE key = 'stream.conn_per_client'").get()).toEqual({ value: '4' });
     expect(db.prepare('SELECT name FROM channel_groups ORDER BY sort_order').all()).toEqual([{ name: 'رياضة' }, { name: 'أخبار' }, { name: 'أطفال' }, { name: 'منوعات' }]);
-    expect(db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1, name: 'init' }, { version: 2, name: 'live' }, { version: 3, name: 'community' }, { version: 4, name: 'matches' }, { version: 5, name: 'stats' }, { version: 6, name: 'downloads' }]);
+    expect(db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1, name: 'init' }, { version: 2, name: 'live' }, { version: 3, name: 'community' }, { version: 4, name: 'matches' }, { version: 5, name: 'stats' }, { version: 6, name: 'downloads' }, { version: 7, name: 'nas_watch' }]);
   });
 
   it('the server as it is after the live channels (version 2, with channels) gets 003_community: a copy first, every row kept', () => {
@@ -192,7 +192,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO channels (name, group_id, source_type, source) VALUES ('beIN 1', 1, 'local', 'live1.m3u8')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T12:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([3, 4, 5, 6]);
+    expect(r.applied.map((m) => m.version)).toEqual([3, 4, 5, 6, 7]);
     expect(r.backupFile).toMatch(/sa7-20261203-120000-before-003[.]db$/);
     expect(db.prepare('SELECT name, source FROM channels').all()).toEqual([{ name: 'beIN 1', source: 'live1.m3u8' }]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM announcements').get()).toEqual({ n: 0 });
@@ -207,7 +207,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO requests (title_text, title_key, kind) VALUES ('فيلم', 'فيلم', 'movie')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T14:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([4, 5, 6]);
+    expect(r.applied.map((m) => m.version)).toEqual([4, 5, 6, 7]);
     expect(r.backupFile).toMatch(/sa7-20261203-140000-before-004[.]db$/);
     expect(db.prepare('SELECT title_text FROM requests').all()).toEqual([{ title_text: 'فيلم' }]);
     expect(db.prepare('SELECT provider, provider_code, enabled FROM competitions ORDER BY sort_order').all()).toEqual([
@@ -234,7 +234,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO requests (title_text, title_key, kind) VALUES ('فيلم', 'فيلم', 'movie')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T16:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([5, 6]);
+    expect(r.applied.map((m) => m.version)).toEqual([5, 6, 7]);
     expect(r.backupFile).toMatch(/sa7-20261203-160000-before-005[.]db$/);
     expect(db.prepare('SELECT title_text FROM requests').all()).toEqual([{ title_text: 'فيلم' }]);
     for (const t of ['view_events', 'live_views', 'picks']) expect(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()).toEqual({ n: 0 });
@@ -259,7 +259,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO view_events (title_jf_id, client_hash, device, route) VALUES ('t1', 'h', 'android', 'a')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T20:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([6]);
+    expect(r.applied.map((m) => m.version)).toEqual([6, 7]);
     expect(r.backupFile).toMatch(/sa7-20261203-200000-before-006[.]db$/);
     // every row kept, and every level at its default: off, or following the level above (ش2)
     expect(db.prepare('SELECT name, download, download_rate_mode, download_rate_value FROM tabs ORDER BY sort_order').all()).toEqual(
@@ -293,6 +293,41 @@ describe('migrate', () => {
     }
     for (const [mode, value] of [['fixed', null], ['fixed', 101], ['ratio', 4.9], ['ratio', 201], ['inherit', 1], ['fast', 1]] as const)
       expect(() => ep.run('e5', 'on', mode, value), `episode ${mode} ${value}`).toThrow();
+  });
+
+  it('a server at 006_downloads (with sections, settings and the download permission) gets 007_nas_watch: a copy first, every row kept, no folder and no look yet', () => {
+    const db = newDb();
+    const all = loadMigrations(MIGRATIONS_DIR);
+    const upTo6 = dirWith(Object.fromEntries(all.filter((m) => m.version <= 6).map((m) => [`00${m.version}_${m.name}.sql`, m.sql])));
+    expect(migrate(db, { dir: upTo6 }).current).toBe(6);
+    db.prepare("INSERT INTO sections (jf_id, jf_name, kind, status, tab_id, download) VALUES ('s1', 'الأفلام العربية', 'movies', 'active', 1, 'on')").run();
+    db.prepare("INSERT INTO settings (key, value) VALUES ('dl.rate_mbps', '2')").run();
+    const backups = tmp('sa7-bk-');
+    const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-05T02:00:00Z') });
+    expect(r.applied.map((m) => m.version)).toEqual([7]);
+    expect(r.backupFile).toMatch(/sa7-20261205-020000-before-007[.]db$/);
+    expect(db.prepare('SELECT jf_name, download FROM sections').all()).toEqual([{ jf_name: 'الأفلام العربية', download: 'on' }]);
+    expect(db.prepare("SELECT value FROM settings WHERE key = 'dl.rate_mbps'").get()).toEqual({ value: '2' });
+    for (const t of ['nas_folders', 'nas_shares', 'nas_scans']) expect(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()).toEqual({ n: 0 });
+
+    // the allowed values of data-model.md
+    const folder = db.prepare("INSERT INTO nas_folders (path_key, path, name, share, status, origin, media_files, counted_all, first_seen_at, last_seen_at) VALUES (?, 'p', 'n', 's', ?, ?, ?, ?, 1, 1)");
+    folder.run('s/a', 'new', 'scan', 3, 1);
+    folder.run('s/b', 'known', 'baseline', 0, 0);
+    folder.run('s/c', 'ignored', 'rule', 0, 1);
+    expect(() => folder.run('s/a', 'new', 'scan', 1, 1), 'one row per folder').toThrow();
+    expect(() => folder.run('s/d', 'linked', 'scan', 1, 1)).toThrow();
+    expect(() => folder.run('s/d', 'new', 'owner', 1, 1)).toThrow();
+    expect(() => folder.run('s/d', 'new', 'scan', -1, 1)).toThrow();
+    expect(() => folder.run('s/d', 'new', 'scan', 1, 2)).toThrow();
+    expect(() => folder.run('s/d', 'new', 'scan', 'many', 1)).toThrow();
+    const scan = db.prepare('INSERT INTO nas_scans (source, started_at, status) VALUES (?, 1, ?)');
+    for (const st of ['running', 'ok', 'partial', 'failed', 'interrupted']) scan.run('nightly', st);
+    scan.run('admin', 'ok');
+    expect(() => scan.run('timer', 'ok')).toThrow();
+    expect(() => scan.run('admin', 'done')).toThrow();
+    db.prepare("INSERT INTO nas_shares (share, baseline_at) VALUES ('sa7-04', 5)").run();
+    expect(() => db.prepare("INSERT INTO nas_shares (share, baseline_at) VALUES ('sa7-04', 9)").run()).toThrow();
   });
 
   it('ships the real migrations with LF line endings and stable checksums', () => {

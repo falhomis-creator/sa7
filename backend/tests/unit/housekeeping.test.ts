@@ -20,7 +20,7 @@ describe('nightlyCleanup', () => {
   it('keeps today and the 30 days before it (Yemen days) in blocked_log', () => {
     const db = fresh();
     for (const d of ['2026-10-31', '2026-11-01', '2026-11-02', '2026-11-03', '2026-12-02']) blocked(db, d);
-    expect(nightlyCleanup(db, NOW)).toEqual({ blocked: 2, sessions: 0, syncRuns: 0, reports: 0, matches: 0, views: 0, error: null });
+    expect(nightlyCleanup(db, NOW)).toEqual({ blocked: 2, sessions: 0, syncRuns: 0, reports: 0, matches: 0, views: 0, nas: 0, error: null });
     expect(db.prepare('SELECT day FROM blocked_log ORDER BY day').all().map((r) => (r as { day: string }).day)).toEqual(['2026-11-02', '2026-11-03', '2026-12-02']);
   });
 

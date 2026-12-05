@@ -50,6 +50,8 @@ export const EPISODES: CountForms = { one: 'حلقة واحدة', two: 'حلقت
 export const DAYS: CountForms = { one: 'يوم واحد', two: 'يومين', few: 'أيام', many: 'يوماً', unit: 'يوم', none: '' };
 export const DEVICES: CountForms = { one: 'جهاز واحد', two: 'جهازان', few: 'أجهزة', many: 'جهازاً', unit: 'جهاز', none: 'لا أجهزة' };
 export const TIMES: CountForms = { one: 'مرة واحدة', two: 'مرتان', few: 'مرات', many: 'مرة', unit: 'مرة', none: 'لا مرات' };
+export const FILES: CountForms = { one: 'ملف واحد', two: 'ملفان', few: 'ملفات', many: 'ملفاً', unit: 'ملف', none: 'لا ملفات' };
+export const FOLDERS: CountForms = { one: 'مجلد واحد', two: 'مجلدان', few: 'مجلدات', many: 'مجلداً', unit: 'مجلد', none: 'لا مجلدات' };
 
 /** 6120 -> "ساعة و42 دقيقة", 2580 -> "43 دقيقة", 7200 -> "ساعتان", 40 -> "دقيقة". Rounded to the minute. */
 export function duration(seconds: number | null): string {

@@ -94,6 +94,27 @@ describe('SyncScheduler', () => {
     expect(cleaned).toBe(2);
   });
 
+  it('after the nightly run and its clean-up, and only then, the look at the NAS folders (decision ق-02)', async () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    let now = at('2026-12-01T00:30:00Z'); // 03:30 Yemen
+    const { s } = fakeSync(at('2026-12-01T00:00:00Z') / 1000);
+    const order: string[] = [];
+    const sch = new SyncScheduler(s as unknown as CatalogSync, db, { now: () => now, tickMs: 1e9, housekeeping: () => order.push('clean'), afterNightly: () => order.push('nas') });
+    sch.start();
+    sch.stop();
+    now += 15 * 60_000;
+    expect(sch.tick()).toEqual({ kind: 'incremental', source: 'timer' });
+    await new Promise((r) => setTimeout(r, 0));
+    // the start-up clean-up; no look at start-up nor after an incremental run
+    expect(order).toEqual(['clean']);
+    now = at('2026-12-01T01:00:00Z'); // 04:00 Yemen
+    expect(sch.tick()).toEqual({ kind: 'full', source: 'nightly' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(order).toEqual(['clean', 'clean', 'nas']);
+    db.close();
+  });
+
   it('ignores a bad value in the settings table', () => {
     const db = openDatabase(':memory:');
     migrate(db);

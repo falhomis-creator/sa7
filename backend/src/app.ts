@@ -23,6 +23,7 @@ import { REGISTRY } from './settings/registry.js';
 import { MAINTENANCE_KEYS, syncMaintenanceFiles, type MaintenancePaths } from './admin/maintenance.js';
 import { adminScanRoutes, type ScanDeps } from './admin/scan.js';
 import { adminBlockedRoutes } from './admin/blocked.js';
+import { adminNasFolderRoutes, type NasFoldersDeps } from './admin/nasFolders.js';
 import { BlockedLog } from './stream/blocked.js';
 import { announcementRoutes } from './community/announcements.js';
 import { reportRoutes } from './community/reports.js';
@@ -78,6 +79,8 @@ export interface AppDeps {
   maintenance?: MaintenancePaths;
   /** T073: the library scanner and the catalogue sync behind /api/admin/scan and /sync. */
   scan?: Omit<ScanDeps, 'db'>;
+  /** Decision ق-02: the look for NAS folders no library holds, behind /api/admin/nas-folders. */
+  nasWatch?: Omit<NasFoldersDeps, 'db'>;
   /** T079: the live channels. dataDir holds the logos; liveDirInitial is SA7_LIVE_DIR, used until live.dir is set. */
   live?: { dataDir: string; liveDirInitial: string };
   /**
@@ -177,6 +180,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   matchAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, ...(d.matches?.refresh ? { refresh: d.matches.refresh } : {}) });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
+  if (d.nasWatch) adminNasFolderRoutes(app, { now: d.admin?.now ?? d.stream?.now, ...d.nasWatch, db: d.db });
   if (d.live) {
     const live = d.live;
     liveRoutes(app, { db: d.db, dataDir: live.dataDir, liveDir: () => liveDirOf(d.db, live.liveDirInitial), policy, now: d.admin?.now ?? d.stream?.now });
