@@ -287,6 +287,22 @@ export function planEntries(plan) {
   return out;
 }
 
+/** The batch name of what the admin panel added: no batch of the plan. */
+export const ADDED_BATCH = 'اللوحة';
+/**
+ * What the admin panel added to libraries (data\libraries-added.json, decision q-05.13), as
+ * entries of the plan: read after the plan's own, so a batch that names a folder is named first.
+ * Anything unexpected in the file is passed over.
+ */
+export function addedEntries(file) {
+  const out = [];
+  for (const a of Array.isArray(file?.added) ? file.added : []) {
+    if (typeof a?.library !== 'string' || typeof a.path !== 'string') continue;
+    out.push({ lib: a.library, type: null, batch: ADDED_BATCH, each: a.each === true, segs: a.path.split('/').filter(Boolean).map(planName), except: [] });
+  }
+  return out;
+}
+
 /** What the plan says about a folder (by its display path below the NAS root), or null. */
 export function planNote(entries, displaySegs) {
   const segs = displaySegs.map(planName);

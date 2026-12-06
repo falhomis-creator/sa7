@@ -657,7 +657,23 @@ describe('full-audit.mjs on a small NAS, a stand-in Jellyfin and a real database
     expect(s.code).toBe(0);
     const arabic = (JSON.parse(readFileSync(path.join(root, 'out5/full-audit.json'), 'utf8')) as Report).libraries.find((l) => l.name === 'أفلام عربية')?.match as Match;
     expect(arabic).toMatchObject({ scanned: false, nas: 0, jellyfin: { files: 4, notOnNas: 0 } });
-    for (const d of ['out2', 'out3', 'out5']) rmSync(path.join(root, d), { recursive: true });
+    // decision ق-05.13: what the admin panel added (data\\libraries-added.json) is read with the plan
+    const addedFile = path.join(root, 'added.json');
+    writeFileSync(addedFile, JSON.stringify({ about: 'x', added: [{ library: 'المسلسلات التركية المدبلجة', path: `${TR}/وادي الذئاب`, each: true, at: '2026-12-06T08:00:00.000Z', by: 'fares' }] }));
+    const a = await run(['--type=tvshows', '--no-server', '--no-sizes', `--out=${path.join(root, 'out6')}`, `--plan=${path.join(root, 'plan.json')}`, `--added=${addedFile}`]);
+    expect(a.code, a.out).toBe(0);
+    const withAdded = JSON.parse(readFileSync(path.join(root, 'out6/full-audit.json'), 'utf8')) as Report & { unlinked: { folders: { path: string; plan: { note: string; lib: string; batch: string } | null }[] } };
+    expect(withAdded.unlinked.folders.filter((f) => f.path.includes('وادي الذئاب')).map((f) => [f.path.split(/[\\/]/).pop(), f.plan])).toEqual([
+      ['مترجم', { note: 'planned', lib: 'المسلسلات التركية المدبلجة', batch: 'اللوحة' }],
+      ['مدبلج', { note: 'planned', lib: 'المسلسلات التركية المدبلجة', batch: 'اللوحة' }],
+    ]);
+    expect(readFileSync(path.join(root, 'out6/full-audit.md'), 'utf8')).toContain('**تشمله الخطة ولم يُربط** (دفعة اللوحة، «المسلسلات التركية المدبلجة»)');
+    // a broken file is a problem said in the report, not a stop
+    writeFileSync(addedFile, '{ broken');
+    const b = await run(['--type=tvshows', '--no-server', '--no-sizes', `--out=${path.join(root, 'out7')}`, `--plan=${path.join(root, 'plan.json')}`, `--added=${addedFile}`]);
+    expect(readFileSync(path.join(root, 'out7/full-audit.md'), 'utf8')).toContain('libraries-added.json');
+    expect(b.out).not.toContain('TypeError');
+    for (const d of ['out2', 'out3', 'out5', 'out6', 'out7']) rmSync(path.join(root, d), { recursive: true });
   }, 60_000);
 
   it('Jellyfin not answering: the NAS and the database are still audited, and the report says what is missing', async () => {

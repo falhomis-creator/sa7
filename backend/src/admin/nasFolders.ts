@@ -20,6 +20,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
+import { readAdded, type AddedEntry } from '../libraries/added.js';
 import { linkTarget, type NasOps } from '../nas/ops.js';
 import { readName, readWatchSettings, type FolderStatus, type NasWatcher } from '../nas/watch.js';
 
@@ -29,6 +30,8 @@ export type Hint =
   | { kind: 'batch'; batch: number; library: string; command: string }
   /** The plan leaves this folder out by name. */
   | { kind: 'excepted'; batch: number; library: string }
+  /** A folder added from the panel (data\libraries-added.json) takes it: its library is decided (ق-05.13). */
+  | { kind: 'added'; library: string }
   /** Folders beside it are in this library, but no batch takes it by itself. */
   | { kind: 'library'; library: string }
   /** Nothing near it is in a library: a new batch. */
@@ -70,6 +73,13 @@ export function planEntries(plan: unknown): PlanEntry[] {
   return out.sort((a, b) => b.batch - a.batch);
 }
 
+/** Batch number of what the panel added: no batch of the plan. */
+export const ADDED_BATCH = 0;
+/** The panel's own additions (libraries/added.ts) as entries of the plan. */
+export function addedEntries(added: readonly AddedEntry[]): PlanEntry[] {
+  return added.map((a) => ({ library: a.library, batch: ADDED_BATCH, each: a.each, segs: a.path.split('/').filter(Boolean).map(readName), except: [] }));
+}
+
 const sameSegs = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 export const batchCommand = (batch: number): string => `node deploy\\verify\\jf-libraries.mjs --batch=${batch}`;
 
@@ -77,33 +87,60 @@ export const batchCommand = (batch: number): string => `node deploy\\verify\\jf-
 export function hintFor(entries: readonly PlanEntry[], pathKey: string, siblingLibrary: string | null): Hint {
   const segs = pathKey.split('/').map(readName);
   for (const e of entries) {
-    if (sameSegs(e.segs, segs)) return { kind: 'batch', batch: e.batch, library: e.library, command: batchCommand(e.batch) };
+    const named = (): Hint => (e.batch === ADDED_BATCH ? { kind: 'added', library: e.library } : { kind: 'batch', batch: e.batch, library: e.library, command: batchCommand(e.batch) });
+    if (sameSegs(e.segs, segs)) return named();
     if (e.each && segs.length === e.segs.length + 1 && sameSegs(e.segs, segs.slice(0, -1))) {
-      return e.except.includes(segs[segs.length - 1] as string)
-        ? { kind: 'excepted', batch: e.batch, library: e.library }
-        : { kind: 'batch', batch: e.batch, library: e.library, command: batchCommand(e.batch) };
+      return e.except.includes(segs[segs.length - 1] as string) ? { kind: 'excepted', batch: e.batch, library: e.library } : named();
     }
   }
   return siblingLibrary ? { kind: 'library', library: siblingLibrary } : { kind: 'plan' };
 }
 
-/** Reads the plan file again only when it changed. A missing or broken file is an empty plan. */
-export function planReader(file: string | null): () => PlanEntry[] {
+/**
+ * Reads the plan file again only when it changed. A missing or broken file is an empty plan.
+ * addedFile: what the panel added (ق-05.13), read with it; the plan's own batches come first.
+ */
+export function planReader(file: string | null, addedFile: string | null = null): () => PlanEntry[] {
   let at = -1;
   let entries: PlanEntry[] = [];
-  return () => {
-    if (!file) return entries;
+  let addedAt = -1;
+  let added: PlanEntry[] = [];
+  let all: PlanEntry[] = [];
+  const mtime = (f: string): number => {
     try {
-      const m = statSync(file).mtimeMs;
-      if (m !== at) {
-        entries = planEntries(JSON.parse(readFileSync(file, 'utf8')));
-        at = m;
-      }
+      return statSync(f).mtimeMs;
     } catch {
-      entries = [];
-      at = -1;
+      return -2; // not there
     }
-    return entries;
+  };
+  return () => {
+    let changed = false;
+    if (file) {
+      const m = mtime(file);
+      if (m !== at) {
+        try {
+          entries = m === -2 ? [] : planEntries(JSON.parse(readFileSync(file, 'utf8')));
+        } catch {
+          entries = [];
+        }
+        at = m;
+        changed = true;
+      }
+    }
+    if (addedFile) {
+      const m = mtime(addedFile);
+      if (m !== addedAt) {
+        try {
+          added = m === -2 ? [] : addedEntries(readAdded(addedFile));
+        } catch {
+          added = [];
+        }
+        addedAt = m;
+        changed = true;
+      }
+    }
+    if (changed) all = [...entries, ...added];
+    return all;
   };
 }
 
@@ -113,6 +150,8 @@ export interface NasFoldersDeps {
   watcher: NasWatcher;
   /** deploy\verify\libraries-plan.json on the server; null: no plan to read. */
   planFile?: string | null;
+  /** data\libraries-added.json: what the panel added to the plan (ق-05.13). */
+  addedFile?: string | null;
   /** Decision ق-05: "ربط ومزامنة" and "مزامنة مكتبة". Without it the page only reads and decides. */
   ops?: NasOps;
   now?: () => number;
@@ -147,12 +186,12 @@ export function newFolderCount(db: Db): number {
 
 export function adminNasFolderRoutes(app: FastifyInstance, d: NasFoldersDeps): void {
   const now = d.now ?? Date.now;
-  const plan = planReader(d.planFile ?? null);
+  const plan = planReader(d.planFile ?? null, d.addedFile ?? null);
   const linkOf = (hint: Hint, status: FolderStatus, pathKey: string) => {
     if (!d.ops) return null;
-    if (status === 'ignored') return { library: null, choose: false, among: null, refused: 'متجاهَل: ألغِ التجاهل أولاً.' };
+    if (status === 'ignored') return { library: null, choose: false, near: [], refused: 'متجاهَل: ألغِ التجاهل أولاً.' };
     const t = linkTarget(hint, pathKey);
-    return { library: t.library, choose: t.library === null && t.refused === null, among: t.among, refused: t.refused };
+    return { library: t.library, choose: t.library === null && t.refused === null, near: t.near, refused: t.refused };
   };
   const shape = (r: FolderRow) => {
     const hint = hintFor(plan(), r.path_key, r.sibling_library);

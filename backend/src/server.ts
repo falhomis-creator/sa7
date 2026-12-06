@@ -25,6 +25,7 @@ import { SyncScheduler } from './jellyfin/schedule.js';
 import { CatalogSync } from './jellyfin/sync.js';
 import { hintFor, planReader } from './admin/nasFolders.js';
 import { LibraryScanner } from './admin/scan.js';
+import { recordAdded } from './libraries/added.js';
 import { LibrariesLock } from './libraries/guards.js';
 import { RemuxManager, scheduleTranscodeCleaning } from './playback/remux.js';
 import { isIntIn, readSetting } from './settings/read.js';
@@ -66,7 +67,9 @@ export async function main(): Promise<FastifyInstance> {
     const nasWatcher = new NasWatcher({ db, jf, nasRoot: `\\\\${config.nasHost}`, log: syncLog });
     // Decision ق-05: "ربط ومزامنة" from /admin, under the batch script's own guards and lock file
     const planFile = path.join(config.paths.root, 'deploy', 'verify', 'libraries-plan.json');
-    const readPlan = planReader(planFile);
+    // what the panel adds to the plan is kept beside the database: the plan itself is a file of the repository (ق-05.13)
+    const addedFile = path.join(config.paths.data, 'libraries-added.json');
+    const readPlan = planReader(planFile, addedFile);
     const nasOps = new NasOps({
       db,
       jf,
@@ -75,6 +78,7 @@ export async function main(): Promise<FastifyInstance> {
       nasRoot: `\\\\${config.nasHost}`,
       list: listDir(),
       hintFor: (key, sibling) => hintFor(readPlan(), key, sibling),
+      recordAdded: (entry) => void recordAdded(addedFile, entry),
       log: syncLog,
     });
     // T100: without the token the card shows the admin's manual matches only (configNotices says so)
@@ -99,7 +103,7 @@ export async function main(): Promise<FastifyInstance> {
       // T073: "تحديث المكتبة الآن" (Jellyfin scan with the admin key, then the catalogue sync)
       scan: { scanner, sync },
       // ق-02: the page of unlinked NAS folders; the plan of batches says which batch takes a folder
-      nasWatch: { watcher: nasWatcher, planFile, ops: nasOps },
+      nasWatch: { watcher: nasWatcher, planFile, addedFile, ops: nasOps },
       // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
       // T101: "تحديث الآن" on the matches page is the scheduler's own fetch

@@ -14,7 +14,8 @@ import { migrate } from '../../src/db/migrate.js';
 import { AppError } from '../../src/lib/errors.js';
 import type { TaskInfo, VirtualFolderInfo } from '../../src/jellyfin/types.js';
 import { LibrariesLock } from '../../src/libraries/guards.js';
-import { NasOps, countMedia, linkTarget, wantOf, type LinkProof, type OpView, type PlanHint, type SyncProof } from '../../src/nas/ops.js';
+import type { AddedEntry } from '../../src/libraries/added.js';
+import { NasOps, countMedia, holdsYearsDirectly, linkTarget, wantOf, yearNamedFolders, type LinkProof, type OpView, type PlanHint, type SyncProof } from '../../src/nas/ops.js';
 import { deleteOldNasRows, OPS_KEEP, type DirEntry } from '../../src/nas/watch.js';
 
 const NOW = Date.parse('2026-12-06T02:00:00Z');
@@ -36,6 +37,9 @@ let addFails: Error | null;
 /** Jellyfin accepts the add and does not list the folder. */
 let addIsLost: boolean;
 let hints: Map<string, PlanHint>;
+/** What the operations wrote into the plan's companion file (ق-05.13). */
+let recorded: AddedEntry[];
+let recordFails: boolean;
 let dir: string;
 let lockFile: string;
 let db: Db;
@@ -175,6 +179,10 @@ beforeEach(() => {
   addFails = null;
   addIsLost = false;
   hints = new Map();
+  recorded = [];
+  recordFails = false;
+  // the plan's batch takes every folder beside the years of the Hindi series: "2027" has its library decided
+  hints.set(`sa7-04/مسلسلات/المسلسلات الهندية/2027`, { kind: 'batch', library: 'المسلسلات الهندية' });
   dir = mkdtempSync(path.join(os.tmpdir(), 'sa7-ops-'));
   lockFile = path.join(dir, 'logs', 'verify', 'jf-libraries.lock');
   db = openDatabase(':memory:');
@@ -189,6 +197,10 @@ beforeEach(() => {
     nasRoot: HOST,
     list,
     hintFor: (key, sibling) => hints.get(key) ?? (sibling ? { kind: 'library', library: sibling } : { kind: 'plan' }),
+    recordAdded: (entry) => {
+      if (recordFails) throw new Error('EPERM: operation not permitted');
+      recorded.push(entry);
+    },
     now: () => NOW,
   });
 });
@@ -240,20 +252,34 @@ describe('countMedia: the files of one kind under a folder, by their names', () 
   });
 });
 
-describe('linkTarget: the owner\'s rule on choosing the library (ق-05.4)', () => {
-  it('a library named by the plan or by the folders beside it is the only one; no suggestion leaves the choice; a folder the plan leaves out is not linked here', () => {
-    expect(linkTarget({ kind: 'batch', library: 'أ' }, 's/a')).toEqual({ library: 'أ', among: null, refused: null });
-    expect(linkTarget({ kind: 'library', library: 'ب' }, 's/a')).toEqual({ library: 'ب', among: null, refused: null });
-    expect(linkTarget({ kind: 'plan' }, 's/a')).toEqual({ library: null, among: null, refused: null });
-    // the folders beside it are in two libraries: one of the two, chosen
-    expect(linkTarget({ kind: 'library', library: 'الأفلام التركية، الأفلام الهندية' }, 's/a')).toEqual({ library: null, among: ['الأفلام التركية', 'الأفلام الهندية'], refused: null });
+describe('linkTarget: where a folder may go (ق-05.4 as changed on 2026-12-06, ق-05.11)', () => {
+  it('a library named by the plan (a batch, or a folder added from the panel) is the only one', () => {
+    expect(linkTarget({ kind: 'batch', library: 'أ' }, 's/a')).toEqual({ library: 'أ', near: [], refused: null });
+    expect(linkTarget({ kind: 'added', library: 'ب' }, 's/a')).toEqual({ library: 'ب', near: [], refused: null });
     // a plan's library whose own name holds the comma is one library
-    expect(linkTarget({ kind: 'batch', library: 'قصائد، وزوامل' }, 's/a')).toEqual({ library: 'قصائد، وزوامل', among: null, refused: null });
-    // a whole share is never a library's folder, whatever the plan says of it
-    for (const hint of [{ kind: 'plan' }, { kind: 'batch', library: 'أ' }] as const) expect(linkTarget(hint, 'sa7-08').refused).toContain('مشاركة كاملة');
+    expect(linkTarget({ kind: 'batch', library: 'قصائد، وزوامل' }, 's/a')).toEqual({ library: 'قصائد، وزوامل', near: [], refused: null });
+  });
+
+  it('the folders beside it only suggest: one neighbour or five, the choice is among every library', () => {
+    expect(linkTarget({ kind: 'library', library: 'ب' }, 's/a')).toEqual({ library: null, near: ['ب'], refused: null });
+    expect(linkTarget({ kind: 'library', library: 'الأفلام التركية، الأفلام الهندية' }, 's/a')).toEqual({ library: null, near: ['الأفلام التركية', 'الأفلام الهندية'], refused: null });
+    expect(linkTarget({ kind: 'plan' }, 's/a')).toEqual({ library: null, near: [], refused: null });
+  });
+
+  it('a folder the plan leaves out by name, and a whole share, are not linked from the panel', () => {
     const left = linkTarget({ kind: 'excepted', library: 'ج' }, 's/a');
     expect(left.library).toBeNull();
     expect(left.refused).toContain('تستثني');
+    for (const hint of [{ kind: 'plan' }, { kind: 'batch', library: 'أ' }, { kind: 'library', library: 'أ' }] as const) expect(linkTarget(hint, 'sa7-08').refused).toContain('مشاركة كاملة');
+  });
+
+  it('year folders: "2023", Arabic digits too; half of the folders or more', () => {
+    expect(yearNamedFolders(['2023', ' 2024 ', '٢٠٢٦', '1999', '2100', '202', '20234', 'S2023', '2023 مدبلج'])).toEqual(['2023', ' 2024 ', '٢٠٢٦', '1999']);
+    expect(holdsYearsDirectly(['2023', '2024', '2026'])).toBe(true);
+    expect(holdsYearsDirectly(['2023', 'متفرقات'])).toBe(true);
+    expect(holdsYearsDirectly(['2023', 'مسلسل أ', 'مسلسل ب'])).toBe(false);
+    expect(holdsYearsDirectly(['مسلسل 2023', 'مسلسل ب'])).toBe(false);
+    expect(holdsYearsDirectly([])).toBe(false);
   });
 });
 
@@ -277,21 +303,25 @@ describe('link: every guard refuses before anything changes', () => {
     untouched();
   });
 
-  it('the library: only the suggested one; none suggested needs a choice; excepted by the plan is refused', async () => {
+  it('the library: the plan\'s one and no other; without the plan a choice is needed, and the neighbours do not bind it', async () => {
     const id = folderRow(NEW, { sibling: 'المسلسلات الهندية' });
     const other = await refusal(ops.link(id, 'الشيلات', 'fares'));
     expect(other).toEqual({ code: 'VALIDATION', message: 'هذا المجلد يُربط بمكتبة «المسلسلات الهندية» وحدها.' });
-    db.prepare('UPDATE nas_folders SET sibling_library = NULL').run();
-    expect(await refusal(ops.link(id, undefined, 'fares'))).toEqual({ code: 'VALIDATION', message: 'اختر المكتبة التي يتبعها هذا المجلد.' });
-    db.prepare("UPDATE nas_folders SET sibling_library = 'الشيلات، المسلسلات الهندية'").run();
-    expect(await refusal(ops.link(id, 'مكتبة ثالثة', 'fares'))).toEqual({ code: 'VALIDATION', message: 'هذا المجلد يُربط بإحدى المكتبات المجاورة له: «الشيلات» أو «المسلسلات الهندية».' });
-    expect((await refusal(ops.link(id, undefined, 'fares'))).code).toBe('VALIDATION');
+    hints.set(keyOf(NEW), { kind: 'added', library: 'المسلسلات الهندية' });
+    expect((await refusal(ops.link(id, 'الشيلات', 'fares'))).code).toBe('VALIDATION');
+    // no plan for it: one neighbour, several, or none, a library must be chosen
+    hints.delete(keyOf(NEW));
+    for (const sibling of ['المسلسلات الهندية', 'الشيلات، المسلسلات الهندية', null]) {
+      db.prepare('UPDATE nas_folders SET sibling_library = ?').run(sibling);
+      expect(await refusal(ops.link(id, undefined, 'fares')), String(sibling)).toEqual({ code: 'VALIDATION', message: 'اختر المكتبة التي يتبعها هذا المجلد.' });
+    }
     hints.set(keyOf(NEW), { kind: 'excepted', library: 'المسلسلات الهندية' });
     expect((await refusal(ops.link(id, 'المسلسلات الهندية', 'fares'))).message).toContain('خطة المكتبات تستثني هذا المجلد');
     untouched();
   });
 
   it('a library Jellyfin does not have (the panel never creates one), or one the portal has not met', async () => {
+    hints.delete(keyOf(NEW));
     const id = folderRow(NEW);
     expect((await refusal(ops.link(id, 'مكتبة جديدة', 'fares'))).message).toBe('مكتبة «مكتبة جديدة» غير موجودة في Jellyfin بعد. إنشاء مكتبة جديدة يكون من السيرفر (سكربت الدُّفَع)، لا من هنا.');
     libs.push({ Name: 'مكتبة جديدة', ItemId: ID(3), CollectionType: 'tvshows', Locations: [`${HOST}\\sa7-04\\x`] });
@@ -312,9 +342,9 @@ describe('link: every guard refuses before anything changes', () => {
 
   it('a folder that is already a library folder, inside one, or around one', async () => {
     const same = folderRow(`${HINDI}\\2020`, { sibling: 'المسلسلات الهندية' });
-    expect((await refusal(ops.link(same, undefined, 'fares'))).message).toBe('هذا المجلد مربوط أصلاً بمكتبة «المسلسلات الهندية». اضغط «مزامنة مكتبة» بدل الربط.');
+    expect((await refusal(ops.link(same, 'المسلسلات الهندية', 'fares'))).message).toBe('هذا المجلد مربوط أصلاً بمكتبة «المسلسلات الهندية». اضغط «مزامنة مكتبة» بدل الربط.');
     const inside = folderRow(`${HINDI}\\2020\\مسلسل قديم`, { sibling: 'المسلسلات الهندية' });
-    expect((await refusal(ops.link(inside, undefined, 'fares'))).message).toContain('داخل مجلد مكتبة «المسلسلات الهندية» أو يحتويه');
+    expect((await refusal(ops.link(inside, 'المسلسلات الهندية', 'fares'))).message).toContain('داخل مجلد مكتبة «المسلسلات الهندية» أو يحتويه');
     const around = folderRow(HINDI);
     expect((await refusal(ops.link(around, 'المسلسلات الهندية', 'fares'))).message).toContain('داخل مجلد مكتبة «المسلسلات الهندية» أو يحتويه');
     // of another library too: the songs' folder cannot go under the series
@@ -326,7 +356,7 @@ describe('link: every guard refuses before anything changes', () => {
   it('a folder holding the seasons of one series directly: a series library refuses it and says what to do', async () => {
     hindi()['وادي'] = { S5: { 'e1.mkv': 1 }, S6: { 'e1.mkv': 1 }, S10: { 'e1.mkv': 1 }, صور: { 'p.jpg': 1 } };
     const id = folderRow(`${HINDI}\\وادي`, { sibling: 'المسلسلات الهندية' });
-    const r = await refusal(ops.link(id, undefined, 'fares'));
+    const r = await refusal(ops.link(id, 'المسلسلات الهندية', 'fares'));
     expect(r.code).toBe('CONFLICT');
     expect(r.message).toBe(
       'هذا المجلد فيه مواسم مسلسل واحد مباشرة (S5، S6، S10). لو رُبط هكذا لظهر كل موسم مسلسلاً. أنشئ داخله مجلداً باسم المسلسل وانقل إليه مجلدات المواسم (من File Station)، ثم اضغط «ربط ومزامنة» مرة أخرى.',
@@ -498,6 +528,104 @@ describe('link: the steps and the proof', () => {
     expect(op.message).toContain('الفحص لم يبدأ');
     expect(ops.running).toBeNull();
     expect(existsSync(lockFile)).toBe(false);
+  });
+});
+
+describe('ق-05.11 to ق-05.13: any library, a folder of year folders, and the plan', () => {
+  // the owner's case of 2026-12-06: \\…\sa7-05\SA7\المسلسلات الاسيوية, beside the folders of other libraries
+  const ASIAN = `${HOST}\\sa7-05\\SA7\\المسلسلات الاسيوية`;
+  beforeEach(() => {
+    tree['sa7-05'] = {
+      SA7: {
+        'المسلسلات الاسيوية': {
+          2023: { 'مسلسل أ': { S1: { 'e1.mkv': 1 } } },
+          2024: { 'مسلسل ب': { 'e1.mkv': 1, 'e2.mkv': 1 } },
+          2025: { 'ملصقات': { 'p.jpg': 1 } },
+          2026: { 'مسلسل ج': { 'e1.mkv': 1 } },
+        },
+        sa7: { 'المسلسلات الاسيوية': { 2020: { 'مسلسل قديم': { 'e1.mkv': 1 } } } },
+      },
+    };
+    libs.push({ Name: 'المسلسلات الآسيوية', ItemId: ID(5), CollectionType: 'tvshows', Locations: [`${HOST}\\sa7-05\\SA7\\sa7\\المسلسلات الاسيوية\\2020`], RefreshStatus: 'Idle' });
+    libs.push({ Name: 'الأفلام الآسيوية', ItemId: ID(6), CollectionType: 'movies', Locations: [`${HOST}\\sa7-02\\افلام`], RefreshStatus: 'Idle' });
+    db.prepare("INSERT INTO sections (id, jf_id, jf_name, jf_collection_type, kind, status, sort_order) VALUES (5, ?, 'المسلسلات الآسيوية', 'tvshows', 'series', 'active', 5), (6, ?, 'الأفلام الآسيوية', 'movies', 'movies', 'active', 6)").run(ID(5), ID(6));
+  });
+
+  it('a library that is not among the neighbours is accepted; the year folders are added one by one, and the plan learns of the folder', async () => {
+    const id = folderRow(ASIAN, { sibling: 'الشيلات، قسم الأطفال' });
+    const op = await finished((await ops.link(id, 'المسلسلات الآسيوية', 'fares')).opId);
+    // the folder itself is never given to Jellyfin: "2023" would be a series. The year without video is left out.
+    expect(jfCalls.filter((c) => c.startsWith('add'))).toEqual([`add المسلسلات الآسيوية <- ${ASIAN}\\2023`, `add المسلسلات الآسيوية <- ${ASIAN}\\2024`, `add المسلسلات الآسيوية <- ${ASIAN}\\2026`]);
+    expect(scanner.started).toEqual([5]);
+    expect(op).toMatchObject({ status: 'ok', library: 'المسلسلات الآسيوية', message: 'تم: أُضيفت مجلداته (2023، 2024، 2026) وظهر 4 من 4 ملف (الأعمال: 3).' });
+    const proof = op.result as LinkProof;
+    expect(proof).toMatchObject({ added: true, each: ['2023', '2024', '2026'], notAdded: [], plan: 'recorded', nasFiles: 4, portalFiles: 4, missingCount: 0, titleCount: 3 });
+    expect(proof.titles.map((t) => t.name).sort()).toEqual(['مسلسل أ', 'مسلسل ب', 'مسلسل ج']);
+    expect(recorded).toEqual([{ library: 'المسلسلات الآسيوية', path: 'sa7-05/SA7/المسلسلات الاسيوية', each: true, at: new Date(NOW).toISOString(), by: 'fares' }]);
+    expect(db.prepare('SELECT gone_at FROM nas_folders WHERE id = ?').get(id)).toEqual({ gone_at: S });
+  });
+
+  it('the same folder given to a library of films is one path: films are found at any depth', async () => {
+    const id = folderRow(ASIAN, { sibling: 'الشيلات' });
+    const op = await finished((await ops.link(id, 'الأفلام الآسيوية', 'fares')).opId);
+    expect(jfCalls.filter((c) => c.startsWith('add'))).toEqual([`add الأفلام الآسيوية <- ${ASIAN}`]);
+    expect(op.result).toMatchObject({ each: null, notAdded: [], plan: 'recorded', added: true });
+    expect(recorded).toEqual([{ library: 'الأفلام الآسيوية', path: 'sa7-05/SA7/المسلسلات الاسيوية', each: false, at: new Date(NOW).toISOString(), by: 'fares' }]);
+  });
+
+  it('video files lying beside the year folders belong to no path: the proof names them', async () => {
+    (((tree['sa7-05'] as Tree).SA7 as Tree)['المسلسلات الاسيوية'] as Tree)['حلقة تائهة.mkv'] = 1;
+    const id = folderRow(ASIAN);
+    const op = await finished((await ops.link(id, 'المسلسلات الآسيوية', 'fares')).opId);
+    expect(op.status).toBe('partial');
+    expect(op.result).toMatchObject({ nasFiles: 5, portalFiles: 4, missingCount: 1, missing: ['حلقة تائهة.mkv'] });
+  });
+
+  it('a series with its seasons lying among the year folders: refused before anything, naming it', async () => {
+    (((tree['sa7-05'] as Tree).SA7 as Tree)['المسلسلات الاسيوية'] as Tree)['مسلسل تائه'] = { S1: { 'e1.mkv': 1 }, S2: { 'e1.mkv': 1 } };
+    const id = folderRow(ASIAN);
+    const r = await refusal(ops.link(id, 'المسلسلات الآسيوية', 'fares'));
+    expect(r).toEqual({ code: 'CONFLICT', message: 'هذا المجلد فيه مجلدات سنوات، ومعها «مسلسل تائه» وفيه مواسم مسلسل مباشرة. انقل «مسلسل تائه» إلى داخل مجلد سنته (من File Station)، ثم اضغط «ربط ومزامنة» مرة أخرى.' });
+    untouched();
+    expect(recorded).toEqual([]);
+  });
+
+  it('Jellyfin adds some of the year folders and not one: partial, the missing one named, the rest scanned and proved', async () => {
+    const id = folderRow(ASIAN);
+    const real = jf.addLibraryPath;
+    jf.addLibraryPath = async (name: string, folder: string) => {
+      if (folder.endsWith('2024')) throw new Error('HTTP 400');
+      await real(name, folder);
+    };
+    try {
+      const op = await finished((await ops.link(id, 'المسلسلات الآسيوية', 'fares')).opId);
+      expect(op).toMatchObject({ status: 'partial', message: 'ظهر 2 من 4 ملف (الأعمال: 2)، لكن Jellyfin لم يُضف: «2024».' });
+      expect(op.result).toMatchObject({ added: false, each: ['2023', '2024', '2026'], notAdded: ['2024'], plan: 'recorded', portalFiles: 2, missingCount: 2 });
+    } finally {
+      jf.addLibraryPath = real;
+    }
+  });
+
+  it('the plan: a folder it already names is not written again; a file that cannot be written is said, and the link stands', async () => {
+    const named = folderRow(`${HINDI}\\2027`);
+    const first = await finished((await ops.link(named, undefined, 'fares')).opId);
+    expect(first.result).toMatchObject({ plan: 'already', each: null });
+    expect(recorded).toEqual([]);
+
+    recordFails = true;
+    const id = folderRow(ASIAN);
+    const op = await finished((await ops.link(id, 'المسلسلات الآسيوية', 'fares')).opId);
+    expect(op).toMatchObject({ status: 'partial', message: 'أُضيفت مجلداته (2023، 2024، 2026) وظهر 4 من 4 ملف (الأعمال: 3). تعذّر تسجيل المسار في خطة المكتبات؛ أبلغ المدير.' });
+    expect(op.result).toMatchObject({ plan: 'failed', added: true, portalFiles: 4 });
+    expect(libs.find((l) => l.Name === 'المسلسلات الآسيوية')?.Locations).toHaveLength(4);
+  });
+
+  it('nothing is written to the plan when Jellyfin added nothing', async () => {
+    const id = folderRow(ASIAN);
+    addFails = new Error('HTTP 500');
+    const op = await finished((await ops.link(id, 'المسلسلات الآسيوية', 'fares')).opId);
+    expect(op.status).toBe('failed');
+    expect(recorded).toEqual([]);
   });
 });
 

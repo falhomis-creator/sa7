@@ -5,7 +5,8 @@
 // Run once a day by the scheduled task Sa7Maintenance (deploy/maintenance.ps1 -> cli/upkeep.ts):
 //   1. backup: F:\Sa7Backup\<Yemen date>_<hhmm>\ holding
 //        sa7.db              VACUUM INTO while the backend runs (a consistent copy), then quick_check
-//        .env, live-encoders.json, data\maintenance.html, data\logos\   (those that exist)
+//        .env, live-encoders.json, data\maintenance.html, data\libraries-added.json (what the panel added
+//        to the libraries plan, decision ق-05.13), data\logos\   (those that exist)
 //        manifest.json       when, schema version, each file with its size and sha256
 //      written into "<name>.partial" and renamed at the end: a folder without ".partial" is whole.
 //      Refused (FAIL, nothing written) when the drive is missing or has less free space than twice
@@ -63,7 +64,7 @@ export interface UpkeepOptions {
 }
 
 /** Settings files copied with the database, relative to the root (the ones that exist). */
-export const SETTINGS_FILES = ['.env', 'live-encoders.json', 'data/maintenance.html'] as const;
+export const SETTINGS_FILES = ['.env', 'live-encoders.json', 'data/maintenance.html', 'data/libraries-added.json'] as const;
 export const SETTINGS_DIRS = ['data/logos'] as const;
 export const LOGS = ['access.log', 'error.log'] as const;
 /** Room asked on the backup drive besides the copy itself. */

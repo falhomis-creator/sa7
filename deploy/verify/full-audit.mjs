@@ -25,7 +25,8 @@
 //
 // Other options: --nas-root=<folder> (tests: a local folder instead of \\<host>), --out=<folder>,
 //   --no-sizes (do not ask the NAS for sizes), --max-stat=<n> (default 30000), --page=<n> (default 300),
-//   --plan=<file>, --list-cap=<n> (paths kept per list in the JSON, default 20000).
+//   --plan=<file>, --added=<file> (what the panel added to the plan; default data\libraries-added.json),
+//   --list-cap=<n> (paths kept per list in the JSON, default 20000).
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -35,7 +36,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { NAS_HOST, ROOT, jfAuth, readEnv } from './lib/common.mjs';
 import {
-  NasTree, SKIP_DIR, extOf, fileKind, fits, isUnder, makeKeyer, matchLibrary, mergedAcrossFolders, nameTwins, overlaps, parseServices, planEntries, planNote, playable,
+  NasTree, SKIP_DIR, extOf, fileKind, fits, isUnder, makeKeyer, matchLibrary, mergedAcrossFolders, nameTwins, overlaps, parseServices, addedEntries, planEntries, planNote, playable,
   readName, renderMarkdown, shareOf, shownPath, unlinked, wantedKind,
 } from './lib/audit-core.mjs';
 
@@ -452,7 +453,17 @@ async function main() {
       return null;
     }
   })();
-  const entries = planEntries(plan);
+  // what the admin panel added to libraries is part of the plan (decision q-05.13); no file: nothing was added
+  const addedFile = opt('added') ?? path.join(path.dirname(DB_FILE), 'libraries-added.json');
+  const added = (() => {
+    try {
+      return JSON.parse(fs.readFileSync(addedFile, 'utf8'));
+    } catch (e) {
+      if (e.code !== 'ENOENT') problem('libraries-added.json', e);
+      return null;
+    }
+  })();
+  const entries = [...planEntries(plan), ...addedEntries(added)];
 
   log('Jellyfin: libraries, scan state');
   const J = await readJellyfin();

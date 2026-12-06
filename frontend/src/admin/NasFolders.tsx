@@ -24,6 +24,8 @@ export type FolderStatus = 'new' | 'known' | 'ignored';
 export type Hint =
   | { kind: 'batch'; batch: number; library: string; command: string }
   | { kind: 'excepted'; batch: number; library: string }
+  /** Inside a folder added from this page before: its library is decided (ق-05.13). */
+  | { kind: 'added'; library: string }
   | { kind: 'library'; library: string }
   | { kind: 'plan' };
 export interface NasFolder {
@@ -106,7 +108,11 @@ export function filesText(f: Pick<NasFolder, 'mediaFiles' | 'countedAll' | 'orig
 export function HintText({ hint, linkable = false }: { hint: Hint; linkable?: boolean }) {
   // ق-05: a folder that can be linked from the page needs no command
   if (linkable && hint.kind === 'batch') return <>تتبع المجلدات التي بجانبه مكتبة «{hint.library}» في خطة المكتبات (الدفعة {hint.batch}).</>;
-  if (linkable && hint.kind === 'library') return <>بجانبه مجلدات مكتبة «{hint.library}».</>;
+  if (hint.kind === 'added') return <>أُضيف المجلد الذي يحتويه إلى مكتبة «{hint.library}» من هذه الصفحة، فهو يتبعها.</>;
+  if (linkable && hint.kind === 'library') {
+    // several neighbours come as one text, with the Arabic comma between their names
+    return hint.library.includes('،') ? <>بجانبه مجلدات أكثر من مكتبة ({hint.library}). اختر مكتبته من القائمة، منها أو من غيرها.</> : <>بجانبه مجلدات مكتبة «{hint.library}». إن لم تكن مكتبته فاختر غيرها.</>;
+  }
   if (linkable && hint.kind === 'plan') return <>لا مكتبة بجانبه. إن كانت مكتبته موجودة فاخترها؛ وإن كان قسماً جديداً فإنشاء مكتبته من السيرفر (أبلغ المدير).</>;
   if (hint.kind === 'batch')
     return (

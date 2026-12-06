@@ -15,12 +15,12 @@ import { useState, type ReactNode } from 'react';
 import { count, counted, FILES, FOLDERS, TITLES } from '../lib/format';
 
 export interface LinkInfo {
-  /** The one library this folder may go to. */
+  /** The plan decided its library: this one and no other. */
   library: string | null;
-  /** No single suggestion: the person chooses. */
+  /** The plan does not name it: the person chooses among every library. */
   choose: boolean;
-  /** The choice is among these only; null: among every library. */
-  among: string[] | null;
+  /** The libraries of the folders beside it: listed first and marked, never binding (ق-05.11). */
+  near: string[];
   /** Why this folder is not linked from here at all. */
   refused: string | null;
 }
@@ -44,6 +44,12 @@ export interface LinkProof {
   missing: string[];
   titleCount: number;
   titles: TitleRef[];
+  // The three below are absent in operations kept from before they existed (2026-12-06).
+  /** ق-05.12: the year folders inside it that were added one by one; null: the folder itself. */
+  each?: string[] | null;
+  notAdded?: string[];
+  /** ق-05.13: written into the libraries plan, there already, or not written. */
+  plan?: 'recorded' | 'already' | 'failed' | null;
   visible: boolean;
 }
 export interface SyncProof {
@@ -100,23 +106,36 @@ const BOX_CLASS: Record<OpStatus, string> = {
 
 // ------------------------------------------------------------------ the button on a folder
 
+/** What a library holds, beside its name in the list: the mistake to avoid is a series put among films. */
+export const KIND_TEXT: Record<string, string> = { series: 'مسلسلات', movies: 'أفلام', clips: 'مقاطع', audio: 'صوتيات' };
+const optionText = (l: LibraryRef): string => (KIND_TEXT[l.kind] ? `${l.name} (${KIND_TEXT[l.kind]})` : l.name);
+
 /** "ربط ومزامنة" for one folder. `busy`: an operation runs, or a request is on its way. */
 export function LinkControl(p: { folder: { id: number; name: string }; link: LinkInfo | null; libraries: LibraryRef[]; busy: boolean; onLink: (folderId: number, library: string | undefined) => void }) {
-  const [chosen, setChosen] = useState('');
-  const [asking, setAsking] = useState(false);
   const { link } = p;
+  // the neighbours that exist as libraries, first; one neighbour alone is offered already chosen
+  const near = p.libraries.filter((l) => link?.near.includes(l.name));
+  const others = p.libraries.filter((l) => !link?.near.includes(l.name));
+  const [chosen, setChosen] = useState(near.length === 1 ? (near[0] as LibraryRef).name : '');
+  const [asking, setAsking] = useState(false);
   if (!link) return null;
   if (link.refused) return <p className="text-sm text-muted">لا يُربط من هنا: {link.refused}</p>;
-  const options = link.among ?? p.libraries.map((l) => l.name);
   const library = link.library ?? chosen;
   const selectId = `nas-link-library-${p.folder.id}`;
+  const farFromNeighbours = link.library === null && near.length > 0 && !near.some((l) => l.name === library);
 
   if (asking && library) {
     return (
       <div role="group" aria-label={`تأكيد ربط ${p.folder.name}`} className="space-y-2 rounded-lg border border-accent/50 bg-bg p-3 text-sm">
         <p>
-          سيُضاف مجلد «<bdi>{p.folder.name}</bdi>» إلى مكتبة «{library}»، ثم تُفحص هذه المكتبة وتُزامَن البوابة، ويُعرض لك ما ظهر. لا شيء يُكتب على الـ <span dir="ltr">NAS</span>.
+          سيُضاف مجلد «<bdi>{p.folder.name}</bdi>» إلى مكتبة «{library}» ويُسجَّل في خطة المكتبات، ثم تُفحص هذه المكتبة وتُزامَن البوابة، ويُعرض لك ما ظهر. لا شيء يُكتب على الـ <span dir="ltr">NAS</span>.
         </p>
+        {p.libraries.find((l) => l.name === library)?.kind === 'series' && <p className="text-muted">إن كان فيه مجلدات سنوات (2023، 2024…) أُضيف كل مجلد سنة وحده، حتى لا تظهر السنة مسلسلاً.</p>}
+        {farFromNeighbours && (
+          <p className="text-warn">
+            تنبيه: المجلدات التي بجانبه تتبع {near.map((l) => `«${l.name}»`).join(' و')}، لا «{library}». تأكد أن «{library}» هي مكتبته قبل التأكيد.
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
@@ -142,14 +161,33 @@ export function LinkControl(p: { folder: { id: number; name: string }; link: Lin
         <span>يُربط بمكتبة «{link.library}»</span>
       ) : (
         <>
-          <label htmlFor={selectId}>{link.among ? 'بجانبه مجلدات أكثر من مكتبة. اختر مكتبته:' : 'لا مكتبة مقترحة له. اختر مكتبته:'}</label>
-          <select id={selectId} value={chosen} onChange={(e) => setChosen(e.target.value)} className="rounded-lg border border-line bg-bg px-2 py-1.5">
+          <label htmlFor={selectId}>مكتبته:</label>
+          <select id={selectId} value={chosen} onChange={(e) => setChosen(e.target.value)} className="max-w-full rounded-lg border border-line bg-bg px-2 py-1.5">
             <option value="">اختر…</option>
-            {options.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
+            {near.length > 0 ? (
+              <>
+                <optgroup label="مكتبات المجلدات المجاورة">
+                  {near.map((l) => (
+                    <option key={l.name} value={l.name}>
+                      {optionText(l)}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="كل المكتبات الأخرى">
+                  {others.map((l) => (
+                    <option key={l.name} value={l.name}>
+                      {optionText(l)}
+                    </option>
+                  ))}
+                </optgroup>
+              </>
+            ) : (
+              others.map((l) => (
+                <option key={l.name} value={l.name}>
+                  {optionText(l)}
+                </option>
+              ))
+            )}
           </select>
         </>
       )}
@@ -257,9 +295,29 @@ export const filesOutOf = (p: Pick<LinkProof, 'portalFiles' | 'nasFiles' | 'nasC
 
 function LinkProofList({ op, proof }: { op: NasOp; proof: LinkProof }) {
   const allFiles = proof.nasCounted && proof.missingCount === 0 && proof.portalFiles > 0;
+  const each = proof.each ?? null;
+  const notAdded = proof.notAdded ?? [];
   return (
     <ul className="space-y-2">
-      <Proof ok={proof.added}>{proof.added ? `المسار أُضيف إلى مكتبة «${op.library ?? ''}» في Jellyfin.` : `المسار ليس بين مسارات مكتبة «${op.library ?? ''}» في Jellyfin.`}</Proof>
+      <Proof ok={proof.added ? true : each && notAdded.length < each.length ? 'warn' : false}>
+        {each ? (
+          <>
+            المجلد فيه مجلدات سنوات، فأُضيف كل مجلد منها مساراً في مكتبة «{op.library ?? ''}» في Jellyfin: <bdi>{each.filter((n) => !notAdded.includes(n)).join('، ') || 'لا شيء'}</bdi>.
+            {notAdded.length > 0 && (
+              <span className="block text-danger">
+                لم يُضف: <bdi>{notAdded.join('، ')}</bdi>.
+              </span>
+            )}
+          </>
+        ) : proof.added ? (
+          `المسار أُضيف إلى مكتبة «${op.library ?? ''}» في Jellyfin.`
+        ) : (
+          `المسار ليس بين مسارات مكتبة «${op.library ?? ''}» في Jellyfin.`
+        )}
+        {proof.plan === 'recorded' && <span className="block text-xs text-muted">سُجّل في خطة المكتبات: ما يوضع بجانبه لاحقاً يتبع المكتبة نفسها.</span>}
+        {proof.plan === 'already' && <span className="block text-xs text-muted">خطة المكتبات تسمّيه لهذه المكتبة أصلاً.</span>}
+        {proof.plan === 'failed' && <span className="block text-xs text-warn">تعذّر تسجيله في خطة المكتبات. أبلغ المدير.</span>}
+      </Proof>
       <Proof ok={allFiles ? true : proof.portalFiles > 0 ? 'warn' : false}>
         ظهر في البوابة <strong>{filesOutOf(proof)}</strong> موجود في المجلد على الـ <span dir="ltr">NAS</span>.
         {proof.scan === 'all' && <span className="block text-xs text-muted">احتاج الأمر فحص كل المكتبات: فحص المكتبة وحدها لم يقرأ المجلد الجديد.</span>}

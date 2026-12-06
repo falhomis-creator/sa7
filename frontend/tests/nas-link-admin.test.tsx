@@ -22,7 +22,7 @@ const folder = (o: Partial<NasFolder>): NasFolder => ({
   countedAll: true,
   siblingLibrary: 'المسلسلات الهندية',
   hint: { kind: 'batch', batch: 4, library: 'المسلسلات الهندية', command: 'node deploy\\verify\\jf-libraries.mjs --batch=4' },
-  link: { library: 'المسلسلات الهندية', choose: false, among: null, refused: null },
+  link: { library: 'المسلسلات الهندية', choose: false, near: [], refused: null },
   firstSeenAt: '2026-12-06T01:05:00.000Z',
   lastSeenAt: '2026-12-06T01:05:00.000Z',
   decidedAt: null,
@@ -40,24 +40,33 @@ const DATA: NasFoldersData = {
   ignore: ['NVR'],
   running: null,
   last: null,
-  counts: { new: 4, known: 1, ignored: 0 },
+  counts: { new: 5, known: 1, ignored: 0 },
   folders: [
     folder({}),
-    folder({ id: 2, name: 'قسم جديد', path: '\\\\192.168.50.233\\sa7-02\\قسم جديد', siblingLibrary: null, hint: { kind: 'plan' }, link: { library: null, choose: true, among: null, refused: null } }),
+    folder({ id: 2, name: 'قسم جديد', path: '\\\\192.168.50.233\\sa7-02\\قسم جديد', siblingLibrary: null, hint: { kind: 'plan' }, link: { library: null, choose: true, near: [], refused: null } }),
     folder({
       id: 3,
       name: 'افلام جديدة',
       path: '\\\\192.168.50.233\\sa7-02\\الافلام\\افلام جديدة',
       siblingLibrary: 'الأفلام التركية، الأفلام الهندية',
       hint: { kind: 'library', library: 'الأفلام التركية، الأفلام الهندية' },
-      link: { library: null, choose: true, among: ['الأفلام التركية', 'الأفلام الهندية'], refused: null },
+      link: { library: null, choose: true, near: ['الأفلام التركية', 'الأفلام الهندية'], refused: null },
     }),
     folder({
       id: 4,
       name: 'الهيبة',
       path: '\\\\192.168.50.233\\sa7-08\\المسلسلات العربية\\الهيبة',
       hint: { kind: 'excepted', batch: 5, library: 'المسلسلات العربية' },
-      link: { library: null, choose: false, among: null, refused: 'خطة المكتبات تستثني هذا المجلد باسمه؛ يُرتَّب على الـ NAS أولاً.' },
+      link: { library: null, choose: false, near: [], refused: 'خطة المكتبات تستثني هذا المجلد باسمه؛ يُرتَّب على الـ NAS أولاً.' },
+    }),
+    // the owner's case of 2026-12-06: Asian series beside the folders of one other library
+    folder({
+      id: 6,
+      name: 'المسلسلات الاسيوية',
+      path: '\\\\192.168.50.233\\sa7-05\\SA7\\المسلسلات الاسيوية',
+      siblingLibrary: 'الأفلام الهندية',
+      hint: { kind: 'library', library: 'الأفلام الهندية' },
+      link: { library: null, choose: true, near: ['الأفلام الهندية'], refused: null },
     }),
     folder({ id: 5, name: '2019', path: `${HINDI}\\2019`, status: 'known', origin: 'baseline' }),
   ],
@@ -77,6 +86,9 @@ const LINK_PROOF: LinkProof = {
     { id: 'abc123', name: 'مسلسل جديد', kind: 'series' },
     { id: 'def456', name: 'مسلسل آخر', kind: 'series' },
   ],
+  each: null,
+  notAdded: [],
+  plan: 'already',
   visible: true,
 };
 const op = (o: Partial<NasOp>): NasOp => ({
@@ -184,25 +196,57 @@ describe('the button on a folder', () => {
     await waitFor(() => expect(changes()).toEqual([{ method: 'POST', url: '/api/admin/nas-folders/1/link', body: {} }]));
   });
 
-  it('no suggestion: the person chooses among the libraries that exist, and the button waits for the choice', async () => {
+  it('no suggestion: the person chooses among every library, each with what it holds, and the button waits for the choice', async () => {
     await open();
     const c = within(card('قسم جديد'));
     const button = c.getByRole('button', { name: 'ربط ومزامنة: قسم جديد' }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
-    const select = c.getByLabelText('لا مكتبة مقترحة له. اختر مكتبته:') as HTMLSelectElement;
-    expect([...select.options].map((o) => o.text)).toEqual(['اختر…', 'المسلسلات الهندية', 'الأفلام الهندية', 'الأفلام التركية']);
+    const select = c.getByLabelText('مكتبته:') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.text)).toEqual(['اختر…', 'المسلسلات الهندية (مسلسلات)', 'الأفلام الهندية (أفلام)', 'الأفلام التركية (أفلام)']);
+    expect(select.querySelectorAll('optgroup')).toHaveLength(0);
     fireEvent.change(select, { target: { value: 'الأفلام الهندية' } });
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
     expect(c.getByRole('group').textContent).toContain('إلى مكتبة «الأفلام الهندية»');
+    expect(c.getByRole('group').textContent).not.toContain('تنبيه');
+    expect(c.getByRole('group').textContent, 'a library of films').not.toContain('مجلد سنة');
     fireEvent.click(c.getByRole('button', { name: 'تأكيد الربط' }));
     await waitFor(() => expect(changes()).toEqual([{ method: 'POST', url: '/api/admin/nas-folders/2/link', body: { library: 'الأفلام الهندية' } }]));
   });
 
-  it('folders beside it in two libraries: the choice is between those two only', async () => {
+  it('ق-05.11: neighbours of two libraries: both come first under their own heading, and every other library is still there', async () => {
     await open();
-    const select = within(card('افلام جديدة')).getByLabelText('بجانبه مجلدات أكثر من مكتبة. اختر مكتبته:') as HTMLSelectElement;
-    expect([...select.options].map((o) => o.text)).toEqual(['اختر…', 'الأفلام التركية', 'الأفلام الهندية']);
+    expect(within(card('افلام جديدة')).getByText(/بجانبه مجلدات أكثر من مكتبة \(الأفلام التركية، الأفلام الهندية\)/)).toBeTruthy();
+    const select = within(card('افلام جديدة')).getByLabelText('مكتبته:') as HTMLSelectElement;
+    const groups = [...select.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.text)]);
+    expect(groups).toEqual([
+      ['مكتبات المجلدات المجاورة', ['الأفلام الهندية (أفلام)', 'الأفلام التركية (أفلام)']],
+      ['كل المكتبات الأخرى', ['المسلسلات الهندية (مسلسلات)']],
+    ]);
+    // two neighbours: none is chosen for the person
+    expect(select.value).toBe('');
+  });
+
+  it('ق-05.11: one neighbour is offered already chosen, and another library can be taken instead, with a warning before the confirmation', async () => {
+    await open();
+    const c = within(card('المسلسلات الاسيوية'));
+    const select = c.getByLabelText('مكتبته:') as HTMLSelectElement;
+    expect(select.value).toBe('الأفلام الهندية');
+    // the neighbour as it is: no warning
+    fireEvent.click(c.getByRole('button', { name: 'ربط ومزامنة: المسلسلات الاسيوية' }));
+    expect(c.getByRole('group').textContent).not.toContain('تنبيه');
+    fireEvent.click(c.getByRole('button', { name: 'إلغاء' }));
+    // a library that is not beside it (the list is drawn again after the confirmation closes)
+    fireEvent.change(c.getByLabelText('مكتبته:'), { target: { value: 'المسلسلات الهندية' } });
+    fireEvent.click(c.getByRole('button', { name: 'ربط ومزامنة: المسلسلات الاسيوية' }));
+    const confirm = c.getByRole('group', { name: 'تأكيد ربط المسلسلات الاسيوية' });
+    expect(confirm.textContent).toContain('إلى مكتبة «المسلسلات الهندية» ويُسجَّل في خطة المكتبات');
+    expect(confirm.textContent).toContain('تنبيه: المجلدات التي بجانبه تتبع «الأفلام الهندية»، لا «المسلسلات الهندية».');
+    // a library of series: what happens to a folder of year folders is said before the confirmation
+    expect(confirm.textContent).toContain('أُضيف كل مجلد سنة وحده');
+    expect(changes()).toEqual([]);
+    fireEvent.click(within(confirm).getByRole('button', { name: 'تأكيد الربط' }));
+    await waitFor(() => expect(changes()).toEqual([{ method: 'POST', url: '/api/admin/nas-folders/6/link', body: { library: 'المسلسلات الهندية' } }]));
   });
 
   it('a folder the plan leaves out has no button, and says why; a known folder has the button in its row', async () => {
@@ -301,6 +345,32 @@ describe('while it runs, and the proof', () => {
     expect(last.getByText('وغيرها: 23.')).toBeTruthy();
     expect(last.getByText(/احتاج الأمر فحص كل المكتبات/)).toBeTruthy();
     expect(last.getByText(/القسم غير ظاهر للمشتركين بعد/)).toBeTruthy();
+  });
+
+  it('ق-05.12 and ق-05.13: year folders added one by one are named, one that Jellyfin did not add too, and what the plan was told', async () => {
+    const years: LinkProof = { ...LINK_PROOF, added: false, each: ['2023', '2024', '2026'], notAdded: ['2024'], plan: 'recorded', portalFiles: 8, missingCount: 4, missing: ['2024/م/1.mkv'] };
+    const failed: LinkProof = { ...LINK_PROOF, plan: 'failed' };
+    data = {
+      ...data,
+      linking: {
+        libraries: LIBRARIES,
+        running: null,
+        recent: [
+          op({ id: 11, status: 'partial', step: 'done', message: 'ظهر 8 من 12 ملف (الأعمال: 2)، لكن Jellyfin لم يُضف: «2024».', result: years, finishedAt: '2026-12-06T09:00:00.000Z' }),
+          op({ id: 10, status: 'partial', step: 'done', message: 'x', result: failed, finishedAt: '2026-12-06T08:00:00.000Z' }),
+          // an operation kept from before these fields existed
+          op({ id: 9, status: 'ok', step: 'done', message: 'y', result: { ...LINK_PROOF, each: undefined, notAdded: undefined, plan: undefined }, finishedAt: '2026-12-06T02:03:00.000Z' }),
+        ],
+      },
+    };
+    await open();
+    const last = within(await screen.findByRole('region', { name: 'آخر العمليات' }));
+    expect(last.getByText(/المجلد فيه مجلدات سنوات، فأُضيف كل مجلد منها مساراً في مكتبة «المسلسلات الهندية»/).textContent).toContain('2023، 2026');
+    expect(last.getByText(/لم يُضف:/, { selector: 'span' }).textContent).toBe('لم يُضف: 2024.');
+    expect(last.getByText('سُجّل في خطة المكتبات: ما يوضع بجانبه لاحقاً يتبع المكتبة نفسها.')).toBeTruthy();
+    expect(last.getByText('تعذّر تسجيله في خطة المكتبات. أبلغ المدير.')).toBeTruthy();
+    // the old one shows as a plain added path, with no line about the plan
+    expect(last.getAllByText('المسار أُضيف إلى مكتبة «المسلسلات الهندية» في Jellyfin.')).toHaveLength(2);
   });
 
   it('a link that showed nothing is said plainly', async () => {

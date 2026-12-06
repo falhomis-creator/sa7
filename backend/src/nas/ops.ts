@@ -21,6 +21,7 @@ import { AppError } from '../lib/errors.js';
 import type { JellyfinClient } from '../jellyfin/client.js';
 import type { VirtualFolderInfo } from '../jellyfin/types.js';
 import { holdsSeasonsDirectly, numberedTwins, related, samePath, seasonNamedFolders, sharedFolders, type LibrariesLock } from '../libraries/guards.js';
+import type { AddedEntry } from '../libraries/added.js';
 import { SKIP_DIR, mediaKind, nasKey, type ListDir } from './watch.js';
 
 export type OpKind = 'link' | 'sync';
@@ -48,6 +49,15 @@ export interface LinkProof {
   missing: string[];
   titleCount: number;
   titles: TitleRef[];
+  /**
+   * ق-05.12: the folders inside it that were added one by one (a folder of year folders given to a
+   * series library); null: the folder itself was added.
+   */
+  each: string[] | null;
+  /** Of those, the ones Jellyfin does not list after the add. */
+  notAdded: string[];
+  /** ق-05.13: 'recorded' in data\libraries-added.json, 'already' named by the plan, 'failed' to write; null: this backend keeps no such file. */
+  plan: 'recorded' | 'already' | 'failed' | null;
   /** false: the library's section is not shown to subscribers (waiting for the owner, or hidden). */
   visible: boolean;
 }
@@ -123,30 +133,43 @@ export async function countMedia(list: ListDir, dir: string, sep: string, want: 
 
 // ------------------------------------------------------------------ what may be linked where
 
-export type PlanHint = { kind: 'batch'; library: string } | { kind: 'excepted'; library: string } | { kind: 'library'; library: string } | { kind: 'plan' };
+export type PlanHint = { kind: 'batch'; library: string } | { kind: 'added'; library: string } | { kind: 'excepted'; library: string } | { kind: 'library'; library: string } | { kind: 'plan' };
 export interface LinkTarget {
-  /** The one library this folder may go to; null: the person chooses. */
+  /** Decided by the plan: the one library this folder goes to. null: the person chooses among every library that exists. */
   library: string | null;
-  /** The choice is among these only (the folders beside it are in several libraries); null: among all that exist. */
-  among: string[] | null;
+  /** The libraries of the folders beside it: shown first and marked, never binding (the owner, 2026-12-06). */
+  near: string[];
   /** Arabic: why this folder is not linked from the panel at all. */
   refused: string | null;
 }
 /**
- * The owner's rule (2026-12-06): when the plan of batches or the folders beside it name a library,
- * that library is the only choice, so that nobody puts a series into a library of films by mistake.
+ * Where a folder may go (ق-05.4 as the owner changed it on 2026-12-06, ق-05.11):
+ *   - the plan names its library (a batch, or a folder added from the panel before): that one only;
+ *   - otherwise any library that exists. The folders beside it only suggest: a folder of Asian
+ *     series can lie beside the folders of five other libraries.
  */
 export function linkTarget(hint: PlanHint, pathKey: string): LinkTarget {
   // "sa7-08" alone: a whole share with no library in it. A library takes a folder, never a share.
-  if (!pathKey.includes('/')) return { library: null, among: null, refused: 'هذه مشاركة كاملة وليست مجلداً. أبلغ المدير ليحدد أي مجلداتها يصير مكتبة.' };
-  if (hint.kind === 'excepted') return { library: null, among: null, refused: 'خطة المكتبات تستثني هذا المجلد باسمه؛ يُرتَّب على الـ NAS أولاً.' };
-  if (hint.kind === 'plan') return { library: null, among: null, refused: null };
-  if (hint.kind === 'library') {
-    // nas_folders.sibling_library names every library of the folders beside it, with the Arabic comma
-    const names = hint.library.split('،').map((n) => n.trim()).filter(Boolean);
-    if (names.length > 1) return { library: null, among: names, refused: null };
-  }
-  return { library: hint.library, among: null, refused: null };
+  if (!pathKey.includes('/')) return { library: null, near: [], refused: 'هذه مشاركة كاملة وليست مجلداً. أبلغ المدير ليحدد أي مجلداتها يصير مكتبة.' };
+  if (hint.kind === 'excepted') return { library: null, near: [], refused: 'خطة المكتبات تستثني هذا المجلد باسمه؛ يُرتَّب على الـ NAS أولاً.' };
+  if (hint.kind === 'plan') return { library: null, near: [], refused: null };
+  // nas_folders.sibling_library names every library of the folders beside it, with the Arabic comma
+  if (hint.kind === 'library') return { library: null, near: hint.library.split('،').map((n) => n.trim()).filter(Boolean), refused: null };
+  return { library: hint.library, near: [], refused: null };
+}
+
+/** Folders named as a year: "2023", "٢٠٢٤". */
+export function yearNamedFolders(names: readonly string[]): string[] {
+  return names.filter((n) => /^(?:19|20)\d{2}$/.test(String(n).trim().replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))));
+}
+/**
+ * ق-05.12: a folder of year folders. Given whole to a series library, Jellyfin would show "2023"
+ * and "2024" as two series; each folder inside it is a path of the library instead (what the plan
+ * writes as {each}). True when half of its folders or more are years.
+ */
+export function holdsYearsDirectly(names: readonly string[]): boolean {
+  const years = yearNamedFolders(names).length;
+  return years > 0 && years * 2 >= names.length;
 }
 
 // ------------------------------------------------------------------ the operations
@@ -168,6 +191,8 @@ export interface OpsOptions {
   list: ListDir;
   /** What the plan of batches says about a folder (admin/nasFolders.ts). */
   hintFor: (pathKey: string, siblingLibrary: string | null) => PlanHint;
+  /** ق-05.13: writes what was added into data\libraries-added.json (libraries/added.ts); throws when it cannot. */
+  recordAdded?: (entry: AddedEntry) => void;
   now?: () => number;
   log?: { info: (s: string) => void; warn: (s: string) => void };
   limits?: { link?: CountLimits; quick?: CountLimits; notShown?: CountLimits };
@@ -384,16 +409,14 @@ export class NasOps {
     if (!folder) throw new AppError('NOT_FOUND', { message: 'لم نجد هذا المجلد. أعد «فحص المجلدات الجديدة الآن».' });
     if (folder.status === 'ignored') throw refuse('هذا المجلد متجاهَل. ألغِ تجاهله أولاً إن أردت ربطه.');
 
-    const target = linkTarget(this.o.hintFor(folder.path_key, folder.sibling_library), folder.path_key);
+    const hint = this.o.hintFor(folder.path_key, folder.sibling_library);
+    const target = linkTarget(hint, folder.path_key);
     if (target.refused) throw refuse(`لا يُربط من اللوحة: ${target.refused}`);
     if (target.library !== null && library !== undefined && library !== target.library) {
       throw new AppError('VALIDATION', { message: `هذا المجلد يُربط بمكتبة «${target.library}» وحدها.`, details: { library: target.library } });
     }
     const name = target.library ?? library;
     if (!name) throw new AppError('VALIDATION', { message: 'اختر المكتبة التي يتبعها هذا المجلد.', details: { library: 'required' } });
-    if (target.among && !target.among.includes(name)) {
-      throw new AppError('VALIDATION', { message: `هذا المجلد يُربط بإحدى المكتبات المجاورة له: ${target.among.map((n) => `«${n}»`).join(' أو ')}.`, details: { library: target.among } });
-    }
 
     const twin = numberedTwins(libs)[0];
     if (twin) throw refuse(`في Jellyfin مكتبة مكررة («${twin.twin}»). تُزال أولاً من السيرفر (jf-twins.mjs)، ثم يُعاد الربط.`);
@@ -428,7 +451,28 @@ export class NasOps {
       );
     }
     const want = wantOf(section.kind);
-    const some = await countMedia(this.o.list, folder.path, this.sep, want, this.o.limits?.quick ?? QUICK_COUNT, 0, this.now);
+    const quick = this.o.limits?.quick ?? QUICK_COUNT;
+    // ق-05.12: a folder of year folders goes to a series library folder by folder
+    let each: string[] | null = null;
+    if (lib.CollectionType === 'tvshows' && holdsYearsDirectly(dirs)) {
+      each = [];
+      for (const name of dirs) {
+        const at = `${folder.path}${this.sep}${name}`;
+        let own;
+        try {
+          own = (await this.o.list(at)).filter((e) => e.dir && !SKIP_DIR.test(e.name)).map((e) => e.name);
+        } catch {
+          throw refuse(`تعذّرت قراءة المجلد «${name}» داخله على الـ NAS الآن. أعد المحاولة.`);
+        }
+        if ((await countMedia(this.o.list, at, this.sep, want, quick, 0, this.now)).files === 0) continue;
+        if (holdsSeasonsDirectly(own)) {
+          throw refuse(`هذا المجلد فيه مجلدات سنوات، ومعها «${name}» وفيه مواسم مسلسل مباشرة. انقل «${name}» إلى داخل مجلد سنته (من File Station)، ثم اضغط «ربط ومزامنة» مرة أخرى.`);
+        }
+        each.push(name);
+      }
+      if (each.length === 0) throw refuse('لا ملفات فيديو في هذا المجلد تقرؤها هذه المكتبة.');
+    }
+    const some = await countMedia(this.o.list, folder.path, this.sep, want, quick, 0, this.now);
     if (some.files === 0) throw refuse(want === 'audio' ? 'لا ملفات صوت في هذا المجلد تقرؤها هذه المكتبة.' : 'لا ملفات فيديو في هذا المجلد تقرؤها هذه المكتبة.');
 
     let readable: boolean;
@@ -441,7 +485,8 @@ export class NasOps {
 
     const opId = this.begin('link', { folderId: Number(folder.id), path: folder.path, library: name, sectionId: Number(section.id), step: 'add', admin });
     this.o.log?.info(`NAS operation #${opId}: link ${folder.path} to "${name}" (by ${admin ?? '?'})`);
-    this.done = this.runLink(opId, { id: Number(folder.id), path: folder.path, key: folder.path_key }, name, section)
+    const inPlan = hint.kind === 'batch' || hint.kind === 'added';
+    this.done = this.runLink(opId, { id: Number(folder.id), path: folder.path, key: folder.path_key }, name, section, { each, inPlan, admin })
       .catch((e: unknown) => this.end(opId, 'failed', `حدث خطأ غير متوقع: ${text(e)}`, null))
       .finally(() => {
         this.o.lock.release();
@@ -451,45 +496,72 @@ export class NasOps {
     return { opId };
   }
 
-  private async runLink(opId: number, folder: { id: number; path: string; key: string }, library: string, section: Section): Promise<void> {
+  private async runLink(
+    opId: number,
+    folder: { id: number; path: string; key: string },
+    library: string,
+    section: Section,
+    how: { each: string[] | null; inPlan: boolean; admin: string | null },
+  ): Promise<void> {
     const { db, jf } = this.o;
+    const wanted = how.each ? how.each.map((name) => ({ name, path: `${folder.path}${this.sep}${name}` })) : [{ name: '', path: folder.path }];
     let addError: string | null = null;
-    try {
-      await jf.addLibraryPath(library, folder.path);
-    } catch (e) {
-      addError = text(e);
+    for (const w of wanted) {
+      try {
+        await jf.addLibraryPath(library, w.path);
+      } catch (e) {
+        addError ??= text(e);
+      }
     }
-    // Whatever the answer was, look: a slow Jellyfin may have added the folder after its answer timed out.
-    let added = false;
+    // Whatever the answers were, look: a slow Jellyfin may have added a folder after its answer timed out.
+    let listed = new Set<string>();
     try {
       const now = (await jf.virtualFolders()).find((l) => l.Name === library);
-      added = (now?.Locations ?? []).some((loc) => samePath(loc) === samePath(folder.path));
+      listed = new Set((now?.Locations ?? []).map(samePath));
     } catch {
       // not seen: nothing below is done on a guess
     }
-    if (!added) {
+    const notAdded = wanted.filter((w) => !listed.has(samePath(w.path))).map((w) => w.name);
+    if (notAdded.length === wanted.length) {
       return this.end(opId, 'failed', addError ? `Jellyfin رفض إضافة المسار: ${addError}` : 'Jellyfin قبل الطلب لكنه لا يُظهر المسار بين مسارات المكتبة. لم يُفحص شيء.', null);
     }
     // it is a library's folder now: no longer "unlinked", whatever the scan says next
     db.prepare('UPDATE nas_folders SET gone_at = ? WHERE id = ? AND gone_at IS NULL').run(this.nowS(), folder.id);
+    // ق-05.13: the plan learns of it, so that the audit and the next folder beside it know its library
+    let plan: LinkProof['plan'] = how.inPlan ? 'already' : null;
+    if (!how.inPlan && this.o.recordAdded) {
+      try {
+        this.o.recordAdded({ library, path: this.planPath(folder.path), each: how.each !== null, at: new Date(this.now()).toISOString(), by: how.admin });
+        plan = 'recorded';
+      } catch (e) {
+        plan = 'failed';
+        this.o.log?.warn(`NAS operation #${opId}: the added folder could not be written to the plan's file: ${text(e)}`);
+      }
+    }
+    const extra = { each: how.each, notAdded, plan };
 
     this.step(opId, 'scan');
     let problem = await this.scanAndSync(Number(section.id));
     this.step(opId, 'verify');
-    let proof = await this.linkProof(folder, section, 'library');
+    let proof = await this.linkProof(folder, section, 'library', extra);
     if (proof.nasFiles > 0 && proof.portalFiles === 0) {
       // the library's own scan read nothing of the folder: Jellyfin opens a new folder at a scan of everything
       this.step(opId, 'scan_all');
       problem = await this.scanAndSync(null);
       this.step(opId, 'verify');
-      proof = await this.linkProof(folder, section, 'all');
+      proof = await this.linkProof(folder, section, 'all', extra);
     }
     const count = `${proof.portalFiles} من ${proof.nasFiles}${proof.nasCounted ? '' : '+'} ملف`;
     if (proof.portalFiles === 0) return this.end(opId, 'failed', `أُضيف المسار، لكن لم يظهر منه شيء في البوابة (${count}).${problem ? ` ${problem}` : ''}`, proof);
-    if (proof.missingCount > 0 || !proof.nasCounted || problem) {
-      return this.end(opId, 'partial', `أُضيف المسار وظهر ${count} (الأعمال: ${proof.titleCount}).${problem ? ` ${problem}` : proof.missingCount ? ' بعض الملفات لم يظهر.' : ''}`, proof);
+    const what = proof.each ? `أُضيفت مجلداته (${proof.each.join('، ')})` : 'أُضيف المسار';
+    const unwritten = proof.plan === 'failed' ? ' تعذّر تسجيل المسار في خطة المكتبات؛ أبلغ المدير.' : '';
+    if (proof.notAdded.length > 0) {
+      return this.end(opId, 'partial', `ظهر ${count} (الأعمال: ${proof.titleCount})، لكن Jellyfin لم يُضف: ${proof.notAdded.map((n) => `«${n}»`).join('، ')}.${problem ? ` ${problem}` : ''}${unwritten}`, proof);
     }
-    return this.end(opId, 'ok', `تم: أُضيف المسار وظهر ${count} (الأعمال: ${proof.titleCount}).${proof.visible ? '' : ' القسم غير ظاهر للمشتركين بعد: فعّله من «الأقسام».'}`, proof);
+    if (proof.missingCount > 0 || !proof.nasCounted || problem || unwritten) {
+      return this.end(opId, 'partial', `${what} وظهر ${count} (الأعمال: ${proof.titleCount}).${problem ? ` ${problem}` : proof.missingCount ? ' بعض الملفات لم يظهر.' : ''}${unwritten}`, proof);
+    }
+    return this.end(opId, 'ok', `تم: ${what} وظهر ${count} (الأعمال: ${proof.titleCount}).${proof.visible ? '' : ' القسم غير ظاهر للمشتركين بعد: فعّله من «الأقسام».'}`, proof);
   }
 
   /** The files and titles of a section, by the key of each file's path. */
@@ -512,21 +584,20 @@ export class NasOps {
     return rows.map((r) => ({ id: r.jf_id, name: r.name, kind: r.kind }));
   }
 
-  private async linkProof(folder: { path: string; key: string }, section: Section, scan: 'library' | 'all'): Promise<LinkProof> {
+  /** "share/folder/folder" below the NAS, with the folder's own letters: how the plan writes a path. */
+  private planPath(full: string): string {
+    return full.slice(this.o.nasRoot.length).split(/[\\/]+/).filter(Boolean).join('/');
+  }
+
+  private async linkProof(folder: { path: string; key: string }, section: Section, scan: 'library' | 'all', extra: Pick<LinkProof, 'each' | 'notAdded' | 'plan'>): Promise<LinkProof> {
     const nas = await countMedia(this.o.list, folder.path, this.sep, wantOf(section.kind), this.o.limits?.link ?? LINK_COUNT, 20_000, this.now);
     const under = this.sectionFiles(Number(section.id)).filter((f) => f.key.startsWith(`${folder.key}/`));
     const have = new Set(under.map((f) => f.key));
     const missing = nas.names.filter((rel) => !have.has(`${folder.key}/${rel.normalize('NFC').toLowerCase()}`));
     const titleIds = [...new Set(under.map((f) => f.titleId))];
-    let added = true;
-    try {
-      const lib = (await this.o.jf.virtualFolders()).find((l) => hex(l.ItemId) === section.jf_id);
-      added = (lib?.Locations ?? []).some((loc) => samePath(loc) === samePath(folder.path));
-    } catch {
-      // it was seen there just after the add
-    }
     return {
-      added,
+      added: extra.notAdded.length === 0,
+      ...extra,
       scan,
       nasFiles: nas.files,
       nasCounted: nas.complete,

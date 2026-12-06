@@ -10,6 +10,7 @@ import { batchCommand, hintFor, MAX_FOLDERS, planEntries, planReader } from '../
 import { buildApp } from '../../src/app.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
+import { readAdded, recordAdded } from '../../src/libraries/added.js';
 import { LibrariesLock } from '../../src/libraries/guards.js';
 import { NasOps } from '../../src/nas/ops.js';
 import { NasWatcher, type DirEntry } from '../../src/nas/watch.js';
@@ -348,6 +349,7 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
   let locations: string[];
   let scans: (number | null)[];
   let jfBusy: boolean;
+  let addedFile: string;
 
   beforeEach(async () => {
     locations = [`//nas/${HINDI}/2020`];
@@ -385,9 +387,21 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
         return { runId };
       },
     };
-    const read = planReader(planFile);
-    ops = new NasOps({ db, jf, scanner, lock: new LibrariesLock(path.join(dir, 'logs', 'verify', 'jf-libraries.lock')), nasRoot: '//nas', sep: '/', list, hintFor: (key, sibling) => hintFor(read(), key, sibling), now: () => NOW });
-    app2 = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => NOW }, nasWatch: { watcher, planFile, ops } });
+    addedFile = path.join(dir, 'data', 'libraries-added.json');
+    const read = planReader(planFile, addedFile);
+    ops = new NasOps({
+      db,
+      jf,
+      scanner,
+      lock: new LibrariesLock(path.join(dir, 'logs', 'verify', 'jf-libraries.lock')),
+      nasRoot: '//nas',
+      sep: '/',
+      list,
+      hintFor: (key, sibling) => hintFor(read(), key, sibling),
+      recordAdded: (entry) => void recordAdded(addedFile, entry),
+      now: () => NOW,
+    });
+    app2 = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => NOW }, nasWatch: { watcher, planFile, addedFile, ops } });
     const r = await app2.inject({ method: 'POST', url: '/api/admin/login', remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { username: 'fares', password: PW } });
     cookie2 = String(r.headers['set-cookie']).split(';')[0] as string;
   });
@@ -411,15 +425,18 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
     hindi()['قسم الجوال'] = { 'b.mp4': 1 };
     (tree['sa7-08'] as Tree)['قسم جديد'] = { ف: { 'a.mkv': 1 } };
     ((tree['sa7-08'] as Tree)['المسلسلات العربية'] as Tree)['الهيبة'] = { S1: { 'a.mkv': 1 } };
+    (tree['sa7-08'] as Tree)['بجانب العربية'] = { ف: { 'a.mkv': 1 } };
     await look();
+    db.prepare("UPDATE nas_folders SET sibling_library = 'المسلسلات العربية' WHERE name = 'بجانب العربية'").run();
     const p = (await call2('GET', '/api/admin/nas-folders')).json();
     expect(p.linking).toEqual({ libraries: [{ sectionId: 1, name: 'المسلسلات الهندية', kind: 'series' }], running: null, recent: [] });
     const links = Object.fromEntries((p.folders as { name: string; link: unknown }[]).map((f) => [f.name, f.link]));
     expect(links).toEqual({
-      2027: { library: 'المسلسلات الهندية', choose: false, among: null, refused: null }, // the plan's batch names it
-      'قسم جديد': { library: null, choose: true, among: null, refused: null }, // nothing near it is in a library
-      الهيبة: { library: null, choose: false, among: null, refused: expect.stringContaining('تستثني') }, // left out by the plan, by name
-      'قسم الجوال': { library: null, choose: false, among: null, refused: 'متجاهَل: ألغِ التجاهل أولاً.' },
+      2027: { library: 'المسلسلات الهندية', choose: false, near: [], refused: null }, // the plan's batch names it
+      'قسم جديد': { library: null, choose: true, near: [], refused: null }, // nothing near it is in a library
+      'بجانب العربية': { library: null, choose: true, near: ['المسلسلات العربية'], refused: null }, // a neighbour suggests, and does not bind
+      الهيبة: { library: null, choose: false, near: [], refused: expect.stringContaining('تستثني') }, // left out by the plan, by name
+      'قسم الجوال': { library: null, choose: false, near: [], refused: 'متجاهَل: ألغِ التجاهل أولاً.' },
     });
   });
 
@@ -486,6 +503,49 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
     expect((await call2('GET', '/api/admin/nas-folders/ops/x')).statusCode).toBe(404);
     expect(locations, 'nothing was added').toEqual([`//nas/${HINDI}/2020`]);
     expect(db.prepare('SELECT count(*) AS n FROM nas_ops').get()).toEqual({ n: 0 });
+  });
+
+  it('ق-05.11 to ق-05.13: a folder of year folders, beside other libraries, goes to the chosen library year by year; the plan learns it, and next year\'s folder then has its library decided', async () => {
+    db.prepare("INSERT INTO nas_shares (share, baseline_at) VALUES ('sa7-04', 1), ('sa7-08', 1)").run();
+    // beside the Arabic series (not its library), a folder of Hindi series by year
+    (tree['sa7-08'] as Tree)['هندي جديد'] = { 2025: { م: { 'e1.mkv': 1 } }, 2026: { ن: { 'e1.mkv': 1, 'e2.mkv': 1 } } };
+    await look();
+    db.prepare("UPDATE nas_folders SET sibling_library = 'المسلسلات العربية' WHERE name = 'هندي جديد'").run();
+    const id = await folderId('هندي جديد');
+    expect((await call2('GET', '/api/admin/nas-folders')).json().folders.find((f: { id: number }) => f.id === id).link).toEqual({ library: null, choose: true, near: ['المسلسلات العربية'], refused: null });
+    // no library chosen: nothing is guessed from the neighbours
+    const none = await call2('POST', `/api/admin/nas-folders/${id}/link`, {});
+    expect(none.statusCode).toBe(422);
+    expect(none.json().error.message).toBe('اختر المكتبة التي يتبعها هذا المجلد.');
+
+    const r = await call2('POST', `/api/admin/nas-folders/${id}/link`, { library: 'المسلسلات الهندية' });
+    expect(r.statusCode).toBe(202);
+    await ops.done;
+    expect(locations).toEqual([`//nas/${HINDI}/2020`, '//nas/sa7-08/هندي جديد/2025', '//nas/sa7-08/هندي جديد/2026']);
+    const op = (await call2('GET', `/api/admin/nas-folders/ops/${r.json().opId}`)).json();
+    expect(op).toMatchObject({ status: 'ok', message: 'تم: أُضيفت مجلداته (2025، 2026) وظهر 3 من 3 ملف (الأعمال: 2).', result: { each: ['2025', '2026'], notAdded: [], plan: 'recorded', added: true } });
+    // the plan's companion file, as the audit and the panel read it
+    expect(readAdded(addedFile)).toEqual([{ library: 'المسلسلات الهندية', path: 'sa7-08/هندي جديد', each: true, at: new Date(NOW).toISOString(), by: 'fares' }]);
+    expect(JSON.parse(readFileSync(addedFile, 'utf8')).about).toContain('libraries plan');
+
+    // next year: "2027" put inside it is found by the look, and the plan (through the file) decides its library
+    ((tree['sa7-08'] as Tree)['هندي جديد'] as Tree)['2027'] = { ج: { 'e1.mkv': 1 } };
+    watcher = new NasWatcher({ db, jf: { hasAdminKey: true, virtualFolders: async () => [{ Name: 'المسلسلات الهندية', Locations: locations }, { Name: 'المسلسلات العربية', Locations: ['//nas/sa7-08/المسلسلات العربية/2024'] }] }, nasRoot: '//nas', sep: '/', list, now: () => NOW });
+    watcher.start('admin');
+    for (let i = 0; i < 200 && watcher.running; i++) await new Promise((resolve) => setImmediate(resolve));
+    const next = db.prepare("SELECT id, path_key, sibling_library FROM nas_folders WHERE name = '2027' AND gone_at IS NULL").get() as { id: number; path_key: string; sibling_library: string | null };
+    expect(next.path_key).toBe('sa7-08/هندي جديد/2027');
+    const page = (await call2('GET', '/api/admin/nas-folders')).json();
+    const f = page.folders.find((x: { id: number }) => x.id === Number(next.id));
+    expect(f.hint).toEqual({ kind: 'added', library: 'المسلسلات الهندية' });
+    expect(f.link).toEqual({ library: 'المسلسلات الهندية', choose: false, near: [], refused: null });
+    // and it is linked with no choice, as one path; the plan is not written twice
+    const again = await call2('POST', `/api/admin/nas-folders/${next.id}/link`, {});
+    expect(again.statusCode).toBe(202);
+    await ops.done;
+    expect(locations).toContain('//nas/sa7-08/هندي جديد/2027');
+    expect((await call2('GET', `/api/admin/nas-folders/ops/${again.json().opId}`)).json().result).toMatchObject({ each: null, plan: 'already' });
+    expect(readAdded(addedFile)).toHaveLength(1);
   });
 
   it('POST .../sync: one library or all; a section that is not there is 404; an odd body is 422', async () => {

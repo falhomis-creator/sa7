@@ -29,6 +29,7 @@ beforeEach(() => {
   db.close();
   writeFileSync(path.join(dir, 'portal/.env'), 'SA7_GRANT_SECRET=x\n');
   writeFileSync(path.join(dir, 'portal/data/maintenance.html'), '<p>صيانة</p>');
+  writeFileSync(path.join(dir, 'portal/data/libraries-added.json'), '{"added":[]}'); // decision ق-05.13
   writeFileSync(path.join(dir, 'portal/data/logos/1.png'), 'png');
   reopened = 0;
   reopenCode = 0;
@@ -79,7 +80,7 @@ describe('1. the backup (ل1–ل3)', () => {
     const m = JSON.parse(readFileSync(path.join(b, 'manifest.json'), 'utf8'));
     expect(m).toMatchObject({ createdAt: '2026-12-04T02:30:00.000Z', quickCheck: 'ok' });
     expect(m.schemaVersion).toBeGreaterThanOrEqual(6);
-    expect(m.files.map((f: { path: string }) => f.path)).toEqual(['.env', 'data/logos/1.png', 'data/maintenance.html', 'sa7.db']);
+    expect(m.files.map((f: { path: string }) => f.path)).toEqual(['.env', 'data/libraries-added.json', 'data/logos/1.png', 'data/maintenance.html', 'sa7.db']);
     expect(m.files[0]).toEqual({ path: '.env', bytes: 19, sha256: createHash('sha256').update('SA7_GRANT_SECRET=x\n').digest('hex') });
     expect(m.files.find((f: { path: string }) => f.path === 'sa7.db').bytes).toBe(statSync(path.join(b, 'sa7.db')).size);
     expect(status(lines, 'database backup')).toMatchObject({ status: 'PASS' });
