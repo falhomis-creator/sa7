@@ -78,6 +78,8 @@ export interface BaseItemDto {
   IndexNumberEnd?: number | null;
   ParentIndexNumber?: number | null;
   ChildCount?: number | null;
+  /** Ids at the internet sources ('Tmdb', 'Imdb', …); asked for with the field ProviderIds. */
+  ProviderIds?: Record<string, string> | null;
   ImageTags?: Record<string, string> | null;
   BackdropImageTags?: string[] | null;
   PrimaryImageAspectRatio?: number | null;
@@ -123,4 +125,15 @@ export interface TaskInfo {
   State?: 'Idle' | 'Cancelling' | 'Running';
   CurrentProgressPercentage?: number | null;
   LastExecutionResult?: { EndTimeUtc?: string; Status?: string; ErrorMessage?: string | null } | null;
+}
+
+/** One answer of POST /Items/RemoteSearch/{Series|Movie} (MediaBrowser.Model.Providers.RemoteSearchResult); decision ق-07. */
+export interface RemoteSearchResult {
+  Name?: string | null;
+  ProviderIds?: Record<string, string> | null;
+  ProductionYear?: number | null;
+  PremiereDate?: string | null;
+  ImageUrl?: string | null;
+  SearchProviderName?: string | null;
+  Overview?: string | null;
 }

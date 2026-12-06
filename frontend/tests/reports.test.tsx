@@ -226,7 +226,7 @@ describe('the owner\'s page', () => {
   it('any title, hidden ones too, from the search at the top', async () => {
     found = [{ id: FILM, name: 'الرسالة', kind: 'movie', year: 1976, section: 'أفلام', visible: false }];
     await openAdmin();
-    fireEvent.click(screen.getByText('صحّح عملاً آخر (شارة اللغة أو الإخفاء أو التحميل)'));
+    fireEvent.click(screen.getByText('صحّح عملاً آخر (شارة اللغة أو الإخفاء أو التحميل أو المطابقة)'));
     fireEvent.change(screen.getByRole('textbox', { name: 'اسم العمل' }), { target: { value: 'رسالة' } });
     fireEvent.submit(screen.getByRole('search', { name: 'ابحث عن عمل لتصحيحه' }));
     const res = await screen.findByRole('list', { name: 'نتائج المكتبة' });
@@ -240,7 +240,7 @@ describe('the owner\'s page', () => {
   const openFix = async () => {
     found = [{ id: FILM, name: title.name, kind: title.kind, year: 1976, section: 'أفلام', visible: true }];
     await openAdmin();
-    fireEvent.click(screen.getByText('صحّح عملاً آخر (شارة اللغة أو الإخفاء أو التحميل)'));
+    fireEvent.click(screen.getByText('صحّح عملاً آخر (شارة اللغة أو الإخفاء أو التحميل أو المطابقة)'));
     fireEvent.change(screen.getByRole('textbox', { name: 'اسم العمل' }), { target: { value: 'x' } });
     fireEvent.submit(screen.getByRole('search', { name: 'ابحث عن عمل لتصحيحه' }));
     fireEvent.click(within(await screen.findByRole('list', { name: 'نتائج المكتبة' })).getByRole('button'));

@@ -295,7 +295,8 @@ describe('channels that stopped (T080)', () => {
     );
     const badge = await screen.findByRole('link', { name: 'قنوات توقفت: 2' });
     expect(badge.getAttribute('href')).toBe('/admin/channels');
-    expect(screen.getByText(/قناتان مباشرتان توقفتا/)).toBeTruthy();
+    // the overview is another request than the header's: it is waited for, not expected to be there already
+    expect(await screen.findByText(/قناتان مباشرتان توقفتا/)).toBeTruthy();
   });
 
   it('no badge when none stopped', async () => {

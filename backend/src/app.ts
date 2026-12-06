@@ -29,6 +29,7 @@ import { announcementRoutes } from './community/announcements.js';
 import { reportRoutes } from './community/reports.js';
 import { requestRoutes } from './community/requests.js';
 import { adminTitleRoutes } from './admin/titles.js';
+import { titleMatchRoutes, type TitleMatcher } from './admin/titleMatch.js';
 import { clientHasher } from './lib/clientHash.js';
 import { pickRoutes } from './stats/picks.js';
 import { suggestRoutes } from './stats/suggest.js';
@@ -81,6 +82,8 @@ export interface AppDeps {
   maintenance?: MaintenancePaths;
   /** T073: the library scanner and the catalogue sync behind /api/admin/scan and /sync. */
   scan?: Omit<ScanDeps, 'db'>;
+  /** Decision ق-07: correcting a title's internet identity through Jellyfin. */
+  titleMatch?: TitleMatcher;
   /** Decision ق-02: the look for NAS folders no library holds, behind /api/admin/nas-folders. */
   nasWatch?: Omit<NasFoldersDeps, 'db'>;
   /** T079: the live channels. dataDir holds the logos; liveDirInitial is SA7_LIVE_DIR, used until live.dir is set. */
@@ -173,6 +176,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   requestRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
   reportRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, hash });
   adminTitleRoutes(app, { db: d.db, policy, nasHost, now: d.admin?.now ?? d.stream?.now });
+  if (d.titleMatch) titleMatchRoutes(app, { matcher: d.titleMatch });
   pickRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
   adminGenreRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
   matchRoutes(app, { db: d.db, policy, providers: d.matches?.providers ?? [], now: d.admin?.now ?? d.stream?.now });

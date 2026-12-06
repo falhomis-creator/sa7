@@ -16,6 +16,7 @@ import { ApiError } from '../lib/api';
 import { duration } from '../lib/format';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
 import { TitleDownload, type AdminEpisode, type AdminRate, type TitleDownloadState } from './TitleDownload';
+import { TitleMatch } from './TitleMatch';
 
 export type ReportKind = 'no_audio' | 'subtitles' | 'not_playing' | 'stutter' | 'wrong_file' | 'other';
 export interface ReportItem {
@@ -289,6 +290,7 @@ export function TitleFix({ id, busy, run }: { id: string; busy: boolean; run: Ru
         {t.section.status !== 'active' && <span className="text-xs text-warn">قسمه غير ظاهر للمشتركين أصلاً.</span>}
       </div>
       <TitleDownload id={id} name={t.name} series={t.kind === 'series'} download={t.download} downloadRate={t.downloadRate} episodes={t.episodes} busy={busy} run={run} />
+      {(t.kind === 'series' || t.kind === 'movie') && <TitleMatch id={id} visible={t.visible} />}
       {t.files.length > 0 && (
         <ul className="space-y-0.5 text-xs text-faint" aria-label="ملفاته">
           {t.files.map((f) => (
@@ -314,7 +316,7 @@ function FindTitle({ busy, run }: { busy: boolean; run: Run }) {
   });
   return (
     <details className="rounded-card bg-surface p-3">
-      <summary className="cursor-pointer font-medium">صحّح عملاً آخر (شارة اللغة أو الإخفاء أو التحميل)</summary>
+      <summary className="cursor-pointer font-medium">صحّح عملاً آخر (شارة اللغة أو الإخفاء أو التحميل أو المطابقة)</summary>
       <form
         role="search"
         aria-label="ابحث عن عمل لتصحيحه"

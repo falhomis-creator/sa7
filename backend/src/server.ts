@@ -25,6 +25,7 @@ import { SyncScheduler } from './jellyfin/schedule.js';
 import { CatalogSync } from './jellyfin/sync.js';
 import { hintFor, planReader } from './admin/nasFolders.js';
 import { LibraryScanner } from './admin/scan.js';
+import { TitleMatcher } from './admin/titleMatch.js';
 import { recordAdded } from './libraries/added.js';
 import { LibrariesLock } from './libraries/guards.js';
 import { RemuxManager, scheduleTranscodeCleaning } from './playback/remux.js';
@@ -105,6 +106,7 @@ export async function main(): Promise<FastifyInstance> {
       scan: { scanner, sync },
       // ق-02: the page of unlinked NAS folders; the plan of batches says which batch takes a folder
       nasWatch: { watcher: nasWatcher, planFile, addedFile, ops: nasOps },
+      titleMatch: new TitleMatcher({ db, jf, catalog: sync, log: syncLog }),
       // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
       // T101: "تحديث الآن" on the matches page is the scheduler's own fetch

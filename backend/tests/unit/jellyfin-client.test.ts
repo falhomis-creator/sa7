@@ -97,6 +97,53 @@ describe('authentication', () => {
     await expect(client(fake().impl, { adminKey: null }).reportPathChanged('x')).rejects.toMatchObject({ kind: 'no_admin_key' });
   });
 
+  it('remoteSearch (ق-07): asks the TMDB provider of Jellyfin alone, about that item, with the admin key; by name and year, or by the TMDB number', async () => {
+    const f = fake(json([{ Name: 'تحت الأرض', ProviderIds: { Tmdb: '222' }, ProductionYear: 2026 }]), json(null), json({ not: 'a list' }));
+    const jf = client(f.impl);
+    expect(await jf.remoteSearch('Series', 'abc', { name: 'تحت الأرض', year: 2026 })).toEqual([{ Name: 'تحت الأرض', ProviderIds: { Tmdb: '222' }, ProductionYear: 2026 }]);
+    const c = f.calls[0] as Call;
+    expect([c.method, c.url.pathname, c.url.search]).toEqual(['POST', '/Items/RemoteSearch/Series', '']);
+    expect(c.body).toEqual({ SearchInfo: { Name: 'تحت الأرض', Year: 2026, ProviderIds: {} }, ItemId: 'abc', SearchProviderName: 'TheMovieDb', IncludeDisabledProviders: true });
+    expect(c.headers.Authorization).toContain(`Token="${ADMIN}"`);
+    // by number: no name, no year; an answer that is no list is "nothing found"
+    expect(await jf.remoteSearch('Movie', 'abc', { tmdbId: '900' })).toEqual([]);
+    expect([(f.calls[1] as Call).url.pathname, (f.calls[1] as Call).body]).toEqual(['/Items/RemoteSearch/Movie', { SearchInfo: { ProviderIds: { Tmdb: '900' } }, ItemId: 'abc', SearchProviderName: 'TheMovieDb', IncludeDisabledProviders: true }]);
+    expect(await jf.remoteSearch('Series', 'abc', { name: 'x' })).toEqual([]);
+    await expect(client(fake().impl, { adminKey: null }).remoteSearch('Series', 'abc', { name: 'x' })).rejects.toMatchObject({ kind: 'no_admin_key' });
+  });
+
+  it('applyRemoteMatch (ق-07): one POST to /Items/RemoteSearch/Apply/{id} that replaces the pictures, never sent twice', async () => {
+    const f = fake(new Response(null, { status: 204 }));
+    await client(f.impl).applyRemoteMatch('abc', { tmdbId: '222', name: 'تحت الأرض', year: 2026 });
+    expect(f.calls).toHaveLength(1);
+    const c = f.calls[0] as Call;
+    expect([c.method, c.url.pathname, c.url.search]).toEqual(['POST', '/Items/RemoteSearch/Apply/abc', '?replaceAllImages=true']);
+    expect(c.body).toEqual({ Name: 'تحت الأرض', ProductionYear: 2026, ProviderIds: { Tmdb: '222' }, SearchProviderName: 'TheMovieDb' });
+    expect(c.headers.Authorization).toContain(`Token="${ADMIN}"`);
+    // with no name and no year, only the identity
+    const bare = fake(new Response(null, { status: 204 }));
+    await client(bare.impl).applyRemoteMatch('abc', { tmdbId: '222', name: null, year: null });
+    expect((bare.calls[0] as Call).body).toEqual({ ProviderIds: { Tmdb: '222' }, SearchProviderName: 'TheMovieDb' });
+    // a gateway error is not tried again: the identity may already be on the item
+    const bad = fake(json({}, 502), new Response(null, { status: 204 }));
+    await expect(client(bad.impl).applyRemoteMatch('abc', { tmdbId: '222' })).rejects.toMatchObject({ kind: 'http', status: 502 });
+    expect(bad.calls).toHaveLength(1);
+    await expect(client(fake().impl, { adminKey: null }).applyRemoteMatch('abc', { tmdbId: '222' })).rejects.toMatchObject({ kind: 'no_admin_key' });
+  });
+
+  it('itemAsAdmin (ق-07): one item with the fields asked for, read with the admin key; null when it is not there', async () => {
+    const f = fake(json({ Items: [{ Id: 'abc', ProviderIds: { Tmdb: '111' } }] }), json({ Items: [] }));
+    const jf = client(f.impl);
+    expect(await jf.itemAsAdmin('abc', ['ProviderIds', 'Path'])).toEqual({ Id: 'abc', ProviderIds: { Tmdb: '111' } });
+    const c = f.calls[0] as Call;
+    expect([c.method, c.url.pathname]).toEqual(['GET', '/Items']);
+    expect(c.url.searchParams.get('ids')).toBe('abc');
+    expect(c.url.searchParams.get('fields')).toBe('ProviderIds,Path');
+    expect(c.url.searchParams.get('userId'), 'not through the portal\'s user: the admin key sees every library').toBeNull();
+    expect(c.headers.Authorization).toContain(`Token="${ADMIN}"`);
+    expect(await jf.itemAsAdmin('gone', ['Path'])).toBeNull();
+  });
+
   it('libraryMonitorDelay (ق-05.14): the seconds Jellyfin waits, from its configuration; anything odd is "it does not say"', async () => {
     const f = fake(json({ LibraryMonitorDelay: 60, ServerName: 'x' }));
     expect(await client(f.impl).libraryMonitorDelay()).toBe(60);

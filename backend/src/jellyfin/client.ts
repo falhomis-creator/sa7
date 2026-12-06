@@ -17,6 +17,7 @@ import type {
   MediaSourceInfo,
   PlaybackInfoResponse,
   PublicSystemInfo,
+  RemoteSearchResult,
   TaskInfo,
   VirtualFolderInfo,
 } from './types.js';
@@ -119,6 +120,9 @@ function toQuery(q: Query | undefined): string {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Jellyfin's name for its TMDB provider (TmdbUtils.ProviderName). */
+export const TMDB_PROVIDER = 'TheMovieDb';
 
 export class JellyfinClient {
   readonly base: URL;
@@ -302,6 +306,48 @@ export class JellyfinClient {
       timeoutMs: Math.max(this.timeoutMs, 60_000),
     });
     return r?.Items ?? [];
+  }
+
+  // ---------------------------------------------------------------- a title's internet identity (decision ق-07)
+
+  /** One item as the admin key sees it (its ProviderIds, its folder), or null when Jellyfin does not have it. */
+  async itemAsAdmin(id: string, fields: string[]): Promise<BaseItemDto | null> {
+    const r = await this.json<ItemsResult>('GET', '/Items', { admin: true, query: { ids: [id], fields, enableUserData: false }, timeoutMs: Math.max(this.timeoutMs, 30_000) });
+    return r?.Items?.[0] ?? null;
+  }
+
+  /**
+   * What TMDB offers for a title, asked through Jellyfin (its "Identify" search): by TMDB id when
+   * given, else by name. Jellyfin 10.11.11 passes the year to TMDB for films only; for a series
+   * the year is ours to use on the answers. The answers carry no language.
+   */
+  async remoteSearch(kind: 'Series' | 'Movie', itemId: string, q: { name?: string; year?: number; tmdbId?: string }): Promise<RemoteSearchResult[]> {
+    const r = await this.json<RemoteSearchResult[] | null>('POST', `/Items/RemoteSearch/${kind}`, {
+      admin: true,
+      body: {
+        SearchInfo: { ...(q.name ? { Name: q.name } : {}), ...(q.year ? { Year: q.year } : {}), ProviderIds: q.tmdbId ? { Tmdb: q.tmdbId } : {} },
+        ItemId: itemId,
+        SearchProviderName: TMDB_PROVIDER,
+        IncludeDisabledProviders: true,
+      },
+      timeoutMs: 60_000,
+    });
+    return Array.isArray(r) ? r : [];
+  }
+
+  /**
+   * Gives an item the identity of one TMDB entry and has Jellyfin fetch everything again for it
+   * (name, text, pictures, and for a series its seasons and episodes): POST
+   * /Items/RemoteSearch/Apply/{id}. Jellyfin answers when the refresh has ended (it awaits
+   * RefreshFullItem), which can take minutes for a long series. Sent once.
+   */
+  applyRemoteMatch(itemId: string, pick: { tmdbId: string; name?: string | null; year?: number | null }, timeoutMs = 15 * 60_000): Promise<void> {
+    return this.noBody('POST', `/Items/RemoteSearch/Apply/${encodeURIComponent(itemId)}`, {
+      admin: true,
+      query: { replaceAllImages: true },
+      body: { ...(pick.name ? { Name: pick.name } : {}), ...(pick.year ? { ProductionYear: pick.year } : {}), ProviderIds: { Tmdb: pick.tmdbId }, SearchProviderName: TMDB_PROVIDER },
+      timeoutMs,
+    });
   }
 
   item(id: string): Promise<BaseItemDto> {
