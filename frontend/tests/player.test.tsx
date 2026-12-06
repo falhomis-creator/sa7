@@ -1115,7 +1115,9 @@ describe('T088: an episode goes to VLC with the rest of its season (FR-602, FR-5
     // the subtitles go inside the list
     expect(screen.queryByRole('textbox', { name: 'رابط الترجمة' })).toBeNull();
     expect(opened).toEqual([]);
-    expect(lastEpisode(EP_TITLE)).toBe(ID);
+    // kept by an effect, which may run after the link is already on the page (it did, once, on the
+    // server: deploy of 2026-12-06 19:08)
+    await waitFor(() => expect(lastEpisode(EP_TITLE)).toBe(ID));
   });
 
   it('a film: the file itself, and nothing is kept as an episode', async () => {
