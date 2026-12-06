@@ -279,6 +279,8 @@ function Get-ServiceInfo([string]$Id) {
 }
 
 # Stops a WinSW service and waits. Returns $true when it is stopped (or does not exist).
+# Windows may start it again by itself afterwards (see Stop-Sa7ServiceHeld): use that one when
+# files or the database change while the service is down.
 function Stop-Sa7Service([string]$Id, [int]$Seconds = 60) {
     $s = Get-Service -Name $Id -ErrorAction SilentlyContinue
     if (-not $s) { return $true }
@@ -294,7 +296,88 @@ function Stop-Sa7Service([string]$Id, [int]$Seconds = 60) {
     return ($s.Status -eq 'Stopped')
 }
 
+# Stops a WinSW service, waits, and KEEPS it stopped until Start-Sa7Service: its start type is
+# Disabled meanwhile. Returns $true when it is stopped (or does not exist).
+# Why (SAH-D 2026-12-06, research.md): WinSW 2.12.0 can fail inside its own stop, when the program
+# it wraps exits at once ("Failed to stop service ... The handle is invalid" in <Id>.wrapper.log).
+# Its process then ends without reporting a stop; Windows takes that for a crash and applies
+# <onfailure action="restart">: the service comes back by itself 5 to 60 seconds later, in the
+# middle of a deploy or a rollback. A disabled service cannot be started, by Windows either.
+function Stop-Sa7ServiceHeld([string]$Id, [int]$Seconds = 60) {
+    $s = Get-Service -Name $Id -ErrorAction SilentlyContinue
+    if (-not $s) { return $true }
+    if (-not (Stop-Sa7Service $Id $Seconds)) { return $false }
+    Set-Service -Name $Id -StartupType Disabled
+    # A restart that slipped in before the line above: stop it again, it cannot come back now.
+    Start-Sleep -Milliseconds 500
+    $s.Refresh()
+    if ($s.Status -ne 'Stopped') { return (Stop-Sa7Service $Id $Seconds) }
+    return $true
+}
+
+# Start type back to Automatic when Stop-Sa7ServiceHeld left it Disabled. Never throws.
+function Restore-Sa7ServiceStart([string]$Id) {
+    $c = Get-ServiceInfo $Id
+    if (-not $c -or $c.StartMode -ne 'Disabled') { return }
+    try {
+        Set-Service -Name $Id -StartupType Automatic -ErrorAction Stop
+    } catch {
+        Add-Check 'WARN' "$Id start type" "still Disabled ($($_.Exception.Message)): set it to Automatic in services.msc"
+    }
+}
+
+# $true when WinSW wrote "Failed to stop service" for this service since $Since (see Stop-Sa7ServiceHeld).
+function Test-WinSwStopFault([object]$P, [string]$Id, [datetime]$Since) {
+    $f = Join-Path $P.Logs "services\$Id.wrapper.log"
+    if (-not (Test-Path $f)) { return $false }
+    try {
+        foreach ($l in @(Get-Content -Path $f -Tail 40 -ErrorAction Stop)) {
+            if ($l -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ ERROR - Failed to stop service') {
+                $t = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+                if ($t -ge $Since.AddSeconds(-2)) { return $true }
+            }
+        }
+    } catch {
+        return $false
+    }
+    return $false
+}
+
+# After Stop-Sa7ServiceHeld 'Sa7Backend': '' when the backend is really down, otherwise what is
+# still up (the service again, or a process that holds its port). Waits a few seconds for the port.
+function Wait-BackendDown([int]$Port, [int]$Seconds = 5) {
+    $why = ''
+    for ($i = 0; $i -le $Seconds; $i++) {
+        $why = ''
+        $s = Get-Service -Name 'Sa7Backend' -ErrorAction SilentlyContinue
+        if ($s -and $s.Status -ne 'Stopped') { $why = "the service is $($s.Status) again" }
+        elseif (Test-PortListening $Port) { $why = "port $Port is still held by $(Get-PortOwner $Port)" }
+        if (-not $why) { return '' }
+        if ($i -lt $Seconds) { Start-Sleep -Seconds 1 }
+    }
+    return $why
+}
+
+# The build id that the backend on 127.0.0.1:<Port> gives in X-Sa7-Build (GET /api/health):
+# 7 hex digits, or 'dev'. '' when nothing answers with 200 or the header is missing. Never throws.
+function Get-BackendBuild([int]$Port) {
+    try {
+        $req = [Net.HttpWebRequest]::Create("http://127.0.0.1:$Port/api/health")
+        $req.Timeout = 5000
+        $req.AllowAutoRedirect = $false
+        $req.KeepAlive = $false
+        $res = $req.GetResponse()
+        $b = $res.Headers['X-Sa7-Build']
+        $res.Close()
+        if ($b) { return "$b" }
+        return ''
+    } catch {
+        return ''
+    }
+}
+
 function Start-Sa7Service([string]$Id) {
+    Restore-Sa7ServiceStart $Id
     try {
         Start-Service -Name $Id -ErrorAction Stop
         return $true

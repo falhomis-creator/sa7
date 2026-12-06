@@ -11,9 +11,12 @@
     4. front end built into frontend\dist.new with the same build id, its tests
     5. a release folder releases\<time> for the version being replaced
     6. nginx files from the new code, tested with nginx -t (not loaded yet; the old ones are kept)
-    7. Sa7Backend stops; the database is copied into the release folder, then migrated by the new code
+    7. Sa7Backend stops and is held stopped (start type Disabled until step 9, so that Windows
+       cannot restart it meanwhile); the database is copied into the release folder, then
+       migrated by the new code
     8. switch: the current dist folders move into the release folder, the new ones take their place
-    9. Sa7Backend starts; wait for GET /api/health (up to 45 s)
+    9. Sa7Backend starts; wait for GET /api/health (up to 45 s); the backend that answers must
+       be the new build
    10. nginx -s reload (downloads in progress continue on the old nginx workers)
    11. final check through nginx (home page, health, same build, a poster, a 206 from the NAS);
        a failure runs rollback.ps1 at once. Then only the last 5 release folders are kept.
@@ -54,6 +57,7 @@ Start-Transcript -Path $log -Force | Out-Null
 
 $release = Join-Path $P.Releases $stamp
 $touched = $false
+$held = $false
 $nginxChanged = $false
 $rolledBack = $false
 $newBuild = 'dev'
@@ -86,7 +90,11 @@ try {
         if (-not $svc) { throw "service $id is not registered: run deploy\install.ps1 first" }
         # A service that does not run before the deploy will not run after it either: that is an
         # install problem, and a rollback would not help.
-        if ($svc.Status -ne 'Running') { throw "service $id is not running: fix that first (deploy\verify\service-diagnose.ps1)" }
+        if ($svc.Status -ne 'Running') {
+            $info = Get-ServiceInfo $id
+            if ($info -and $info.StartMode -eq 'Disabled') { throw "service $id is stopped and Disabled: a deploy or a rollback was interrupted. Run deploy\rollback.ps1 (it puts the kept version back and starts the service)" }
+            throw "service $id is not running: fix that first (deploy\verify\service-diagnose.ps1)"
+        }
     }
     $drive = Get-PSDrive -Name $P.Root.Substring(0, 1)
     $freeGb = [math]::Round($drive.Free / 1GB, 1)
@@ -164,10 +172,17 @@ try {
 
     # ------------------------------------------------------------------ 7. database
     # Sa7Backend stops first: the copy is then exact, and no request meets a half-migrated database.
+    # It is held stopped until step 9: on 2026-12-06 WinSW failed inside its stop, Windows started
+    # the old build again 7 seconds later (before the switch), and step 9 took it for the new one.
     # From here on any failure runs rollback.ps1 (it handles every partial state).
     Write-Step '7. Stop Sa7Backend, copy the database, migrate'
     $touched = $true
-    if (-not (Stop-Sa7Service 'Sa7Backend' 30)) { throw 'Sa7Backend did not stop' }
+    $held = $true
+    $stopAt = Get-Date
+    if (-not (Stop-Sa7ServiceHeld 'Sa7Backend' 30)) { throw 'Sa7Backend did not stop' }
+    if (Test-WinSwStopFault $P 'Sa7Backend' $stopAt) { Add-Check 'INFO' 'WinSW failed inside its stop' 'Sa7Backend is held stopped until step 9, so Windows cannot restart it meanwhile' }
+    $up = Wait-BackendDown $BackendPort
+    if ($up) { throw "Sa7Backend is not down: $up" }
     $r = Invoke-NativeCapture 'node' @('--env-file=..\.env', 'dist.new\cli\backup.js', (Join-Path $release 'sa7.db')) $P.Backend
     foreach ($l in $r.Lines) { Write-Host "  $l" }
     if ($r.Code -ne 0) { throw 'database copy failed' }
@@ -182,6 +197,8 @@ try {
 
     # ------------------------------------------------------------------ 8. switch
     Write-Step '8. Switch'
+    $up = Wait-BackendDown $BackendPort 0
+    if ($up) { throw "Sa7Backend came back before the switch: $up" }
     foreach ($pair in @(@($P.Backend, 'backend-dist'), @($P.Frontend, 'frontend-dist'))) {
         $cur = Join-Path $pair[0] 'dist'
         if (Test-Path $cur) { Move-Item -Path $cur -Destination (Join-Path $release $pair[1]) }
@@ -196,7 +213,10 @@ try {
     if (-not (Start-Sa7Service 'Sa7Backend')) { throw 'Sa7Backend did not start' }
     $code = Wait-HttpStatus "http://127.0.0.1:$BackendPort/api/health" @(200) 45
     if ($code -ne 200) { throw "the new backend does not answer (HTTP $code); see $($P.Logs)\services\Sa7Backend.err.log" }
-    Add-Check 'PASS' 'Sa7Backend answers' "127.0.0.1:$BackendPort"
+    # Answering is not enough: it must be the build that was just switched in.
+    $answers = Get-BackendBuild $BackendPort
+    if ($answers -ne $newBuild) { throw "the backend that answers on 127.0.0.1:$BackendPort is build '$answers', not ${newBuild}: another process is running (see $($P.Logs)\services\Sa7Backend.wrapper.log)" }
+    Add-Check 'PASS' 'Sa7Backend answers' "build $newBuild on 127.0.0.1:$BackendPort"
 
     # ------------------------------------------------------------------ 10. nginx reload
     Write-Step '10. nginx reload'
@@ -244,6 +264,8 @@ try {
         Add-Check 'INFO' 'Nothing switched' 'the running version was not touched'
     }
 } finally {
+    # Never leave Sa7Backend Disabled, whatever happened above (a start already puts it back).
+    if ($held) { Restore-Sa7ServiceStart 'Sa7Backend' }
     Write-Result 'deploy' $log
     Stop-Transcript | Out-Null
     Copy-Item -Path $log -Destination (Join-Path $P.Logs 'deploy.txt') -Force

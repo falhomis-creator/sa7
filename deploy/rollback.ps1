@@ -9,14 +9,14 @@
     nginx-conf                    the nginx files in use before the deploy
     release.json                  builds and schema versions before and after
   This script puts them back together:
-    1. Sa7Backend stops
+    1. Sa7Backend stops and is held stopped (start type Disabled until step 6)
     2. the current backend\dist and frontend\dist move to releases\<now>-replaced\ (nothing deleted)
     3. the kept builds are copied back (the release folder stays, so it can be used again)
     4. the database comes back ONLY when the deploy changed its schema (the old code cannot open a
        newer database), or with -RestoreDatabase. Otherwise the current database stays, so nothing
        written since the deploy (catalogue, settings, requests) is lost.
     5. the kept nginx files come back, nginx -t, and nginx -s reload
-    6. Sa7Backend starts; wait for GET /api/health
+    6. Sa7Backend starts; wait for GET /api/health; the backend that answers must be the kept build
   Output is saved to C:\Sa7Portal\logs\rollback.txt.
 
 .PARAMETER Release
@@ -48,6 +48,7 @@ $env:NODE_NO_WARNINGS = '1'
 
 $P = Get-Sa7Paths $Root
 $log = $null
+$held = $false
 if (-not $Auto) {
     New-Item -ItemType Directory -Force -Path $P.Logs | Out-Null
     $log = Join-Path $P.Logs 'rollback.txt'
@@ -87,7 +88,13 @@ try {
     }
 
     # ------------------------------------------------------------------ 1. stop
-    if (-not (Stop-Sa7Service 'Sa7Backend' 30)) { throw 'Sa7Backend did not stop' }
+    # Held stopped until step 6 (lib\sa7.ps1, Stop-Sa7ServiceHeld): Windows must not start it while
+    # the builds and the database are being put back.
+    $port = Get-BackendPort $P.EnvFile
+    $held = $true
+    if (-not (Stop-Sa7ServiceHeld 'Sa7Backend' 30)) { throw 'Sa7Backend did not stop' }
+    $up = Wait-BackendDown $port
+    if ($up) { throw "Sa7Backend is not down: $up (nothing was put back)" }
 
     # ------------------------------------------------------------------ 2-3. builds
     $replaced = Join-Path $P.Releases ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-replaced')
@@ -139,16 +146,20 @@ try {
 
     # ------------------------------------------------------------------ 6. start
     if (Start-Sa7Service 'Sa7Backend') {
-        $port = Get-BackendPort $P.EnvFile
         $code = Wait-HttpStatus "http://127.0.0.1:$port/api/health" @(200) 45
-        if ($code -eq 200) { Add-Check 'PASS' 'Sa7Backend answers' "build $($meta.replacedBuild)" }
-        else { Add-Check 'FAIL' 'Sa7Backend answers' "HTTP $code; see $($P.Logs)\services\Sa7Backend.err.log" }
+        $want = "$($meta.replacedBuild)"
+        $answers = Get-BackendBuild $port
+        if ($code -ne 200) { Add-Check 'FAIL' 'Sa7Backend answers' "HTTP $code; see $($P.Logs)\services\Sa7Backend.err.log" }
+        elseif (($want -match '^[0-9a-f]{7}$') -and ($answers -ne $want)) { Add-Check 'FAIL' 'Sa7Backend answers' "build '$answers' answers, not ${want}: another process is running (see $($P.Logs)\services\Sa7Backend.wrapper.log)" }
+        else { Add-Check 'PASS' 'Sa7Backend answers' "build $answers" }
     }
     $info = [ordered]@{ rolledBackFrom = $meta.newBuild; to = $meta.replacedBuild; release = (Split-Path -Leaf $dir); time = (Get-Date).ToString('s') }
     Write-Utf8NoBom (Join-Path $replaced 'rollback.json') ($info | ConvertTo-Json)
 } catch {
     Add-Check 'FAIL' 'rollback stopped' $_.Exception.Message
 } finally {
+    # Never leave Sa7Backend Disabled (a start already puts it back).
+    if ($held) { Restore-Sa7ServiceStart 'Sa7Backend' }
     Write-Result 'rollback' $log
     if (-not $Auto) { Stop-Transcript | Out-Null }
 }
