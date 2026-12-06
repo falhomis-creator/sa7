@@ -8,7 +8,8 @@ import { setPassword } from '../../src/admin/auth.js';
 import { buildApp } from '../../src/app.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
-import type { AdminCompetition, AdminMatch } from '../../src/matches/admin.js';
+import { FOOTBALL_DATA_FREE, type AdminCompetition, type AdminMatch } from '../../src/matches/admin.js';
+import { BUILTIN_NAMES, NameMap } from '../../src/matches/names.js';
 import type { RunResult } from '../../src/matches/scheduler.js';
 
 const s = (iso: string): number => Date.parse(iso) / 1000;
@@ -81,7 +82,7 @@ describe('the day (GET /api/admin/matches)', () => {
   it('today in Yemen by default, every match as stored with what the card shows', async () => {
     const beIN = channel('beIN 1');
     db.prepare('INSERT INTO match_rules (competition_id, channel_id) VALUES (?, ?)').run(comp('CL'), beIN);
-    db.prepare("INSERT INTO name_map (kind, source, name_ar) VALUES ('team', 'Real Madrid', 'ريال مدريد')").run();
+    db.prepare("INSERT INTO name_map (kind, source, name_ar) VALUES ('team', 'Real Madrid', 'الملكي')").run();
     const id = fetched('1', '2026-12-03T18:45:00Z');
     fetched('2', '2026-12-03T21:00:00Z'); // 00:00 on the 4th in Yemen
     const v = await ok<{ day: string; today: string; enabled: boolean; matches: AdminMatch[]; provider: { configured: boolean; competitions: number; requestsToday: number }; channels: unknown[]; competitions: AdminCompetition[] }>('GET', '/api/admin/matches');
@@ -90,7 +91,7 @@ describe('the day (GET /api/admin/matches)', () => {
     expect(v.matches).toEqual([
       {
         id, provider: 'football-data', manual: false, competitionId: comp('CL'), competition: 'دوري أبطال أوروبا', competitionEnabled: true,
-        home: 'Real Madrid', away: 'Man City', homeAr: 'ريال مدريد', awayAr: null, kickoffAt: s('2026-12-03T18:45:00Z'), day: '2026-12-03', time: '21:45',
+        home: 'Real Madrid', away: 'Man City', homeAr: 'الملكي', awayAr: 'مانشستر سيتي', homeArFrom: 'admin', awayArFrom: 'builtin', kickoffAt: s('2026-12-03T18:45:00Z'), day: '2026-12-03', time: '21:45',
         status: 'scheduled', shownStatus: 'scheduled', homeScore: null, awayScore: null, hidden: false, channelOverrideId: null, ruleChannelId: beIN, channelId: beIN, updatedAt: expect.any(Number),
       },
     ]);
@@ -227,10 +228,18 @@ describe('competitions (FR-403)', () => {
     expect(bl).toMatchObject({ provider: 'football-data', providerCode: 'BL1', name: 'Bundesliga', nameAr: 'الدوري الألماني', enabled: true, sortOrder: 6 });
     expect(details(await admin('POST', '/api/admin/competitions', { provider: 'football-data', providerCode: 'BL1' }))).toEqual({ providerCode: 'already added' });
     expect(details(await admin('POST', '/api/admin/competitions', { provider: 'football-data', providerCode: 'MLS' }))).toEqual({ providerCode: expect.stringContaining('one of CL, PL') });
-    // deleted and added again: the dictionary's name (perhaps the owner's own) is kept
-    db.prepare("UPDATE name_map SET name_ar = 'البوندسليغا' WHERE source = 'Bundesliga'").run();
+    // T128: its Arabic name is the built-in dictionary's, so nothing is written to the owner's
+    expect(db.prepare("SELECT COUNT(*) AS n FROM name_map WHERE source = 'Bundesliga'").get()).toEqual({ n: 0 });
+    // deleted and added again: the owner's own name for it is kept
+    await ok('PUT', '/api/admin/name-map', { kind: 'competition', source: 'Bundesliga', nameAr: 'البوندسليغا' });
     await ok('DELETE', `/api/admin/competitions/${bl.id}`, undefined, 204);
     expect((await ok<AdminCompetition>('POST', '/api/admin/competitions', { provider: 'football-data', providerCode: 'BL1' }, 201)).nameAr).toBe('البوندسليغا');
+    expect(db.prepare("SELECT name_ar FROM name_map WHERE source = 'Bundesliga'").all()).toEqual([{ name_ar: 'البوندسليغا' }]);
+  });
+
+  it('every competition of the free plan has its Arabic name in the built-in dictionary, the one offered (z2)', () => {
+    const map = new NameMap([]);
+    for (const c of FOOTBALL_DATA_FREE) expect(map.resolve('competition', c.name), c.code).toEqual({ nameAr: c.nameAr, origin: 'builtin' });
   });
 
   it('a manual one (the Arab cups), named in Arabic; the same name twice is refused', async () => {
@@ -258,18 +267,107 @@ describe('competitions (FR-403)', () => {
 });
 
 describe('the Arabic dictionary (FR-403, t7)', () => {
-  type Names = { items: { id: number; kind: string; source: string; nameAr: string }[]; missing: { team: string[]; competition: string[] } };
-  it('the names it misses: teams of the stored matches in another alphabet, and competitions', async () => {
-    fetched('1', '2026-12-03T18:00:00Z', { home: 'Real Madrid', away: 'Man City' });
-    fetched('2', '2026-12-04T18:00:00Z', { home: 'real madrid', away: 'Inter' });
+  type Names = {
+    items: { id: number; kind: string; source: string; nameAr: string }[];
+    missing: { team: string[]; competition: string[] };
+    builtin: { kind: string; source: string; nameAr: string; original: string | null }[];
+  };
+  it('the names it misses: teams of the stored matches in another alphabet that no dictionary knows, and competitions', async () => {
+    fetched('1', '2026-12-03T18:00:00Z', { home: 'Sa7 Rovers', away: 'Man City' }); // Man City: the built-in dictionary has it
+    fetched('2', '2026-12-04T18:00:00Z', { home: 'sa7 rovers', away: 'Zed United' });
     await ok('POST', '/api/admin/matches', manual(), 201); // Arabic names need nothing
-    await ok('POST', '/api/admin/competitions', { provider: 'manual', name: 'Arab Cup' }, 201);
+    await ok('POST', '/api/admin/competitions', { provider: 'manual', name: 'Sa7 Cup' }, 201);
+    await ok('POST', '/api/admin/competitions', { provider: 'manual', name: 'Arab Cup' }, 201); // built in
     const n = await ok<Names>('GET', '/api/admin/name-map');
-    expect(n.missing).toEqual({ team: ['Inter', 'Man City', 'Real Madrid'], competition: ['Arab Cup'] });
-    const e = await ok<{ id: number }>('POST', '/api/admin/name-map', { kind: 'team', source: ' Man  City ', nameAr: 'مانشستر سيتي' }, 201);
-    expect(e).toEqual({ id: e.id, kind: 'team', source: 'Man City', nameAr: 'مانشستر سيتي' });
-    expect((await ok<Names>('GET', '/api/admin/name-map')).missing.team).toEqual(['Inter', 'Real Madrid']);
-    expect((await ok<{ matches: AdminMatch[] }>('GET', '/api/admin/matches')).matches.find((m) => !m.manual)?.awayAr).toBe('مانشستر سيتي');
+    expect(n.missing).toEqual({ team: ['Sa7 Rovers', 'Zed United'], competition: ['Sa7 Cup'] });
+    const e = await ok<{ id: number }>('POST', '/api/admin/name-map', { kind: 'team', source: ' Zed  United ', nameAr: 'زد يونايتد' }, 201);
+    expect(e).toEqual({ id: e.id, kind: 'team', source: 'Zed United', nameAr: 'زد يونايتد' });
+    expect((await ok<Names>('GET', '/api/admin/name-map')).missing.team).toEqual(['Sa7 Rovers']);
+    expect((await ok<{ matches: AdminMatch[] }>('GET', '/api/admin/matches?day=2026-12-04')).matches[0]).toMatchObject({ homeAr: null, homeArFrom: null, awayAr: 'زد يونايتد', awayArFrom: 'admin' });
+  });
+
+  it('a team whose short name is not known but whose long name is: not missing (T128)', async () => {
+    const id = fetched('1', '2026-12-03T18:00:00Z', { home: 'Gunners', away: 'Citizens' });
+    db.prepare("UPDATE matches SET home_full = 'Arsenal FC', away_full = 'Sa7 Citizens' WHERE id = ?").run(id);
+    expect((await ok<Names>('GET', '/api/admin/name-map')).missing.team).toEqual(['Citizens']);
+    expect((await ok<{ matches: AdminMatch[] }>('GET', '/api/admin/matches')).matches[0]).toMatchObject({ homeAr: 'أرسنال', homeArFrom: 'builtin', awayAr: null, awayArFrom: null });
+    // a team with no name is not known yet, whatever a long name left beside it says
+    db.prepare("UPDATE matches SET home = '', away = '  ', away_full = 'Chelsea FC' WHERE id = ?").run(id);
+    expect((await ok<{ matches: AdminMatch[] }>('GET', '/api/admin/matches')).matches[0]).toMatchObject({ homeAr: null, homeArFrom: null, awayAr: null, awayArFrom: null });
+    expect((await ok<Names>('GET', '/api/admin/name-map')).missing.team).toEqual([]);
+  });
+
+  describe('PUT /api/admin/name-map: the Arabic name of a source name from now on (T128, q-10.5)', () => {
+    const day = async () => (await ok<{ matches: AdminMatch[] }>('GET', '/api/admin/matches')).matches;
+    const rows = () => db.prepare("SELECT source, name_ar FROM name_map WHERE kind = 'team' ORDER BY id").all();
+
+    it('a team no dictionary has: written, and every match of it is in Arabic at once, on the card too', async () => {
+      await ok('PUT', '/api/admin/settings', { changes: { 'matches.enabled': true } });
+      fetched('1', '2026-12-03T18:00:00Z', { home: 'Sa7 Rovers', away: 'Man City' });
+      fetched('2', '2026-12-03T19:00:00Z', { home: 'Arsenal', away: 'SA7 ROVERS' });
+      const e = await ok<{ id: number }>('PUT', '/api/admin/name-map', { kind: 'team', source: ' Sa7  Rovers ', nameAr: '  روفرز   صح ' });
+      expect(e).toEqual({ id: e.id, kind: 'team', source: 'Sa7 Rovers', nameAr: 'روفرز صح' });
+      expect((await day()).map((m) => [m.homeAr, m.homeArFrom, m.awayAr, m.awayArFrom])).toEqual([['روفرز صح', 'admin', 'مانشستر سيتي', 'builtin'], ['أرسنال', 'builtin', 'روفرز صح', 'admin']]);
+      expect((await card()).matches.map((m) => [m.home, m.away])).toEqual([['روفرز صح', 'مانشستر سيتي'], ['أرسنال', 'روفرز صح']]);
+      // a match of the same team fetched later needs nothing more
+      fetched('3', '2026-12-03T20:00:00Z', { home: 'Sa7 Rovers', away: 'Inter' });
+      expect((await card()).matches[2]).toMatchObject({ home: 'روفرز صح', away: 'إنتر ميلان' });
+    });
+
+    it('a built-in name the owner does not like: his own from now on, for every spelling; deleted, the built-in one is back', async () => {
+      const id = fetched('1', '2026-12-03T18:00:00Z', { home: 'Man City', away: 'Bayern' });
+      db.prepare("UPDATE matches SET home_full = 'Manchester City FC' WHERE id = ?").run(id);
+      fetched('2', '2026-12-03T19:00:00Z', { home: 'Manchester City', away: 'Chelsea' });
+      const e = await ok<{ id: number }>('PUT', '/api/admin/name-map', { kind: 'team', source: 'Man City', nameAr: 'السيتي' });
+      expect((await day()).map((m) => [m.homeAr, m.homeArFrom])).toEqual([['السيتي', 'admin'], ['السيتي', 'admin']]);
+      const b = (await ok<Names>('GET', '/api/admin/name-map')).builtin;
+      expect(b.find((x) => x.source === 'Manchester City')).toEqual({ kind: 'team', source: 'Manchester City', nameAr: 'السيتي', original: 'مانشستر سيتي' });
+      expect(b.find((x) => x.source === 'Chelsea')).toEqual({ kind: 'team', source: 'Chelsea', nameAr: 'تشيلسي', original: null });
+      await ok('DELETE', `/api/admin/name-map/${e.id}`, undefined, 204);
+      expect((await day()).map((m) => [m.homeAr, m.homeArFrom])).toEqual([['مانشستر سيتي', 'builtin'], ['مانشستر سيتي', 'builtin']]);
+    });
+
+    it('said again for the same name (another case or spacing): the entry is changed, never a second one', async () => {
+      const a = await ok<{ id: number }>('PUT', '/api/admin/name-map', { kind: 'team', source: 'Sa7 Rovers', nameAr: 'روفرز' });
+      const b = await ok<{ id: number }>('PUT', '/api/admin/name-map', { kind: 'team', source: 'SA7  rovers', nameAr: 'روفرز صح' });
+      expect(b).toEqual({ id: a.id, kind: 'team', source: 'Sa7 Rovers', nameAr: 'روفرز صح' });
+      expect(rows()).toEqual([{ source: 'Sa7 Rovers', name_ar: 'روفرز صح' }]);
+      // a competition of the same name is another entry
+      await ok('PUT', '/api/admin/name-map', { kind: 'competition', source: 'Sa7 Rovers', nameAr: 'كأس' });
+      expect(rows()).toEqual([{ source: 'Sa7 Rovers', name_ar: 'روفرز صح' }]);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM name_map WHERE kind = 'competition' AND source = 'Sa7 Rovers'").get()).toEqual({ n: 1 });
+    });
+
+    it('of two names of the owner for one built-in team, each holds for its own spelling and the newer for the rest', async () => {
+      fetched('1', '2026-12-03T18:00:00Z', { home: 'Man City', away: 'Manchester City' });
+      fetched('2', '2026-12-03T19:00:00Z', { home: 'Manchester City FC', away: 'Chelsea' });
+      await ok('PUT', '/api/admin/name-map', { kind: 'team', source: 'Man City', nameAr: 'السيتي' });
+      await ok('PUT', '/api/admin/name-map', { kind: 'team', source: 'Manchester City', nameAr: 'مان سيتي' });
+      expect((await day()).map((m) => [m.homeAr, m.awayAr])).toEqual([['السيتي', 'مان سيتي'], ['مان سيتي', 'تشيلسي']]);
+    });
+
+    it('every problem at once; nothing written; only with X-Sa7-Admin', async () => {
+      const bad = await admin('PUT', '/api/admin/name-map', { kind: 'team', source: ' ', nameAr: '' });
+      expect([bad.statusCode, details(bad)]).toEqual([422, { source: '1 to 100 characters', nameAr: '1 to 100 characters' }]);
+      expect(details(await admin('PUT', '/api/admin/name-map', { kind: 'team', source: 'x'.repeat(101), nameAr: 'ع'.repeat(101) }))).toEqual({ source: '1 to 100 characters', nameAr: '1 to 100 characters' });
+      expect((await admin('PUT', '/api/admin/name-map', { kind: 'player', source: 'a', nameAr: 'b' })).statusCode).toBe(422);
+      expect((await admin('PUT', '/api/admin/name-map', { kind: 'team', source: 'a', nameAr: 'b', id: 1 })).statusCode).toBe(422);
+      await ok('PUT', '/api/admin/name-map', { kind: 'team', source: 'x'.repeat(100), nameAr: 'ع'.repeat(100) });
+      expect(rows()).toHaveLength(1);
+      const noHeader = await app.inject({ method: 'PUT', url: '/api/admin/name-map', remoteAddress: '127.0.0.1', headers: { cookie }, payload: { kind: 'team', source: 'a', nameAr: 'b' } });
+      expect(noHeader.statusCode).toBe(403);
+      expect(rows()).toHaveLength(1);
+    });
+  });
+
+  it('the built-in dictionary is listed as it shows now: teams first, each with its first spelling', async () => {
+    const b = (await ok<Names>('GET', '/api/admin/name-map')).builtin;
+    expect(b.length).toBe(BUILTIN_NAMES.length);
+    expect(b[0]).toEqual({ kind: 'team', source: 'Arsenal', nameAr: 'أرسنال', original: null });
+    expect(b.findIndex((x) => x.kind === 'competition')).toBe(b.filter((x) => x.kind === 'team').length);
+    // the four competitions the migration wrote for the owner say what the built-in dictionary says
+    expect(b.filter((x) => x.kind === 'competition' && x.original !== null)).toEqual([]);
+    expect(b.find((x) => x.source === 'UEFA Champions League')).toEqual({ kind: 'competition', source: 'UEFA Champions League', nameAr: 'دوري أبطال أوروبا', original: null });
   });
 
   it('the same name in another case or spacing is refused; a team and a competition may share one', async () => {

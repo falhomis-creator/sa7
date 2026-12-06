@@ -557,7 +557,7 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 | ط7 | الرد الفارغ أو فشل الطلب أو الصيانة: لا صف ولا رسالة. |
 | ط8 | حقل الحد في صفحة «الحماية والسرعة» (مجموعة «الأكثر مشاهدة في الرئيسية»)، ويمكن نقله إلى صفحة المختارات لاحقاً إن طلب المالك. |
 
-*(T100، قرارات x1–x8 اعتمدها المالك 2026-12-03)* `GET /api/matches/today` يُقرأ من القاعدة وحدها (`backend/src/matches/store.ts`)، فالرد واحد بإنترنت السيرفر وبدونه: `Cache-Control: no-store`، و`503 MAINTENANCE` في الصيانة، و300 في الدقيقة للعنوان. المصدر يجلبه السيرفر (`matches/scheduler.ts`) كل 15 دقيقة، وكل 5 دقائق من خمس دقائق قبل بداية مباراة ما دام المصدر يقول «لم تبدأ» وطوال «جارية» (حتى 4 ساعات من بدايتها)، بطلب واحد لكل البطولات المفعّلة من أمس إلى الغد (UTC). `updatedAt` نص ISO أو `null`.
+*(T100، قرارات x1–x8 اعتمدها المالك 2026-12-03)* `GET /api/matches/today` يُقرأ من القاعدة وحدها (`backend/src/matches/store.ts`)، فالرد واحد بإنترنت السيرفر وبدونه: `Cache-Control: no-store`، و`503 MAINTENANCE` في الصيانة، و300 في الدقيقة للعنوان. المصدر يجلبه السيرفر (`matches/scheduler.ts`) كل 15 دقيقة، وكل 5 دقائق من خمس دقائق قبل بداية مباراة ما دام المصدر يقول «لم تبدأ» وطوال «جارية» (حتى 4 ساعات من بدايتها)، بطلب واحد لكل البطولات المفعّلة من أمس إلى الغد (UTC). `updatedAt` نص ISO أو `null`. `home` و`away` و`competition` بالعربية: اسم المالك، ثم القاموس المدمج (T128، القرار ق-10)، وإلا الاسم كما في المصدر.
 
 | # | القرار |
 |---|---|
@@ -1125,11 +1125,12 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 `backend/src/matches/admin.ts` و`frontend/src/admin/Matches.tsx`. الأيام والأوقات بتوقيت اليمن، والأخطاء كلها معاً في `details`.
 
-- `GET /api/admin/matches?day=YYYY-MM-DD` (يوم اليمن، والافتراضي اليوم) ← `{ day, today, enabled, provider: { configured, competitions, lastOkAt, lastError, lastErrorAt, requestsToday }, matches: [{ id, provider, manual, competitionId, competition, competitionEnabled, home, away, homeAr | null, awayAr | null, kickoffAt, day, time, status, shownStatus, homeScore, awayScore, hidden, channelOverrideId, ruleChannelId, channelId, updatedAt }], channels: [{ id, name, visible }], competitions, missing: { team: [], competition: [] } }`.
+- `GET /api/admin/matches?day=YYYY-MM-DD` (يوم اليمن، والافتراضي اليوم) ← `{ day, today, enabled, provider: { configured, competitions, lastOkAt, lastError, lastErrorAt, requestsToday }, matches: [{ id, provider, manual, competitionId, competition, competitionEnabled, home, away, homeAr | null, awayAr | null, homeArFrom | null, awayArFrom | null, kickoffAt, day, time, status, shownStatus, homeScore, awayScore, hidden, channelOverrideId, ruleChannelId, channelId, updatedAt }], channels: [{ id, name, visible }], competitions, missing: { team: [], competition: [] } }`.
 - `POST /api/admin/matches` `{ competitionId, home, away: 1–60, day, time, status?, homeScore?, awayScore?: 0–99 | null (معاً أو لا شيء), channelOverrideId?: null | 0 | قناة, hidden? }` ← `201`. `PUT /{id}`: اليدوية أي جزء، ومباراة المصدر `channelOverrideId` و`hidden` فقط (غيرهما «set by the source»). `DELETE /{id}` ← `204` لليدوية، و`409 CONFLICT` لمباراة المصدر.
 - `POST /api/admin/matches/refresh` ← `{ configured, result: { asked, ok, saved, removed, skipped, error } | null }`.
 - `GET /api/admin/competitions` ← `{ items: [{ id, provider, providerCode, name, nameAr | null, enabled, sortOrder }], available: [{ code, name, nameAr }] }`. `POST` `{ provider: "football-data", providerCode }` أو `{ provider: "manual", name: 1–100 }` ← `201`. `PUT /{id}` `{ enabled?, name? }`. `PUT /order` `{ ids }`. `DELETE /{id}` ← `204`.
-- `GET /api/admin/name-map` ← `{ items: [{ id, kind, source, nameAr }], missing }`. `POST` `{ kind: "team" | "competition", source, nameAr: 1–100 }` ← `201`. `PUT /{id}` `{ source?, nameAr? }`. `DELETE /{id}` ← `204`.
+- `GET /api/admin/name-map` ← `{ items: [{ id, kind, source, nameAr }], missing, builtin: [{ kind, source, nameAr, original | null }] }`. `POST` `{ kind: "team" | "competition", source, nameAr: 1–100 }` ← `201`. `PUT /{id}` `{ source?, nameAr? }`. `DELETE /{id}` ← `204`.
+- **`PUT /api/admin/name-map`** *(T128، القرار ق-10.5)* `{ kind, source, nameAr: 1–100 }` ← `{ id, kind, source, nameAr }`: الاسم العربي لهذا الاسم من الآن. يعدّل اسم المالك له إن وُجد (بتجاهل حالة الأحرف والمسافات، ويبقى `source` كما حُفظ أول مرة) ويكتبه إن لم يوجد؛ لا `422` لاسم موجود. كل خطأ في `details` معاً، ولا يُكتب شيء عند الخطأ.
 - `GET /api/admin/match-rules` ← `{ items: [{ id, competitionId, channelId, priority, active }] }` (بالبطولة ثم الأعلى أولوية). `POST` `{ competitionId, channelId, priority?: −100…100, active? }` ← `201`. `PUT /{id}`. `DELETE /{id}` ← `204`.
 - إظهار الكارت: `PUT /api/admin/settings` بالمفتاح `matches.enabled` (§6.4).
 
@@ -1144,6 +1145,14 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | z7 | «أسماء بلا ترجمة»: أسماء الفرق والبطولات المحفوظة التي لا اسم عربي لها، بلا المكتوب بالعربية أصلاً. الاسم المكرر يُرفض ولو اختلفت الأحرف الكبيرة والصغيرة أو المسافات (t7)، ويجوز أن يتشارك فريق وبطولة الاسم نفسه. |
 | z8 | لا تتكرر القناة في قواعد البطولة الواحدة. القناة الجديدة تُضاف تحت ما سبقها في الأولوية، والأولوية من −100 إلى 100. القنوات المخفية تظهر في القوائم معلَّمة «(مخفية)» وتُتخطى في الكارت (t5). |
 | z9 | `deploy/verify/gate-matches.mjs` (T014) يقرأ فقط ويكتب تقريره في `logs\phase0\`، ولا يطبع المفتاح. يفشل إن كانت بطولة مفعّلة خارج الخطة (لأن الطلب كله يُرفض بسببها). `SA7_FOOTBALL_DATA_URL` لتجربته بعيداً عن السيرفر فقط. |
+
+**الأسماء العربية منذ T128 (القرار ق-10، FR-1611؛ القرارات ق-10.1 إلى ق-10.10 في `data-model.md`، قسم `012_match_names`):**
+
+- `homeAr` و`awayAr` و`competition` و`nameAr` (للبطولة): اسم المالك لهذا الاسم، ثم القاموس المدمج (`backend/src/matches/dictionary.ts`، بالاسم القصير ثم الطويل)، وإلا `null` (والبطولة باسمها في المصدر). `homeArFrom` و`awayArFrom`: `"admin"` (اسم المالك) أو `"builtin"` (القاموس المدمج) أو `null`.
+- `missing`: ما ليس له اسم في القاموسين (z7 بعد القاموس المدمج).
+- `builtin`: القاموس المدمج كما يظهر الآن، الفرق ثم البطولات بترتيب الملف. `source` أول تهجئة للصف، و`nameAr` المعروض (اسم المالك إن سمّى أي تهجئة منه)، و`original` الاسم المدمج حين يختلف عنه.
+- **z2 تغيّر (ق-10.9):** البطولة المضافة من الاثنتي عشرة يأتي اسمها من القاموس المدمج، ولا يُكتب لها صف في `name_map`.
+- `GET /api/matches/today` (§3.12) لم يتغير شكله: `home` و`away` و`competition` فيه بالترتيب نفسه، والاسم الأصلي احتياطاً.
 
 #### القنوات (T079، قرارات n1–n7 اعتمدها المالك 2026-12-02)
 
@@ -1493,6 +1502,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `/api/reports` | T096 | FR-1201…1203 |
 | `/api/reports/status`، و`/api/requests/status` للإشعار | T120 | FR-1104، FR-1203 |
 | `/api/matches/today` | T100، T102 | FR-401…406 |
+| `PUT /api/admin/name-map`، و`builtin` في `GET /api/admin/name-map`، و`homeArFrom`/`awayArFrom` في `GET /api/admin/matches` | T128 | FR-1611، FR-403 |
 | `/api/trending` | T105 | FR-801، FR-802 |
 | `/api/suggest*` | T107 | FR-901، FR-902 |
 | `POST /api/download/{id}`، `/dl/*`، وحقل `download` في العمل والحلقة | T109، T110، T111 | FR-1501، FR-1503…1505 |

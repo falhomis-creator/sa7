@@ -1,11 +1,13 @@
 // T101 — The owner's matches page (FR-403 to FR-405): the switch, the source's state and "refresh
 // now", a day's matches with their channel and hiding, manual matches, competitions and their
 // channels, and the Arabic dictionary.
+// T128 (FR-1611): a team's Arabic name written or changed beside its match, and the built-in
+// dictionary searched and renamed.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { errorLines, shiftDay, yemenWhen, type AdminMatch, type Competition, type DayView } from '../src/admin/Matches';
+import { BUILTIN_SHOWN, errorLines, searchBuiltin, shiftDay, translatable, yemenWhen, type AdminMatch, type BuiltinEntry, type Competition, type DayView } from '../src/admin/Matches';
 import { routes } from '../src/app/router';
 import { ApiError } from '../src/lib/api';
 import { makeQueryClient } from '../src/lib/queryClient';
@@ -19,7 +21,7 @@ const comp = (id: number, providerCode: string, nameAr: string | null, more: Par
 });
 const COMPS = [comp(1, 'CL', 'دوري أبطال أوروبا'), comp(2, 'PL', 'الدوري الإنجليزي الممتاز'), comp(5, 'roshn', null)];
 const match = (id: number, more: Partial<AdminMatch> = {}): AdminMatch => ({
-  id, provider: 'football-data', manual: false, competitionId: 1, competition: 'دوري أبطال أوروبا', competitionEnabled: true, home: 'Real Madrid', away: 'Man City', homeAr: 'ريال مدريد', awayAr: null,
+  id, provider: 'football-data', manual: false, competitionId: 1, competition: 'دوري أبطال أوروبا', competitionEnabled: true, home: 'Real Madrid', away: 'Man City', homeAr: 'ريال مدريد', awayAr: null, homeArFrom: 'builtin', awayArFrom: null,
   kickoffAt: T, day: '2026-12-03', time: '21:00', status: 'scheduled', shownStatus: 'scheduled', homeScore: null, awayScore: null, hidden: false, channelOverrideId: null, ruleChannelId: 3, channelId: 3, updatedAt: 1, ...more,
 });
 
@@ -28,12 +30,15 @@ let calls: { method: string; url: string; body: unknown }[];
 let reply: ((method: string, url: string) => Response | null) | null;
 let names: { id: number; kind: 'team' | 'competition'; source: string; nameAr: string }[];
 let rules: { id: number; competitionId: number; channelId: number; priority: number; active: boolean }[];
+let builtin: BuiltinEntry[];
+const b = (source: string, nameAr: string, more: Partial<BuiltinEntry> = {}): BuiltinEntry => ({ kind: 'team', source, nameAr, original: null, ...more });
 
 beforeEach(() => {
   calls = [];
   reply = null;
   names = [{ id: 1, kind: 'team', source: 'Real Madrid', nameAr: 'ريال مدريد' }];
   rules = [{ id: 1, competitionId: 1, channelId: 3, priority: 0, active: true }];
+  builtin = [b('Real Madrid', 'ريال مدريد'), b('Liverpool', 'الريدز', { original: 'ليفربول' }), b('Leeds United', 'ليدز يونايتد'), b('Premier League', 'الدوري الإنجليزي الممتاز', { kind: 'competition' })];
   view = {
     day: '2026-12-03', today: '2026-12-03', enabled: false,
     provider: { configured: true, competitions: 2, lastOkAt: T - 600, lastError: null, lastErrorAt: null, requestsToday: 40 },
@@ -54,7 +59,7 @@ beforeEach(() => {
       if (u.pathname === '/api/admin/matches' && method === 'GET') return json({ ...view, day: u.searchParams.get('day') ?? view.day });
       if (u.pathname === '/api/admin/competitions' && method === 'GET') return json({ items: COMPS, available: [{ code: 'BL1', name: 'Bundesliga', nameAr: 'الدوري الألماني' }] });
       if (u.pathname === '/api/admin/match-rules' && method === 'GET') return json({ items: rules });
-      if (u.pathname === '/api/admin/name-map' && method === 'GET') return json({ items: names, missing: view.missing });
+      if (u.pathname === '/api/admin/name-map' && method === 'GET') return json({ items: names, missing: view.missing, builtin });
       return json({}, method === 'POST' ? 201 : 200);
     }),
   );
@@ -151,12 +156,92 @@ describe('a day\'s matches', () => {
     const r = row('ريال مدريد - Man City');
     expect(r.textContent).toContain('21:00');
     expect(r.textContent).toContain('دوري أبطال أوروبا');
-    expect(r.textContent).toContain('(بلا اسم عربي)');
+    expect(within(r).getByRole('button', { name: 'ترجمة Man City' })).toBeTruthy();
+    expect(within(r).queryByRole('button', { name: 'ترجمة Real Madrid' })).toBeNull();
     expect(r.textContent).toContain('لم تبدأ');
     const m = row('الهلال - النصر');
     expect(m.textContent).toContain('يدوية');
     expect(m.textContent).toContain('جارية');
-    expect(m.textContent).not.toContain('بلا اسم عربي');
+    expect(m.textContent).not.toContain('ترجمة');
+  });
+
+  describe('the Arabic names of its teams (T128)', () => {
+    const names = (r: HTMLElement) => within(r).getByRole('group', { name: /^الأسماء العربية لفريقَي المباراة/ });
+
+    it('"ترجمة" beside a name no dictionary has: one click opens it, the name is saved for every match of the team', async () => {
+      await open();
+      const r = row('ريال مدريد - Man City');
+      expect(within(r).queryByRole('group')).toBeNull();
+      fireEvent.click(within(r).getByRole('button', { name: 'ترجمة Man City' }));
+      const f = within(names(r)).getByRole('form', { name: 'الاسم العربي لـ Man City' });
+      expect(f.textContent).toContain('بلا اسم عربي');
+      const save = within(f).getByRole('button', { name: 'حفظ' }) as HTMLButtonElement;
+      expect(save.disabled).toBe(true);
+      change(within(f).getByLabelText('الاسم العربي لـ Man City'), '  مانشستر سيتي ');
+      expect(save.disabled).toBe(false);
+      fireEvent.click(save);
+      await waitFor(() => expect(last()).toEqual({ method: 'PUT', url: '/api/admin/name-map', body: { kind: 'team', source: 'Man City', nameAr: 'مانشستر سيتي' } }));
+      expect((await screen.findByRole('status')).textContent).toBe('حُفظ: «مانشستر سيتي» في كل مباريات Man City.');
+    });
+
+    it('"الأسماء العربية" says how many have none, and opens both: a built-in name changed, an unchanged one not sent', async () => {
+      await open();
+      const r = row('ريال مدريد - Man City');
+      const toggle = within(r).getByRole('button', { name: 'الأسماء العربية: ريال مدريد - Man City' });
+      expect(toggle.textContent).toBe('الأسماء العربية (1 بلا ترجمة)');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      const f = within(names(r)).getByRole('form', { name: 'الاسم العربي لـ Real Madrid' });
+      expect(f.textContent).toContain('من القاموس المدمج');
+      const field = within(f).getByLabelText('الاسم العربي لـ Real Madrid') as HTMLInputElement;
+      expect(field.value).toBe('ريال مدريد');
+      const save = within(f).getByRole('button', { name: 'حفظ' }) as HTMLButtonElement;
+      expect(save.disabled).toBe(true);
+      fireEvent.submit(f); // Enter on a name not changed sends nothing
+      change(field, '   ');
+      expect(save.disabled).toBe(true); // an empty name is not a name
+      change(field, 'الملكي');
+      fireEvent.click(save);
+      await waitFor(() => expect(last()).toEqual({ method: 'PUT', url: '/api/admin/name-map', body: { kind: 'team', source: 'Real Madrid', nameAr: 'الملكي' } }));
+      expect(sent()).toHaveLength(1);
+      fireEvent.click(toggle);
+      expect(within(r).queryByRole('group')).toBeNull();
+    });
+
+    it("a name of the owner's own says so; nothing waits: the button is plain", async () => {
+      view.matches = [match(10, { awayAr: 'السيتي', awayArFrom: 'admin' })];
+      await open();
+      const r = row('ريال مدريد - السيتي');
+      const toggle = within(r).getByRole('button', { name: 'الأسماء العربية: ريال مدريد - السيتي' });
+      expect(toggle.textContent).toBe('الأسماء العربية');
+      expect(within(r).queryByRole('button', { name: /^ترجمة/ })).toBeNull();
+      fireEvent.click(toggle);
+      expect(within(names(r)).getByRole('form', { name: 'الاسم العربي لـ Man City' }).textContent).toContain('من أسمائك');
+    });
+
+    it('a manual match typed in Arabic has nothing to translate; typed in English it is offered like any other', async () => {
+      view.matches = [
+        match(11, { provider: 'manual', manual: true, home: 'الهلال', away: 'النصر', homeAr: null, awayAr: null, homeArFrom: null }),
+        match(12, { provider: 'manual', manual: true, home: 'الهلال', away: 'Sa7 Rovers', homeAr: null, awayAr: null, homeArFrom: null }),
+      ];
+      await open();
+      expect(within(row('الهلال - النصر')).queryByRole('button', { name: /الأسماء العربية/ })).toBeNull();
+      const r = row('الهلال - Sa7 Rovers');
+      fireEvent.click(within(r).getByRole('button', { name: 'ترجمة Sa7 Rovers' }));
+      expect(within(names(r)).getAllByRole('form').map((f) => f.getAttribute('aria-label'))).toEqual(['الاسم العربي لـ Sa7 Rovers']);
+    });
+
+    it('a team the source does not know yet is not offered', async () => {
+      view.matches = [match(10, { home: '', homeAr: null, homeArFrom: null, away: '  ', awayAr: null })];
+      await open();
+      const r = row('لم يُحدَّد - لم يُحدَّد');
+      expect(within(r).queryByRole('button', { name: /الأسماء العربية|ترجمة/ })).toBeNull();
+    });
+
+    it('translatable: a name with something to translate', () => {
+      expect(['Man City', ' Bodø/Glimt ', 'الهلال', 'الهلال B', '', '   '].map(translatable)).toEqual([true, true, false, false, false, false]);
+    });
   });
 
   it('the channel: by the rule, another one, none, back to the rule', async () => {
@@ -313,11 +398,11 @@ describe('the dictionary', () => {
     names.push({ id: 2, kind: 'competition', source: 'Serie A', nameAr: 'الدوري الإيطالي' });
     await open();
     tab('القاموس');
-    const dict = await screen.findByRole('list', { name: 'القاموس' });
+    const dict = await screen.findByRole('list', { name: 'أسماؤك' });
     expect(within(dict).getAllByRole('listitem')).toHaveLength(2);
-    change(screen.getByLabelText('بحث في القاموس'), 'serie');
+    change(screen.getByLabelText('بحث في أسمائك'), 'serie');
     await waitFor(() => expect(within(dict).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))).toEqual(['Serie A']));
-    change(screen.getByLabelText('بحث في القاموس'), '');
+    change(screen.getByLabelText('بحث في أسمائك'), '');
     const rm = within(dict).getByRole('listitem', { name: 'Real Madrid' });
     change(within(rm).getByLabelText('الاسم العربي لـ Real Madrid'), 'ريال');
     fireEvent.click(within(rm).getByRole('button', { name: 'حفظ' }));
@@ -330,6 +415,84 @@ describe('the dictionary', () => {
     change(within(f).getByLabelText('الاسم العربي'), 'الدوري الألماني');
     fireEvent.click(within(f).getByRole('button', { name: 'إضافة' }));
     await waitFor(() => expect(last()).toEqual({ method: 'POST', url: '/api/admin/name-map', body: { kind: 'competition', source: 'Bundesliga', nameAr: 'الدوري الألماني' } }));
+  });
+
+  describe('the built-in dictionary (T128)', () => {
+    const box = () => screen.findByRole('region', { name: 'القاموس المدمج' });
+    const search = (q: string) => change(screen.getByLabelText('بحث في القاموس المدمج'), q);
+    const found = () => within(screen.getByRole('list', { name: 'القاموس المدمج' })).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'));
+
+    it('says how much it holds, and lists nothing until searched', async () => {
+      await open();
+      tab('القاموس');
+      const region = await box();
+      expect(region.textContent).toContain('3 من الأندية والمنتخبات و1 من البطولات');
+      expect(screen.queryByRole('list', { name: 'القاموس المدمج' })).toBeNull();
+      expect(region.textContent).not.toContain('ليس في القاموس المدمج');
+      search('l');
+      expect(screen.queryByRole('list', { name: 'القاموس المدمج' })).toBeNull();
+      expect(region.textContent).not.toContain('ليس في القاموس المدمج'); // one letter is not a search yet
+    });
+
+    it('searched in English or in Arabic, by the name shown or the one under it', async () => {
+      await open();
+      tab('القاموس');
+      await box();
+      search('LE');
+      expect(found()).toEqual(['Leeds United', 'Premier League']);
+      search('ريال');
+      expect(found()).toEqual(['Real Madrid']);
+      search('ليفربول'); // the built-in name, though the owner renamed it
+      expect(found()).toEqual(['Liverpool']);
+      expect(within(screen.getByRole('listitem', { name: 'Liverpool' })).getByText('عدّلته (الأصل: ليفربول)')).toBeTruthy();
+      search('zz');
+      expect(screen.queryByRole('list', { name: 'القاموس المدمج' })).toBeNull();
+      expect((await box()).textContent).toContain('ليس في القاموس المدمج');
+    });
+
+    it('a name changed is saved for that name; unchanged or emptied, there is nothing to save', async () => {
+      await open();
+      tab('القاموس');
+      await box();
+      search('premier');
+      const li = screen.getByRole('listitem', { name: 'Premier League' });
+      expect(li.textContent).toContain('بطولة');
+      expect(within(li).queryByRole('button', { name: 'حفظ' })).toBeNull();
+      const field = within(li).getByLabelText('الاسم العربي لـ Premier League');
+      change(field, ' ');
+      expect(within(li).queryByRole('button', { name: 'حفظ' })).toBeNull();
+      change(field, ' البريميرليغ ');
+      fireEvent.click(within(li).getByRole('button', { name: 'حفظ' }));
+      await waitFor(() => expect(last()).toEqual({ method: 'PUT', url: '/api/admin/name-map', body: { kind: 'competition', source: 'Premier League', nameAr: 'البريميرليغ' } }));
+    });
+
+    it(`shows the first ${BUILTIN_SHOWN} of a wide search and says how many more`, async () => {
+      builtin = [...Array.from({ length: BUILTIN_SHOWN + 4 }, (_, i) => b(`Team ${i + 1}`, `فريق ${i + 1}`)), ...Array.from({ length: BUILTIN_SHOWN }, (_, i) => b(`Side ${i + 1}`, `نادي ${i + 1}`))];
+      await open();
+      tab('القاموس');
+      await box();
+      search('team');
+      expect(found()).toHaveLength(BUILTIN_SHOWN);
+      expect((await box()).textContent).toContain('و4 غيرها: ضيّق البحث.');
+      search('side'); // exactly as many as are shown: nothing more to narrow
+      expect(found()).toHaveLength(BUILTIN_SHOWN);
+      expect((await box()).textContent).not.toContain('ضيّق البحث');
+      search('team 3');
+      expect(found()).toEqual(['Team 3', 'Team 30', 'Team 31', 'Team 32', 'Team 33', 'Team 34']);
+      expect((await box()).textContent).not.toContain('ضيّق البحث');
+    });
+
+    it('searchBuiltin: at least two letters, spaces around ignored', () => {
+      const list = [b('Real Madrid', 'ريال مدريد'), b('Liverpool', 'الريدز', { original: 'ليفربول' })];
+      expect(searchBuiltin(list, 'r')).toEqual([]);
+      expect(searchBuiltin(list, ' r ')).toEqual([]);
+      expect(searchBuiltin(list, '')).toEqual([]);
+      expect(searchBuiltin(list, ' real ').map((e) => e.source)).toEqual(['Real Madrid']);
+      expect(searchBuiltin(list, 'ER').map((e) => e.source)).toEqual(['Liverpool']);
+      expect(searchBuiltin(list, 'الريدز').map((e) => e.source)).toEqual(['Liverpool']);
+      expect(searchBuiltin(list, 'ليف').map((e) => e.source)).toEqual(['Liverpool']);
+      expect(searchBuiltin(list, 'مد').map((e) => e.source)).toEqual(['Real Madrid']);
+    });
   });
 });
 

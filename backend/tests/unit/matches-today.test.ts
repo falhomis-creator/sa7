@@ -58,15 +58,59 @@ describe('matchesToday: the card', () => {
     expect(today().hidden).toBe(true);
   });
 
-  it("a match in the contract's shape: Arabic names, UTC and Yemen time", () => {
-    db.prepare("INSERT INTO name_map (kind, source, name_ar) VALUES ('team', 'Real Madrid', 'ريال مدريد')").run();
+  it("a match in the contract's shape: Arabic names (the owner's, then the built-in dictionary's), UTC and Yemen time", () => {
+    db.prepare("INSERT INTO name_map (kind, source, name_ar) VALUES ('team', 'Real Madrid', 'الملكي')").run();
     fetchedAt(NOW - 60);
     const id = match({ kickoff: '2026-12-03T18:45:00Z' });
     expect(today()).toEqual({
       hidden: false,
       updatedAt: '2026-12-03T11:59:00Z',
       stale: false,
-      matches: [{ id, competition: 'دوري أبطال أوروبا', home: 'ريال مدريد', away: 'Man City', kickoff: '2026-12-03T18:45:00Z', kickoffLocal: '21:45', status: 'scheduled', score: null, channelId: null }],
+      matches: [{ id, competition: 'دوري أبطال أوروبا', home: 'الملكي', away: 'مانشستر سيتي', kickoff: '2026-12-03T18:45:00Z', kickoffLocal: '21:45', status: 'scheduled', score: null, channelId: null }],
+    });
+  });
+
+  describe('the names on the card (T128, FR-1611)', () => {
+    const names = () => today().matches.map((m) => [m.competition, m.home, m.away]);
+    const full = (id: number, home: string | null, away: string | null) => db.prepare('UPDATE matches SET home_full = ?, away_full = ? WHERE id = ?').run(home, away, id);
+
+    it('a team no dictionary knows is shown as the source writes it, beside one that is known', () => {
+      match({ kickoff: '2026-12-03T18:00:00Z', home: ' Sa7 Rovers ', away: 'Barça' });
+      expect(names()).toEqual([['دوري أبطال أوروبا', 'Sa7 Rovers', 'برشلونة']]);
+    });
+    it('the long name is tried where the short one is not known, and the short one stays the fallback', () => {
+      const a = match({ kickoff: '2026-12-03T18:00:00Z', home: 'Gunners', away: 'Citizens' });
+      full(a, 'Arsenal FC', 'Sa7 Citizens AFC');
+      expect(names()).toEqual([['دوري أبطال أوروبا', 'أرسنال', 'Citizens']]);
+    });
+    it("the owner's name for the short spelling wins over the built-in one for either spelling", () => {
+      const a = match({ kickoff: '2026-12-03T18:00:00Z', home: 'Man City', away: 'Inter' });
+      full(a, 'Manchester City FC', 'FC Internazionale Milano');
+      db.prepare("INSERT INTO name_map (kind, source, name_ar) VALUES ('team', 'man  city', 'السيتي')").run();
+      expect(names()).toEqual([['دوري أبطال أوروبا', 'السيتي', 'إنتر ميلان']]);
+    });
+    it("the owner's name for one spelling of a built-in team holds for its other spellings", () => {
+      match({ kickoff: '2026-12-03T18:00:00Z', home: 'Manchester City FC', away: 'Man United' });
+      db.prepare("INSERT INTO name_map (kind, source, name_ar) VALUES ('team', 'Man City', 'السيتي'), ('team', 'Manchester Utd', 'اليونايتد')").run();
+      expect(names()).toEqual([['دوري أبطال أوروبا', 'السيتي', 'اليونايتد']]);
+    });
+    it('a manual match typed in English is translated like a fetched one; one typed in Arabic is left alone', () => {
+      match({ manual: true, kickoff: '2026-12-03T18:00:00Z', home: 'Al-Hilal', away: 'Al Nassr FC' });
+      match({ manual: true, kickoff: '2026-12-03T19:00:00Z', home: 'الأهلي', away: 'الاتحاد' });
+      expect(names()).toEqual([['دوري روشن السعودي', 'الهلال', 'النصر'], ['دوري روشن السعودي', 'الأهلي', 'الاتحاد']]);
+    });
+    it('a competition added later is named by the built-in dictionary; the owner can rename it', () => {
+      db.prepare("INSERT INTO competitions (provider, provider_code, name, enabled, sort_order) VALUES ('football-data', 'BL1', 'Bundesliga', 1, 9), ('manual', 'x', 'Sa7 Cup', 1, 10)").run();
+      match({ code: 'BL1', kickoff: '2026-12-03T18:00:00Z', home: 'Bayern', away: 'Dortmund' });
+      match({ code: 'x', manual: true, kickoff: '2026-12-03T19:00:00Z', home: 'أ', away: 'ب' });
+      expect(names()).toEqual([['الدوري الألماني', 'بايرن ميونخ', 'بوروسيا دورتموند'], ['Sa7 Cup', 'أ', 'ب']]);
+      db.prepare("INSERT INTO name_map (kind, source, name_ar) VALUES ('competition', '1. Bundesliga', 'البوندسليغا')").run();
+      expect(names()[0]).toEqual(['البوندسليغا', 'بايرن ميونخ', 'بوروسيا دورتموند']);
+    });
+    it('a team not known yet is "لم يُحدَّد" whatever the dictionaries hold', () => {
+      const a = match({ kickoff: '2026-12-03T18:00:00Z', home: '', away: '  ' });
+      full(a, 'Arsenal FC', null);
+      expect(names()).toEqual([['دوري أبطال أوروبا', 'لم يُحدَّد', 'لم يُحدَّد']]);
     });
   });
 

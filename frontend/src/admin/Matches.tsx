@@ -4,17 +4,24 @@
 //   المباريات            the switch that shows the card, the source's state and "refresh now",
 //                        a Yemen day's matches (channel override, hide), manual matches
 //   البطولات والقنوات    which competitions show and in what order, and competition -> channel rules
-//   القاموس              Arabic names: the names still in English first, then the whole dictionary
+//   القاموس              Arabic names: the names still in English first, then the owner's own
+//                        names, then the built-in dictionary to search and rename (T128)
+// T128 (FR-1611, decision q-10): the well-known teams and competitions come in Arabic from the
+// built-in dictionary. Beside each team of a match, "ترجمة" (a name no dictionary has) or
+// "الأسماء العربية" opens its Arabic name to write or change: saved once, it holds for every match
+// of that team, those already stored and those to come.
 // Days and times are Yemen time whatever this computer's clock says (Asia/Aden, UTC+3).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
+import { count } from '../lib/format';
 import { ADMIN_KEY, adminApi } from './api';
 import { moveId } from './Channels';
 
 export type Status = 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled';
+export type NameOrigin = 'admin' | 'builtin';
 export interface AdminMatch {
   id: number;
   provider: string;
@@ -26,6 +33,9 @@ export interface AdminMatch {
   away: string;
   homeAr: string | null;
   awayAr: string | null;
+  /** Who gave the Arabic name: the owner, or the built-in dictionary. */
+  homeArFrom: NameOrigin | null;
+  awayArFrom: NameOrigin | null;
   kickoffAt: number;
   day: string;
   time: string;
@@ -70,6 +80,15 @@ interface NameEntry {
   kind: 'team' | 'competition';
   source: string;
   nameAr: string;
+}
+export interface BuiltinEntry {
+  kind: 'team' | 'competition';
+  /** Its first spelling. */
+  source: string;
+  /** What is shown now. */
+  nameAr: string;
+  /** The built-in name, where the owner's differs from it. */
+  original: string | null;
 }
 interface RunResult {
   ok: boolean;
@@ -281,7 +300,11 @@ const nameOf = (source: string, ar: string | null) => (ar ? ar : source.trim() ?
 function MatchRow({ m, v, busy, run }: { m: AdminMatch; v: DayView; busy: boolean; run: Run }) {
   const [editing, setEditing] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [naming, setNaming] = useState(false);
   const label = `${nameOf(m.home, m.homeAr)} - ${nameOf(m.away, m.awayAr)}`;
+  // a team written in Arabic already (a manual match) or not known yet has nothing to translate
+  const teams = ([[m.home, m.homeAr, m.homeArFrom], [m.away, m.awayAr, m.awayArFrom]] as const).filter(([source]) => translatable(source));
+  const untranslated = teams.filter(([, ar]) => ar === null).length;
   const ruleName = v.channels.find((c) => c.id === m.ruleChannelId)?.name;
   const put = (body: Record<string, unknown>, done?: string) => run(() => adminApi.put(`/api/admin/matches/${m.id}`, body), done);
   const score = m.homeScore !== null && m.awayScore !== null && (m.shownStatus === 'live' || m.shownStatus === 'finished') ? `${m.homeScore} - ${m.awayScore}` : null;
@@ -299,7 +322,8 @@ function MatchRow({ m, v, busy, run }: { m: AdminMatch; v: DayView; busy: boolea
             {m.hidden ? ' · مخفية' : ''}
           </p>
           <p className="font-medium [overflow-wrap:anywhere]">
-            <Team source={m.home} ar={m.homeAr} /> {score ? <span dir="ltr" className="mx-1 font-mono">{score}</span> : <span className="mx-1 text-faint">-</span>} <Team source={m.away} ar={m.awayAr} />
+            <Team source={m.home} ar={m.homeAr} onTranslate={() => setNaming(true)} /> {score ? <span dir="ltr" className="mx-1 font-mono">{score}</span> : <span className="mx-1 text-faint">-</span>}{' '}
+            <Team source={m.away} ar={m.awayAr} onTranslate={() => setNaming(true)} />
           </p>
         </div>
         <span className={`rounded-full px-3 py-1 text-xs ${STATUS_TONE[m.shownStatus]}`}>{STATUS_LABEL[m.shownStatus]}</span>
@@ -324,6 +348,12 @@ function MatchRow({ m, v, busy, run }: { m: AdminMatch; v: DayView; busy: boolea
         <button type="button" className={small} disabled={busy} onClick={() => put({ hidden: !m.hidden })}>
           {m.hidden ? 'إظهار' : 'إخفاء'}
         </button>
+        {teams.length > 0 && (
+          <button type="button" className={untranslated ? `${small} text-warn` : small} aria-expanded={naming} aria-label={`الأسماء العربية: ${label}`} onClick={() => setNaming((x) => !x)}>
+            الأسماء العربية
+            {untranslated > 0 && ` (${untranslated} بلا ترجمة)`}
+          </button>
+        )}
         {m.manual && (
           <>
             <button type="button" className={small} disabled={busy} aria-expanded={editing} onClick={() => setEditing((x) => !x)}>
@@ -346,6 +376,14 @@ function MatchRow({ m, v, busy, run }: { m: AdminMatch; v: DayView; busy: boolea
           </>
         )}
       </div>
+      {naming && teams.length > 0 && (
+        <div className="mt-3 space-y-2 border-t border-line pt-3" role="group" aria-label={`الأسماء العربية لفريقَي المباراة: ${label}`}>
+          <p className="text-xs text-faint">الاسم الذي تحفظه هنا يظهر للمشتركين في كل مباريات الفريق، المحفوظة والقادمة.</p>
+          {teams.map(([source, ar, from]) => (
+            <TeamName key={source} source={source} ar={ar} from={from} busy={busy} run={run} />
+          ))}
+        </div>
+      )}
       {editing && (
         <ManualForm
           m={m}
@@ -362,14 +400,50 @@ function MatchRow({ m, v, busy, run }: { m: AdminMatch; v: DayView; busy: boolea
   );
 }
 
-function Team({ source, ar }: { source: string; ar: string | null }) {
+const ARABIC = /[\u0600-\u06FF]/;
+/** A source name that an Arabic name can be given to: not empty, not Arabic already. */
+export const translatable = (source: string): boolean => source.trim() !== '' && !ARABIC.test(source);
+
+function Team({ source, ar, onTranslate }: { source: string; ar: string | null; onTranslate: () => void }) {
   if (ar) return <span>{ar}</span>;
   if (!source.trim()) return <span className="text-muted">لم يُحدَّد</span>;
   return (
     <span>
-      {source}
-      {!/[\u0600-\u06FF]/.test(source) && <span className="ms-1 text-xs text-warn">(بلا اسم عربي)</span>}
+      <span dir={translatable(source) ? 'ltr' : undefined}>{source}</span>
+      {translatable(source) && (
+        <button type="button" className="ms-1.5 rounded-full bg-warn/15 px-2 py-0.5 text-xs font-normal text-warn hover:bg-warn/25" aria-label={`ترجمة ${source}`} title="بلا اسم عربي: يظهر للمشتركين كما هو" onClick={onTranslate}>
+          ترجمة
+        </button>
+      )}
     </span>
+  );
+}
+
+const ORIGIN_NOTE: Record<NameOrigin, string> = { builtin: 'من القاموس المدمج', admin: 'من أسمائك' };
+
+/** One team's Arabic name, to write or change (PUT /api/admin/name-map: for every match of the team). */
+function TeamName({ source, ar, from, busy, run }: { source: string; ar: string | null; from: NameOrigin | null; busy: boolean; run: Run }) {
+  const [value, setValue] = useState(ar ?? '');
+  const next = value.trim();
+  const changed = next !== '' && next !== (ar ?? '');
+  return (
+    <form
+      className="flex flex-wrap items-center gap-2 text-sm"
+      aria-label={`الاسم العربي لـ ${source}`}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (changed) run(() => adminApi.put('/api/admin/name-map', { kind: 'team', source, nameAr: next }), `حُفظ: «${next}» في كل مباريات ${source}.`);
+      }}
+    >
+      <span dir="ltr" className="min-w-0 flex-1 text-start [overflow-wrap:anywhere]">
+        {source}
+      </span>
+      <span className={`text-xs ${from ? 'text-muted' : 'text-warn'}`}>{from ? ORIGIN_NOTE[from] : 'بلا اسم عربي'}</span>
+      <input aria-label={`الاسم العربي لـ ${source}`} value={value} onChange={(e) => setValue(e.target.value)} placeholder="الاسم بالعربية" maxLength={100} className={`${input} h-9 w-44 text-sm`} />
+      <button type="submit" className={changed ? primary : small} disabled={busy || !changed}>
+        حفظ
+      </button>
+    </form>
   );
 }
 
@@ -606,7 +680,7 @@ function RuleRow({ r, label, channel, busy, run }: { r: Rule; label: string; cha
 const KIND_LABEL = { team: 'فريق', competition: 'بطولة' } as const;
 
 function Names({ missing, busy, run }: { missing: DayView['missing']; busy: boolean; run: Run }) {
-  const q = useQuery({ queryKey: [...KEY, 'names'], queryFn: () => adminApi.get<{ items: NameEntry[] }>('/api/admin/name-map') });
+  const q = useQuery({ queryKey: [...KEY, 'names'], queryFn: () => adminApi.get<{ items: NameEntry[]; builtin: BuiltinEntry[] }>('/api/admin/name-map') });
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState<NameEntry['kind']>('team');
   const [source, setSource] = useState('');
@@ -619,7 +693,7 @@ function Names({ missing, busy, run }: { missing: DayView['missing']; busy: bool
 
   return (
     <div className="space-y-6">
-      <Box title={`أسماء بلا ترجمة (${waiting.length})`} note="أسماء من المصدر لم تُعطَ اسماً عربياً بعد، فتظهر للمشتركين كما هي. الحروف الكبيرة والصغيرة سواء.">
+      <Box title={`أسماء بلا ترجمة (${waiting.length})`} note="أسماء من المصدر لا يعرفها القاموس المدمج ولم تعطها اسماً عربياً بعد، فتظهر للمشتركين كما هي. اكتب الاسم مرة واحدة فيظهر به في كل مباريات الفريق. الحروف الكبيرة والصغيرة سواء.">
         {waiting.length === 0 ? (
           <p className="text-sm text-muted">كل الأسماء لها اسم عربي.</p>
         ) : (
@@ -630,7 +704,7 @@ function Names({ missing, busy, run }: { missing: DayView['missing']; busy: bool
           </ul>
         )}
       </Box>
-      <Box title={`القاموس (${q.data.items.length})`}>
+      <Box title={`أسماؤك (${q.data.items.length})`} note="ما أضفته أو عدّلته أنت. اسمك يسبق القاموس المدمج دائماً، وحذفه يعيد الاسم المدمج إن وُجد.">
         <form
           className="flex flex-wrap items-center gap-2"
           aria-label="اسم جديد"
@@ -652,14 +726,71 @@ function Names({ missing, busy, run }: { missing: DayView['missing']; busy: bool
             إضافة
           </button>
         </form>
-        <input aria-label="بحث في القاموس" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="بحث…" className={`${input} w-full`} />
-        <ul className="space-y-1" aria-label="القاموس">
+        <input aria-label="بحث في أسمائك" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="بحث…" className={`${input} w-full`} />
+        <ul className="space-y-1" aria-label="أسماؤك">
           {shown.map((n) => (
             <NameRow key={n.id} n={n} busy={busy} run={run} />
           ))}
         </ul>
       </Box>
+      <Builtin entries={q.data.builtin} busy={busy} run={run} />
     </div>
+  );
+}
+
+/** Shown of a search of the built-in dictionary before "narrow the search". */
+export const BUILTIN_SHOWN = 30;
+
+/** The built-in dictionary's entries a search finds: by the English spelling (case ignored) or by
+ *  the Arabic name, the one shown or the built-in one under it. Nothing for less than two letters. */
+export function searchBuiltin(entries: readonly BuiltinEntry[], query: string): BuiltinEntry[] {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const lower = q.toLowerCase();
+  return entries.filter((e) => e.source.toLowerCase().includes(lower) || e.nameAr.includes(q) || (e.original ?? '').includes(q));
+}
+
+function Builtin({ entries, busy, run }: { entries: BuiltinEntry[]; busy: boolean; run: Run }) {
+  const [query, setQuery] = useState('');
+  const teams = entries.filter((e) => e.kind === 'team').length;
+  const found = searchBuiltin(entries, query);
+  return (
+    <Box
+      title="القاموس المدمج"
+      note={`يأتي مع البوابة: ${count(teams)} من الأندية والمنتخبات و${count(entries.length - teams)} من البطولات تظهر بالعربية تلقائياً، بلا إنترنت وبلا إعداد. ابحث عن اسم لتراه أو تغيّره؛ ما تغيّره يُحفظ في «أسماؤك».`}
+    >
+      <input aria-label="بحث في القاموس المدمج" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Liverpool أو ليفربول…" className={`${input} w-full`} />
+      {query.trim().length >= 2 && found.length === 0 && <p className="text-sm text-muted">ليس في القاموس المدمج. إن ظهر في مباراة فسمِّه من «أسماء بلا ترجمة» أو من صف المباراة.</p>}
+      {found.length > 0 && (
+        <ul className="space-y-1" aria-label="القاموس المدمج">
+          {found.slice(0, BUILTIN_SHOWN).map((e) => (
+            <BuiltinRow key={`${e.kind}:${e.source}:${e.nameAr}`} e={e} busy={busy} run={run} />
+          ))}
+        </ul>
+      )}
+      {found.length > BUILTIN_SHOWN && <p className="text-xs text-faint">و{count(found.length - BUILTIN_SHOWN)} غيرها: ضيّق البحث.</p>}
+    </Box>
+  );
+}
+
+function BuiltinRow({ e, busy, run }: { e: BuiltinEntry; busy: boolean; run: Run }) {
+  const [ar, setAr] = useState(e.nameAr);
+  const next = ar.trim();
+  const changed = next !== '' && next !== e.nameAr;
+  return (
+    <li className="flex flex-wrap items-center gap-2 border-b border-line py-1.5 text-sm" aria-label={e.source}>
+      <span className="w-12 text-xs text-muted">{KIND_LABEL[e.kind]}</span>
+      <span dir="ltr" className="min-w-0 flex-1 text-start">
+        {e.source}
+      </span>
+      {e.original !== null && <span className="text-xs text-muted">عدّلته (الأصل: {e.original})</span>}
+      <input aria-label={`الاسم العربي لـ ${e.source}`} value={ar} onChange={(ev) => setAr(ev.target.value)} maxLength={100} className={`${input} h-8 w-44 text-sm`} />
+      {changed && (
+        <button type="button" className={small} disabled={busy} onClick={() => run(() => adminApi.put('/api/admin/name-map', { kind: e.kind, source: e.source, nameAr: next }), `حُفظ: «${next}».`)}>
+          حفظ
+        </button>
+      )}
+    </li>
   );
 }
 

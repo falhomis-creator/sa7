@@ -43,6 +43,8 @@ interface Row {
   competition: string;
   home: string;
   away: string;
+  home_full: string | null;
+  away_full: string | null;
   kickoff_at: number;
   status: MatchStatus;
   home_score: number | null;
@@ -51,6 +53,13 @@ interface Row {
   manual: number;
   updated_at: number;
 }
+
+/** The owner's dictionary with the built-in one under it (names.ts). Oldest entry first: of two
+ *  owner's names for one built-in team, the newer holds (q-10.4). */
+export const loadNames = (db: Db): NameMap =>
+  new NameMap(
+    (db.prepare('SELECT kind, source, name_ar FROM name_map ORDER BY id').all() as { kind: NameKind; source: string; name_ar: string }[]).map((r) => ({ kind: r.kind, source: r.source, nameAr: r.name_ar })),
+  );
 
 const isoOf = (s: number): string => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
 
@@ -120,10 +129,10 @@ export function saveFetched(db: Db, provider: string, req: FetchRequest, r: Fetc
       const c = db.prepare('SELECT id FROM competitions WHERE provider = ? AND provider_code = ?').get(provider, code) as { id: number } | undefined;
       if (c) comps.set(code, c.id);
     }
-    const upsert = db.prepare(`INSERT INTO matches (provider, provider_match_id, competition_id, home, away, kickoff_at, status, home_score, away_score, fetched_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const upsert = db.prepare(`INSERT INTO matches (provider, provider_match_id, competition_id, home, away, home_full, away_full, kickoff_at, status, home_score, away_score, fetched_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (provider, provider_match_id) DO UPDATE SET
-        competition_id = excluded.competition_id, home = excluded.home, away = excluded.away, kickoff_at = excluded.kickoff_at,
+        competition_id = excluded.competition_id, home = excluded.home, away = excluded.away, home_full = excluded.home_full, away_full = excluded.away_full, kickoff_at = excluded.kickoff_at,
         status = excluded.status, home_score = excluded.home_score, away_score = excluded.away_score,
         fetched_at = excluded.fetched_at, updated_at = excluded.updated_at`);
     const kept: string[] = [];
@@ -133,7 +142,7 @@ export function saveFetched(db: Db, provider: string, req: FetchRequest, r: Fetc
         out.skipped++;
         continue;
       }
-      upsert.run(provider, m.providerMatchId, comp, m.home, m.away, m.kickoffAt, m.status, m.homeScore, m.awayScore, nowS, nowS);
+      upsert.run(provider, m.providerMatchId, comp, m.home, m.away, m.homeFull ?? null, m.awayFull ?? null, m.kickoffAt, m.status, m.homeScore, m.awayScore, nowS, nowS);
       kept.push(m.providerMatchId);
       out.saved++;
     }
@@ -173,22 +182,20 @@ export function matchesToday(db: Db, nowS: number, providers: readonly string[])
   const { from, to } = yemenDayRange(nowS);
   const rows = db
     .prepare(
-      `SELECT m.id, m.provider, m.competition_id, c.name AS competition, m.home, m.away, m.kickoff_at, m.status, m.home_score, m.away_score,
+      `SELECT m.id, m.provider, m.competition_id, c.name AS competition, m.home, m.away, m.home_full, m.away_full, m.kickoff_at, m.status, m.home_score, m.away_score,
               m.channel_override_id, m.manual, m.updated_at
          FROM matches m JOIN competitions c ON c.id = m.competition_id
         WHERE c.enabled = 1 AND m.hidden = 0 AND m.kickoff_at >= ? AND m.kickoff_at < ?
         ORDER BY m.kickoff_at, c.sort_order, c.id, m.id`,
     )
     .all(from - LIVE_CARRY_S, to) as unknown as Row[];
-  const names = new NameMap(
-    (db.prepare('SELECT kind, source, name_ar FROM name_map').all() as { kind: NameKind; source: string; name_ar: string }[]).map((r) => ({ kind: r.kind, source: r.source, nameAr: r.name_ar })),
-  );
+  const names = loadNames(db);
   const rules = (
     db.prepare('SELECT id, competition_id, channel_id, priority, active FROM match_rules').all() as { id: number; competition_id: number; channel_id: number; priority: number; active: number }[]
   ).map((r): MatchRule => ({ id: r.id, competitionId: r.competition_id, channelId: r.channel_id, priority: r.priority, active: r.active === 1 }));
   const visible = new Set((db.prepare('SELECT id FROM channels WHERE visible = 1').all() as { id: number }[]).map((r) => r.id));
   const usable = (id: number) => visible.has(id);
-  const team = (s: string) => (s.trim() ? names.ar('team', s) : UNKNOWN_TEAM);
+  const team = (s: string, full: string | null) => (s.trim() ? names.ar('team', s, full) : UNKNOWN_TEAM);
 
   const matches: TodayMatch[] = [];
   let newest: number | null = null;
@@ -200,8 +207,8 @@ export function matchesToday(db: Db, nowS: number, providers: readonly string[])
     matches.push({
       id: r.id,
       competition: names.ar('competition', r.competition),
-      home: team(r.home),
-      away: team(r.away),
+      home: team(r.home, r.home_full),
+      away: team(r.away, r.away_full),
       kickoff: isoOf(r.kickoff_at),
       kickoffLocal: kickoffLocal(r.kickoff_at),
       status,

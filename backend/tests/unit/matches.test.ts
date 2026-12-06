@@ -135,11 +135,14 @@ describe('NameMap: the Arabic dictionary', () => {
     expect(map.ar('team', 'Real Madrid CF')).toBe('ريال مدريد');
     expect(map.ar('competition', 'Premier League')).toBe('الدوري الإنجليزي');
   });
-  it('gives the source name when there is no translation', () => {
-    expect(map.ar('team', 'FC Barcelona')).toBe('FC Barcelona');
-    expect(map.ar('team', 'Liverpool FC')).toBe('Liverpool FC');
-    expect(map.ar('team', '  Arsenal FC ')).toBe('Arsenal FC');
-    expect(new NameMap([]).ar('competition', 'Serie A')).toBe('Serie A');
+  it('gives the source name when no dictionary has a translation', () => {
+    expect(map.ar('team', 'Sa7 Rovers FC')).toBe('Sa7 Rovers FC');
+    expect(map.ar('team', '  Zed United ')).toBe('Zed United');
+    expect(new NameMap([]).ar('competition', 'Sa7 Cup')).toBe('Sa7 Cup');
+    expect(new NameMap([{ kind: 'team', source: 'Zed United', nameAr: '  ' }]).ar('team', 'Zed United')).toBe('Zed United');
+  });
+  it('an entry the owner left empty is not a translation: the built-in dictionary answers (T128)', () => {
+    expect(map.ar('team', 'Liverpool FC')).toBe('ليفربول');
   });
   it('ignores case, in every alphabet, and extra spaces', () => {
     expect(map.ar('team', 'REAL MADRID CF')).toBe('ريال مدريد');
@@ -151,6 +154,8 @@ describe('NameMap: the Arabic dictionary', () => {
   it('teams and competitions are separate', () => {
     expect(map.ar('competition', 'Real Madrid CF')).toBe('Real Madrid CF');
     expect(map.ar('team', 'Premier League')).toBe('Premier League');
+    expect(map.has('competition', 'Real Madrid CF')).toBe(false);
+    expect(map.has('team', 'Real Madrid CF')).toBe(true);
   });
   it('nameKey is what the admin routes check duplicates by', () => {
     expect(nameKey(' Club  ATLÉTICO de Madrid ')).toBe(nameKey('club atlético de madrid'));

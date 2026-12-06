@@ -12,6 +12,10 @@ export interface ProviderMatch {
   /** As the source writes it; '' while the team is not known yet (a draw still to come). */
   home: string;
   away: string;
+  /** A longer spelling of the same names, where the source has one and it differs ("Manchester
+   *  City FC" beside "Man City"): a second chance for the built-in dictionary (T128, q-10.3). */
+  homeFull?: string;
+  awayFull?: string;
   /** UTC, seconds. */
   kickoffAt: number;
   status: MatchStatus;

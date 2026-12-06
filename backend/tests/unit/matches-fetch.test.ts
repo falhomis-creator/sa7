@@ -26,8 +26,26 @@ const fd = (o: Record<string, unknown> = {}) => ({
 });
 
 describe('toMatch: one entry of football-data.org', () => {
-  it('a match to come: short names, kickoff in seconds, no score', () => {
-    expect(toMatch(fd())).toEqual({ providerMatchId: '537001', competitionCode: 'CL', home: 'Real Madrid', away: 'Man City', kickoffAt: s('2026-12-03T20:00:00Z'), status: 'scheduled', homeScore: null, awayScore: null });
+  it('a match to come: short names, the long ones beside them, kickoff in seconds, no score', () => {
+    expect(toMatch(fd())).toEqual({
+      providerMatchId: '537001', competitionCode: 'CL', home: 'Real Madrid', away: 'Man City', homeFull: 'Real Madrid CF', awayFull: 'Manchester City FC',
+      kickoffAt: s('2026-12-03T20:00:00Z'), status: 'scheduled', homeScore: null, awayScore: null,
+    });
+  });
+  it('no long name where it says nothing more than the short one, or there is none (T128)', () => {
+    const same = toMatch(fd({ homeTeam: { name: ' Chelsea ', shortName: 'Chelsea' }, awayTeam: { name: null, shortName: 'Arsenal' } }));
+    expect(same).toMatchObject({ home: 'Chelsea', away: 'Arsenal' });
+    expect(same).not.toHaveProperty('homeFull');
+    expect(same).not.toHaveProperty('awayFull');
+    // the long name is the only one: it is the name, not a second one
+    const only = toMatch(fd({ homeTeam: { name: 'Al Hilal SFC', shortName: null }, awayTeam: { name: '  ', shortName: null } }));
+    expect(only).toMatchObject({ home: 'Al Hilal SFC', away: '' });
+    expect(only).not.toHaveProperty('homeFull');
+    expect(only).not.toHaveProperty('awayFull');
+    // a short name left empty is no short name: the long one is the name
+    const empty = toMatch(fd({ homeTeam: { name: 'Al Hilal SFC', shortName: '  ' }, awayTeam: { name: ' Arsenal FC ', shortName: ' Arsenal ' } }));
+    expect(empty).toMatchObject({ home: 'Al Hilal SFC', away: 'Arsenal', awayFull: 'Arsenal FC' });
+    expect(empty).not.toHaveProperty('homeFull');
   });
   it('the full name where there is no short one, and "" for a team not known yet', () => {
     const m = toMatch(fd({ homeTeam: { name: 'Al Hilal SFC', shortName: null }, awayTeam: { id: null, name: null, shortName: null } }));
@@ -263,6 +281,14 @@ describe('saveFetched', () => {
   });
   const res = (...matches: FetchResult['matches']): FetchResult => ({ matches, skipped: 0, reasons: [] });
   const rows = () => db.prepare('SELECT provider_match_id AS id, status, home_score, kickoff_at, channel_override_id, hidden FROM matches ORDER BY id').all();
+
+  it('writes the long names beside the short ones, and takes them away when the source no longer gives them (T128)', () => {
+    const names = () => db.prepare('SELECT home, away, home_full, away_full FROM matches').all();
+    saveFetched(db, 'football-data', req, res(m('1', { home: 'Man City', away: 'Inter', homeFull: 'Manchester City FC' })), NOW);
+    expect(names()).toEqual([{ home: 'Man City', away: 'Inter', home_full: 'Manchester City FC', away_full: null }]);
+    saveFetched(db, 'football-data', req, res(m('1', { home: 'Man City', away: 'Inter', awayFull: 'FC Internazionale Milano' })), NOW + 300);
+    expect(names()).toEqual([{ home: 'Man City', away: 'Inter', home_full: null, away_full: 'FC Internazionale Milano' }]);
+  });
 
   it('updates a match in place and keeps what the admin set on it', () => {
     saveFetched(db, 'football-data', req, res(m('1')), NOW);

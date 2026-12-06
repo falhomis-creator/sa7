@@ -48,8 +48,13 @@ const answer = z.object({ matches: z.array(z.unknown()) });
 
 type Pair = z.infer<typeof pair>;
 const side = (p: Pair, s: 'home' | 'away'): number | null => p?.[s] ?? p?.[s === 'home' ? 'homeTeam' : 'awayTeam'] ?? null;
-/** The short name ("Real Madrid", "Man City") where there is one. */
-const nameOf = (t: z.infer<typeof team>): string => (t?.shortName ?? t?.name ?? '').trim();
+/** The short name ("Real Madrid", "Man City") where there is one (an empty one is none). */
+const nameOf = (t: z.infer<typeof team>): string => (t?.shortName ?? '').trim() || (t?.name ?? '').trim();
+/** The long name ("Manchester City FC") where it says more than the short one (q-10.3), or ''. */
+const fullOf = (t: z.infer<typeof team>): string => {
+  const full = (t?.name ?? '').trim();
+  return full === nameOf(t) ? '' : full;
+};
 
 /** One entry of the answer, or why it is left out. */
 export function toMatch(raw: unknown): ProviderMatch | string {
@@ -70,11 +75,15 @@ export function toMatch(raw: unknown): ProviderMatch | string {
     away = Math.max(0, away - pa);
   }
   const scored = status === 'live' || status === 'finished';
+  const homeFull = fullOf(m.homeTeam);
+  const awayFull = fullOf(m.awayTeam);
   return {
     providerMatchId: String(m.id),
     competitionCode: m.competition.code,
     home: nameOf(m.homeTeam),
     away: nameOf(m.awayTeam),
+    ...(homeFull ? { homeFull } : {}),
+    ...(awayFull ? { awayFull } : {}),
     kickoffAt,
     status,
     homeScore: scored ? home : null,

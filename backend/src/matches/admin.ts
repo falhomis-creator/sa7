@@ -10,8 +10,12 @@
 //   GET    /api/admin/competitions             with the free plan's competitions not added yet
 //   POST   /api/admin/competitions             { provider: 'football-data', providerCode } | { provider: 'manual', name }  201
 //   PUT    /api/admin/competitions/order       { ids }   PUT /{id} { enabled?, name? }   DELETE /{id} 204
-//   GET    /api/admin/name-map                 the dictionary, and the names it misses
+//   GET    /api/admin/name-map                 the owner's dictionary, the names no dictionary has,
+//                                              and the built-in dictionary as it shows now (T128)
 //   POST   /api/admin/name-map                 { kind, source, nameAr } 201   PUT /{id}   DELETE /{id} 204
+//   PUT    /api/admin/name-map                 { kind, source, nameAr }: the Arabic name of this source
+//                                              name from now on, new or changed (T128: one button
+//                                              beside a team, whether it had a name or not)
 //   GET    /api/admin/match-rules              POST { competitionId, channelId, priority?, active? } 201
 //   PUT    /api/admin/match-rules/{id}         DELETE /{id} 204
 // The switch that shows the card is the setting matches.enabled (PUT /api/admin/settings).
@@ -23,12 +27,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
-import { NameMap, nameKey, type NameKind } from './names.js';
+import { BUILTIN_NAMES, nameKey, type NameKind, type NameOrigin } from './names.js';
 import { FOOTBALL_DATA } from './providers/footballData.js';
 import { STATUSES, type MatchStatus } from './providers/types.js';
 import { NO_CHANNEL, ruleChannel, shownChannel, type MatchRule } from './rules.js';
 import type { RunResult } from './scheduler.js';
-import { displayStatus, matchesEnabled, providerState, type ProviderState } from './store.js';
+import { displayStatus, loadNames, matchesEnabled, providerState, type ProviderState } from './store.js';
 import { fromYemenLocal, kickoffLocal, yemenDay } from './time.js';
 
 export const TEAM_MAX = 60;
@@ -61,9 +65,12 @@ export interface AdminMatch {
   competitionEnabled: boolean;
   home: string;
   away: string;
-  /** null: not in the dictionary yet (the card shows the name as it is). */
+  /** null: in no dictionary yet (the card shows the name as it is). */
   homeAr: string | null;
   awayAr: string | null;
+  /** Who gave the Arabic name: the owner ('admin') or the built-in dictionary (T128). */
+  homeArFrom: NameOrigin | null;
+  awayArFrom: NameOrigin | null;
   kickoffAt: number;
   /** Yemen date and time, as the admin writes them. */
   day: string;
@@ -103,6 +110,8 @@ interface MatchRow {
   comp_enabled: number;
   home: string;
   away: string;
+  home_full: string | null;
+  away_full: string | null;
   kickoff_at: number;
   status: MatchStatus;
   home_score: number | null;
@@ -128,8 +137,7 @@ const fail = (details: Record<string, string>) => {
 const oneLine = (s: string) => s.trim().replace(/\s+/g, ' ');
 const ARABIC = /[\u0600-\u06FF]/;
 
-const names = (db: Db) =>
-  new NameMap((db.prepare('SELECT kind, source, name_ar FROM name_map').all() as { kind: NameKind; source: string; name_ar: string }[]).map((r) => ({ kind: r.kind, source: r.source, nameAr: r.name_ar })));
+const names = loadNames;
 const rules = (db: Db): MatchRule[] =>
   (db.prepare('SELECT id, competition_id, channel_id, priority, active FROM match_rules').all() as { id: number; competition_id: number; channel_id: number; priority: number; active: number }[]).map((r) => ({
     id: r.id,
@@ -143,7 +151,7 @@ const channelExists = (db: Db, id: number) => db.prepare('SELECT 1 FROM channels
 const competitionExists = (db: Db, id: number) => db.prepare('SELECT 1 FROM competitions WHERE id = ?').get(id) !== undefined;
 
 // ------------------------------------------------------------------ matches
-const MATCH_SELECT = `SELECT m.id, m.provider, m.manual, m.competition_id, c.name AS competition, c.enabled AS comp_enabled, m.home, m.away, m.kickoff_at,
+const MATCH_SELECT = `SELECT m.id, m.provider, m.manual, m.competition_id, c.name AS competition, c.enabled AS comp_enabled, m.home, m.away, m.home_full, m.away_full, m.kickoff_at,
   m.status, m.home_score, m.away_score, m.hidden, m.channel_override_id, m.updated_at FROM matches m JOIN competitions c ON c.id = m.competition_id`;
 
 function toAdmin(db: Db, rows: MatchRow[], nowS: number): AdminMatch[] {
@@ -151,20 +159,24 @@ function toAdmin(db: Db, rows: MatchRow[], nowS: number): AdminMatch[] {
   const rs = rules(db);
   const visible = new Set(channelRows(db).filter((c) => c.visible === 1).map((c) => c.id));
   const usable = (id: number) => visible.has(id);
-  const ar = (kind: NameKind, s: string) => (s.trim() && map.has(kind, s) ? map.ar(kind, s) : null);
+  const team = (s: string, full: string | null) => (s.trim() ? map.resolve('team', s, full) : null);
   return rows.map((r) => {
     const rule = ruleChannel(rs, r.competition_id, usable);
+    const home = team(r.home, r.home_full);
+    const away = team(r.away, r.away_full);
     return {
       id: r.id,
       provider: r.provider,
       manual: r.manual === 1,
       competitionId: r.competition_id,
-      competition: ar('competition', r.competition) ?? r.competition,
+      competition: map.ar('competition', r.competition),
       competitionEnabled: r.comp_enabled === 1,
       home: r.home,
       away: r.away,
-      homeAr: ar('team', r.home),
-      awayAr: ar('team', r.away),
+      homeAr: home?.nameAr ?? null,
+      awayAr: away?.nameAr ?? null,
+      homeArFrom: home?.origin ?? null,
+      awayArFrom: away?.origin ?? null,
       kickoffAt: r.kickoff_at,
       day: yemenDay(r.kickoff_at),
       time: kickoffLocal(r.kickoff_at),
@@ -187,19 +199,20 @@ function matchRow(db: Db, id: number): MatchRow {
   return r;
 }
 
-/** Source names (teams of the stored matches, competitions of the provider) with no Arabic name yet. */
+/** Source names (teams of the stored matches, competitions of the provider) that neither the
+ *  owner's dictionary nor the built-in one has an Arabic name for. */
 export function missingNames(db: Db): { team: string[]; competition: string[] } {
   const map = names(db);
-  const need = (kind: NameKind, list: string[]) => {
+  const need = (kind: NameKind, list: { n: string; full: string | null }[]) => {
     const seen = new Map<string, string>();
     for (const s of list) {
-      const t = s.trim();
-      if (t && !ARABIC.test(t) && !map.has(kind, t) && !seen.has(nameKey(t))) seen.set(nameKey(t), t);
+      const t = s.n.trim();
+      if (t && !ARABIC.test(t) && !map.has(kind, t, s.full) && !seen.has(nameKey(t))) seen.set(nameKey(t), t);
     }
     return [...seen.values()].sort((a, b) => a.localeCompare(b));
   };
-  const teams = (db.prepare('SELECT home AS n FROM matches UNION SELECT away FROM matches').all() as { n: string }[]).map((r) => r.n);
-  const comps = (db.prepare('SELECT name AS n FROM competitions').all() as { n: string }[]).map((r) => r.n);
+  const teams = db.prepare('SELECT home AS n, home_full AS full FROM matches UNION SELECT away, away_full FROM matches').all() as { n: string; full: string | null }[];
+  const comps = (db.prepare('SELECT name AS n FROM competitions').all() as { n: string }[]).map((r) => ({ n: r.n, full: null }));
   return { team: need('team', teams), competition: need('competition', comps) };
 }
 
@@ -340,7 +353,7 @@ export function listCompetitions(db: Db): AdminCompetition[] {
     provider: r.provider,
     providerCode: r.provider_code,
     name: r.name,
-    nameAr: map.has('competition', r.name) ? map.ar('competition', r.name) : null,
+    nameAr: map.resolve('competition', r.name)?.nameAr ?? null,
     enabled: r.enabled === 1,
     sortOrder: r.sort_order,
   }));
@@ -374,7 +387,7 @@ export function createCompetition(db: Db, raw: unknown): AdminCompetition {
     const fc = c as (typeof FOOTBALL_DATA_FREE)[number];
     id = db.tx(() => {
       const r = db.prepare('INSERT INTO competitions (provider, provider_code, name, enabled, sort_order) VALUES (?, ?, ?, 1, ?) RETURNING id').get(FOOTBALL_DATA, fc.code, fc.name, last + 1) as { id: number };
-      // its Arabic name, unless the dictionary already has one (z2)
+      // its Arabic name, unless a dictionary already has one (z2; since T128 the built-in one has all twelve)
       if (!names(db).has('competition', fc.name)) db.prepare("INSERT INTO name_map (kind, source, name_ar) VALUES ('competition', ?, ?)").run(fc.name, fc.nameAr);
       return r.id;
     });
@@ -473,6 +486,45 @@ export function updateName(db: Db, id: number, raw: unknown): NameEntry {
 
 export function deleteName(db: Db, id: number): void {
   if (!db.prepare('DELETE FROM name_map WHERE id = ?').run(id).changes) throw notFound('هذا الاسم');
+}
+
+/** T128, q-10.5: "this source name is shown as this from now on". The owner's entry for the name
+ *  is changed where there is one (case and spacing ignored, t7) and written where there is none;
+ *  a built-in name is left in its file and passed over. */
+export function setName(db: Db, raw: unknown): NameEntry {
+  const b = parse(nameBody, raw);
+  const source = oneLine(b.source);
+  const nameAr = oneLine(b.nameAr);
+  const details: Record<string, string> = {};
+  if (source.length < 1 || source.length > NAME_MAX) details.source = `1 to ${NAME_MAX} characters`;
+  if (nameAr.length < 1 || nameAr.length > NAME_MAX) details.nameAr = `1 to ${NAME_MAX} characters`;
+  fail(details);
+  const mine = (db.prepare('SELECT id, source FROM name_map WHERE kind = ? ORDER BY id').all(b.kind) as { id: number; source: string }[]).find((r) => nameKey(r.source) === nameKey(source));
+  if (mine) {
+    db.prepare('UPDATE name_map SET name_ar = ? WHERE id = ?').run(nameAr, mine.id);
+    return { id: mine.id, kind: b.kind, source: mine.source, nameAr };
+  }
+  const r = db.prepare('INSERT INTO name_map (kind, source, name_ar) VALUES (?, ?, ?) RETURNING id').get(b.kind, source, nameAr) as { id: number };
+  return { id: r.id, kind: b.kind, source, nameAr };
+}
+
+export interface BuiltinEntry {
+  kind: NameKind;
+  /** Its first spelling. */
+  source: string;
+  /** What is shown now: the owner's name where he gave one, under any of its spellings. */
+  nameAr: string;
+  /** The built-in name, where the owner's differs from it. */
+  original: string | null;
+}
+
+/** The built-in dictionary as it shows now (T128): teams first, in the file's order. */
+export function listBuiltin(db: Db): BuiltinEntry[] {
+  const map = names(db);
+  return BUILTIN_NAMES.map((b) => {
+    const nameAr = map.ar(b.kind, b.source);
+    return { kind: b.kind, source: b.source, nameAr, original: nameAr === b.nameAr ? null : b.nameAr };
+  });
 }
 
 // ------------------------------------------------------------------ competition -> channel rules
@@ -583,7 +635,12 @@ export function matchAdminRoutes(app: FastifyInstance, d: MatchAdminDeps): void 
     return reply.code(204).send();
   });
 
-  app.get('/api/admin/name-map', async () => ({ items: listNames(db), missing: missingNames(db) }));
+  app.get('/api/admin/name-map', async () => ({ items: listNames(db), missing: missingNames(db), builtin: listBuiltin(db) }));
+  app.put('/api/admin/name-map', async (req) => {
+    const n = setName(db, req.body);
+    req.log.info({ admin: who(req), name: n.id, kind: n.kind }, 'arabic name set');
+    return n;
+  });
   app.post('/api/admin/name-map', async (req, reply) => reply.code(201).send(createName(db, req.body)));
   app.put<{ Params: { id: string } }>('/api/admin/name-map/:id', async (req) => updateName(db, idParam(req.params.id, 'هذا الاسم'), req.body));
   app.delete<{ Params: { id: string } }>('/api/admin/name-map/:id', async (req, reply) => {
