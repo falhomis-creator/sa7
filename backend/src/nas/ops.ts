@@ -102,11 +102,23 @@ export const LIST_NOT_SHOWN = 50;
 export interface CountLimits {
   dirs: number;
   ms: number;
+  /** Stop once this many files were found (1: "is there any?"). */
+  files?: number;
+  /** Go down into the last folder found before reading the folders beside it: the way to a first file is short. */
+  deep?: boolean;
 }
 /** One folder's own count: a whole series library folder of the real NAS is under 2,000 folders. */
 export const LINK_COUNT: CountLimits = Object.freeze({ dirs: 6000, ms: 180_000 });
-/** "Has this folder any media?": answered by its first files. */
-export const QUICK_COUNT: CountLimits = Object.freeze({ dirs: 40, ms: 20_000 });
+/**
+ * "Has this folder any media?": downwards first, and answered by the first file.
+ * Until 2026-12-06 this read 40 folders level by level and took "none found so far" for "none":
+ * a folder of year folders, with many series whose episodes lie in season folders, has no file
+ * in its first 40 folders read that way, and the owner's first real link was refused for it.
+ * The 2,000 folders are only ever read where there is nothing to find.
+ */
+export const QUICK_COUNT: CountLimits = Object.freeze({ dirs: 2000, ms: 60_000, files: 1, deep: true });
+/** How many files a folder that shows no title holds, for the line that names it: an idea of it, not a count. */
+export const NOT_SHOWN_COUNT: CountLimits = Object.freeze({ dirs: 60, ms: 20_000, deep: true });
 /** The look at the folders of the libraries after a sync. */
 export const NOT_SHOWN_LOOK: CountLimits = Object.freeze({ dirs: 3000, ms: 120_000 });
 
@@ -133,18 +145,21 @@ export interface Counted {
   names: string[];
   complete: boolean;
 }
-/** The files of one kind under a folder, by their names alone. A folder that cannot be read ends the count as incomplete. */
+/**
+ * The files of one kind under a folder, by their names alone. A folder that cannot be read, or a
+ * ceiling reached, leaves the count incomplete: files 0 with complete false is "not known", never "none".
+ */
 export async function countMedia(list: ListDir, dir: string, sep: string, want: Want, limits: CountLimits, keep: number, now: () => number = Date.now): Promise<Counted> {
   const out: Counted = { files: 0, names: [], complete: true };
   const until = now() + limits.ms;
   const queue: { dir: string; rel: string }[] = [{ dir, rel: '' }];
   let read = 0;
   while (queue.length) {
-    if (read >= limits.dirs || now() >= until) {
+    if (read >= limits.dirs || now() >= until || (limits.files !== undefined && out.files >= limits.files)) {
       out.complete = false;
       break;
     }
-    const at = queue.shift() as { dir: string; rel: string };
+    const at = (limits.deep ? queue.pop() : queue.shift()) as { dir: string; rel: string };
     read += 1;
     let entries;
     try {
@@ -166,6 +181,12 @@ export async function countMedia(list: ListDir, dir: string, sep: string, want: 
     }
   }
   return out;
+}
+
+/** Is there a file of this kind under the folder? 'unknown': none was found, and not all of it could be read. */
+export async function holdsMedia(list: ListDir, dir: string, sep: string, want: Want, limits: CountLimits = QUICK_COUNT, now: () => number = Date.now): Promise<'yes' | 'no' | 'unknown'> {
+  const c = await countMedia(list, dir, sep, want, limits, 0, now);
+  return c.files > 0 ? 'yes' : c.complete ? 'no' : 'unknown';
 }
 
 // ------------------------------------------------------------------ what may be linked where
@@ -195,9 +216,9 @@ export function linkTarget(hint: PlanHint, pathKey: string): LinkTarget {
   return { library: hint.library, near: [], refused: null };
 }
 
-/** Folders named as a year: "2023", "٢٠٢٤". */
+/** Folders named as a year, or as a few years: "2023", "٢٠٢٤", "2021-2022", "2021 - 22". */
 export function yearNamedFolders(names: readonly string[]): string[] {
-  return names.filter((n) => /^(?:19|20)\d{2}$/.test(String(n).trim().replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))));
+  return names.filter((n) => /^(?:19|20)\d{2}(?:\s*[-_\u2013]\s*(?:(?:19|20)\d{2}|\d{2}))?$/.test(String(n).trim().replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))));
 }
 /**
  * ق-05.12: a folder of year folders. Given whole to a series library, Jellyfin would show "2023"
@@ -547,28 +568,17 @@ export class NasOps {
     }
     const want = wantOf(section.kind);
     const quick = this.o.limits?.quick ?? QUICK_COUNT;
+    const none = want === 'audio' ? 'لا ملفات صوت في هذا المجلد تقرؤها هذه المكتبة.' : 'لا ملفات فيديو في هذا المجلد تقرؤها هذه المكتبة.';
+    const any = await holdsMedia(this.o.list, folder.path, this.sep, want, quick, this.now);
+    if (any === 'no') throw refuse(none);
+    if (any === 'unknown') throw refuse('لم نعثر على ملف من نوع هذه المكتبة في المجلد، وقراءته لم تكتمل (مجلدات كثيرة جداً، أو مجلد لم يُجب). أعد المحاولة؛ وإن تكرر فأبلغ المدير.');
     // ق-05.12: a folder of year folders goes to a series library folder by folder
     let each: string[] | null = null;
+    const groups: string[] = [];
     if (lib.CollectionType === 'tvshows' && holdsYearsDirectly(dirs)) {
-      each = [];
-      for (const name of dirs) {
-        const at = `${folder.path}${this.sep}${name}`;
-        let own;
-        try {
-          own = (await this.o.list(at)).filter((e) => e.dir && !SKIP_DIR.test(e.name)).map((e) => e.name);
-        } catch {
-          throw refuse(`تعذّرت قراءة المجلد «${name}» داخله على الـ NAS الآن. أعد المحاولة.`);
-        }
-        if ((await countMedia(this.o.list, at, this.sep, want, quick, 0, this.now)).files === 0) continue;
-        if (holdsSeasonsDirectly(own)) {
-          throw refuse(`هذا المجلد فيه مجلدات سنوات، ومعها «${name}» وفيه مواسم مسلسل مباشرة. انقل «${name}» إلى داخل مجلد سنته (من File Station)، ثم اضغط «ربط ومزامنة» مرة أخرى.`);
-        }
-        each.push(name);
-      }
-      if (each.length === 0) throw refuse('لا ملفات فيديو في هذا المجلد تقرؤها هذه المكتبة.');
+      each = await this.eachFolder(folder.path, dirs, want, quick, groups);
+      if (each.length === 0) throw refuse(none);
     }
-    const some = await countMedia(this.o.list, folder.path, this.sep, want, quick, 0, this.now);
-    if (some.files === 0) throw refuse(want === 'audio' ? 'لا ملفات صوت في هذا المجلد تقرؤها هذه المكتبة.' : 'لا ملفات فيديو في هذا المجلد تقرؤها هذه المكتبة.');
 
     let readable: boolean;
     try {
@@ -581,7 +591,7 @@ export class NasOps {
     const opId = this.begin('link', { folderId: Number(folder.id), path: folder.path, library: name, sectionId: Number(section.id), step: 'add', admin });
     this.o.log?.info(`NAS operation #${opId}: link ${folder.path} to "${name}" (by ${admin ?? '?'})`);
     const inPlan = hint.kind === 'batch' || hint.kind === 'added';
-    this.done = this.runLink(opId, { id: Number(folder.id), path: folder.path, key: folder.path_key }, name, section, { each, inPlan, admin })
+    this.done = this.runLink(opId, { id: Number(folder.id), path: folder.path, key: folder.path_key }, name, section, { each, groups, inPlan, admin })
       .catch((e: unknown) => this.end(opId, 'failed', `حدث خطأ غير متوقع: ${text(e)}`, null))
       .finally(() => {
         this.o.lock.release();
@@ -591,12 +601,42 @@ export class NasOps {
     return { opId };
   }
 
+  /**
+   * ق-05.12: the folders of a folder of years that become paths of a series library, by the names
+   * below it ("2023", or "كوري\\2023" when a folder among the years is itself a folder of years:
+   * one level more, no deeper). A folder with no video is left out; one that could not be read to
+   * the end is taken (an empty path harms nothing, a year left out would be lost without a word).
+   * groups: the folders that were opened that way, for the plan.
+   */
+  private async eachFolder(base: string, dirs: readonly string[], want: Want, quick: CountLimits, groups: string[], prefix = ''): Promise<string[]> {
+    const out: string[] = [];
+    for (const name of [...dirs].sort((a, b) => a.localeCompare(b, 'ar', { numeric: true }))) {
+      const at = `${base}${this.sep}${name}`;
+      const shown = `${prefix}${name}`;
+      let own;
+      try {
+        own = (await this.o.list(at)).filter((e) => e.dir && !SKIP_DIR.test(e.name)).map((e) => e.name);
+      } catch {
+        throw refuse(`تعذّرت قراءة المجلد «${shown}» داخله على الـ NAS الآن. أعد المحاولة.`);
+      }
+      if ((await holdsMedia(this.o.list, at, this.sep, want, quick, this.now)) === 'no') continue;
+      if (holdsSeasonsDirectly(own)) {
+        throw refuse(`هذا المجلد فيه مجلدات سنوات، ومعها «${shown}» وفيه مواسم مسلسل مباشرة. انقل «${shown}» إلى داخل مجلد سنته (من File Station)، ثم اضغط «ربط ومزامنة» مرة أخرى.`);
+      }
+      if (prefix === '' && holdsYearsDirectly(own)) {
+        groups.push(name);
+        out.push(...(await this.eachFolder(at, own, want, quick, groups, `${name}${this.sep}`)));
+      } else out.push(shown);
+    }
+    return out;
+  }
+
   private async runLink(
     opId: number,
     folder: { id: number; path: string; key: string },
     library: string,
     section: Section,
-    how: { each: string[] | null; inPlan: boolean; admin: string | null },
+    how: { each: string[] | null; groups: string[]; inPlan: boolean; admin: string | null },
   ): Promise<void> {
     const { db, jf } = this.o;
     const wanted = how.each ? how.each.map((name) => ({ name, path: `${folder.path}${this.sep}${name}` })) : [{ name: '', path: folder.path }];
@@ -626,7 +666,10 @@ export class NasOps {
     let plan: LinkProof['plan'] = how.inPlan ? 'already' : null;
     if (!how.inPlan && this.o.recordAdded) {
       try {
-        this.o.recordAdded({ library, path: this.planPath(folder.path), each: how.each !== null, at: new Date(this.now()).toISOString(), by: how.admin });
+        const at = new Date(this.now()).toISOString();
+        this.o.recordAdded({ library, path: this.planPath(folder.path), each: how.each !== null, at, by: how.admin });
+        // a folder of years among the years: its own folders are the paths, and the next one put in it follows
+        for (const g of how.groups) this.o.recordAdded({ library, path: this.planPath(`${folder.path}${this.sep}${g}`), each: true, at, by: how.admin });
         plan = 'recorded';
       } catch (e) {
         plan = 'failed';
@@ -801,8 +844,10 @@ export class NasOps {
       const { section, lib } = this.libraryOf(sectionId, libs);
       const real = await this.realFolder(lib, typed);
       const want = wantOf(section.kind);
-      const some = await countMedia(this.o.list, real, this.sep, want, this.o.limits?.quick ?? QUICK_COUNT, 0, this.now);
-      if (some.files === 0) throw refuse(want === 'audio' ? 'لا ملفات صوت في هذا المجلد تقرؤها هذه المكتبة.' : 'لا ملفات فيديو في هذا المجلد تقرؤها هذه المكتبة.');
+      // 'unknown' goes on: telling Jellyfin of a folder harms nothing, and the proof counts it in full
+      if ((await holdsMedia(this.o.list, real, this.sep, want, this.o.limits?.quick ?? QUICK_COUNT, this.now)) === 'no') {
+        throw refuse(want === 'audio' ? 'لا ملفات صوت في هذا المجلد تقرؤها هذه المكتبة.' : 'لا ملفات فيديو في هذا المجلد تقرؤها هذه المكتبة.');
+      }
       const key = nasKey(real, this.o.nasRoot);
       if (key === null) throw refuse('هذا المسار ليس على الـ NAS، فلا يُقابَل بما في البوابة. استعمل «مزامنة مكتبة».');
 
@@ -1005,9 +1050,13 @@ export class NasOps {
         for (const e of entries) {
           if (!e.dir || SKIP_DIR.test(e.name)) continue;
           if (shown.has(`${l.key}/${e.name.normalize('NFC').toLowerCase()}`)) continue;
-          const c = await countMedia(this.o.list, `${l.path}${this.sep}${e.name}`, this.sep, wantOf(s.kind), this.o.limits?.quick ?? QUICK_COUNT, 0, this.now);
+          const c = await countMedia(this.o.list, `${l.path}${this.sep}${e.name}`, this.sep, wantOf(s.kind), this.o.limits?.quick ?? NOT_SHOWN_COUNT, 0, this.now);
           read += 1;
-          if (c.files === 0) continue;
+          if (c.files === 0) {
+            // nothing found and not all read: not called empty, and the look is not called whole
+            if (!c.complete) checkedAll = false;
+            continue;
+          }
           notShownCount += 1;
           if (notShown.length < LIST_NOT_SHOWN) notShown.push({ name: e.name, path: `${l.path}${this.sep}${e.name}`, library: s.jf_name, files: c.files });
         }

@@ -377,7 +377,18 @@ function LinkProofList({ op, proof }: { op: NasOp; proof: LinkProof }) {
       <Proof ok={proof.added ? true : each && notAdded.length < each.length ? 'warn' : false}>
         {each ? (
           <>
-            المجلد فيه مجلدات سنوات، فأُضيف كل مجلد منها مساراً في مكتبة «{op.library ?? ''}» في Jellyfin: <bdi>{each.filter((n) => !notAdded.includes(n)).join('، ') || 'لا شيء'}</bdi>.
+            المجلد فيه مجلدات سنوات، فأُضيف كل مجلد منها مساراً في مكتبة «{op.library ?? ''}» في Jellyfin: {each.filter((n) => !notAdded.includes(n)).length === 0
+              ? 'لا شيء'
+              : each
+                  .filter((n) => !notAdded.includes(n))
+                  .map((n, i) => (
+                    // each name by itself: one may be "folder\\year", left to right inside the Arabic line
+                    <span key={n}>
+                      {i > 0 && '، '}
+                      <bdi>{n}</bdi>
+                    </span>
+                  ))}
+            .
             {notAdded.length > 0 && (
               <span className="block text-danger">
                 لم يُضف: <bdi>{notAdded.join('، ')}</bdi>.

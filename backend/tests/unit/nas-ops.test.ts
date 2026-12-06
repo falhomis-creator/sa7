@@ -15,7 +15,7 @@ import { AppError } from '../../src/lib/errors.js';
 import type { TaskInfo, VirtualFolderInfo } from '../../src/jellyfin/types.js';
 import { LibrariesLock } from '../../src/libraries/guards.js';
 import type { AddedEntry } from '../../src/libraries/added.js';
-import { FOLDER_WAIT, NasOps, countMedia, folderCandidates, holdsYearsDirectly, linkTarget, wantOf, yearNamedFolders, type FolderProof, type LinkProof, type OpView, type PlanHint, type SyncProof } from '../../src/nas/ops.js';
+import { FOLDER_WAIT, NasOps, QUICK_COUNT, countMedia, folderCandidates, holdsMedia, holdsYearsDirectly, linkTarget, wantOf, yearNamedFolders, type FolderProof, type LinkProof, type OpView, type PlanHint, type SyncProof } from '../../src/nas/ops.js';
 import { deleteOldNasRows, OPS_KEEP, type DirEntry } from '../../src/nas/watch.js';
 
 const NOW = Date.parse('2026-12-06T02:00:00Z');
@@ -307,6 +307,46 @@ describe('countMedia: the files of one kind under a folder, by their names', () 
   });
 });
 
+describe('holdsMedia: "is there any file of this kind?" is never answered "no" by a count that stopped early', () => {
+  // 50 series, the episodes one folder deeper: read level by level, 40 folders hold no file at all
+  const wide = (): Tree => Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`مسلسل ${i + 1}`, { 'الموسم 1': { 'e1.mkv': 1 } }]));
+
+  it('goes down before it goes sideways, and stops at the first file: three folders read, not fifty', async () => {
+    tree['sa7-04'] = { x: wide() };
+    let reads = 0;
+    const counting = async (p: string) => {
+      reads += 1;
+      return list(p);
+    };
+    expect(await holdsMedia(counting, `${HOST}\\sa7-04\\x`, '\\', 'video', QUICK_COUNT, () => NOW)).toBe('yes');
+    expect(reads).toBe(3);
+    // the same count level by level, with the ceiling of before 2026-12-06: nothing found, and it says it is not whole
+    const flat = await countMedia(list, `${HOST}\\sa7-04\\x`, '\\', 'video', { dirs: 40, ms: 1000 }, 0, () => NOW);
+    expect(flat).toEqual({ files: 0, names: [], complete: false });
+  });
+
+  it('"no" only when every folder was read and none held one; "unknown" when it stopped or a folder did not answer', async () => {
+    tree['sa7-04'] = { x: { a: { 'p.jpg': 1 }, b: { c: { 'n.txt': 1, 's.mp3': 1 } } }, y: wide() };
+    const at = (n: string) => `${HOST}\\sa7-04\\${n}`;
+    expect(await holdsMedia(list, at('x'), '\\', 'video', QUICK_COUNT, () => NOW)).toBe('no');
+    expect(await holdsMedia(list, at('x'), '\\', 'audio', QUICK_COUNT, () => NOW)).toBe('yes');
+    expect(await holdsMedia(list, at('x'), '\\', 'video', { dirs: 2, ms: 1000, files: 1, deep: true }, () => NOW)).toBe('unknown');
+    unreadable.add(`${at('x')}\\b`);
+    expect(await holdsMedia(list, at('x'), '\\', 'video', QUICK_COUNT, () => NOW)).toBe('unknown');
+    // a folder that does not answer does not hide a file found elsewhere
+    unreadable.add(`${at('y')}\\مسلسل 50`);
+    expect(await holdsMedia(list, at('y'), '\\', 'video', QUICK_COUNT, () => NOW)).toBe('yes');
+  });
+
+  it('countMedia: "files" stops the count there and leaves it incomplete; "deep" reads the last folder first', async () => {
+    tree['sa7-04'] = { x: { a: { '1.mkv': 1, '2.mkv': 1 }, b: { '3.mkv': 1 } } };
+    const two = await countMedia(list, `${HOST}\\sa7-04\\x`, '\\', 'video', { dirs: 100, ms: 1000, files: 1, deep: true }, 5, () => NOW);
+    expect(two).toEqual({ files: 1, names: ['b/3.mkv'], complete: false });
+    const all = await countMedia(list, `${HOST}\\sa7-04\\x`, '\\', 'video', { dirs: 100, ms: 1000, deep: true }, 5, () => NOW);
+    expect(all).toEqual({ files: 3, names: ['b/3.mkv', 'a/1.mkv', 'a/2.mkv'], complete: true });
+  });
+});
+
 describe('linkTarget: where a folder may go (ق-05.4 as changed on 2026-12-06, ق-05.11)', () => {
   it('a library named by the plan (a batch, or a folder added from the panel) is the only one', () => {
     expect(linkTarget({ kind: 'batch', library: 'أ' }, 's/a')).toEqual({ library: 'أ', near: [], refused: null });
@@ -330,6 +370,8 @@ describe('linkTarget: where a folder may go (ق-05.4 as changed on 2026-12-06, �
 
   it('year folders: "2023", Arabic digits too; half of the folders or more', () => {
     expect(yearNamedFolders(['2023', ' 2024 ', '٢٠٢٦', '1999', '2100', '202', '20234', 'S2023', '2023 مدبلج'])).toEqual(['2023', ' 2024 ', '٢٠٢٦', '1999']);
+    // a few years in one folder, as the owner's "2021-2022"
+    expect(yearNamedFolders(['2021-2022', '2021 - 2022', '2021_22', '2019–2020', '2021-', '2021-2', '2021-20222', '2021-2022-2023', '21-22'])).toEqual(['2021-2022', '2021 - 2022', '2021_22', '2019–2020']);
     expect(holdsYearsDirectly(['2023', '2024', '2026'])).toBe(true);
     expect(holdsYearsDirectly(['2023', 'متفرقات'])).toBe(true);
     expect(holdsYearsDirectly(['2023', 'مسلسل أ', 'مسلسل ب'])).toBe(false);
@@ -620,6 +662,66 @@ describe('ق-05.11 to ق-05.13: any library, a folder of year folders, and the p
     expect(db.prepare('SELECT gone_at FROM nas_folders WHERE id = ?').get(id)).toEqual({ gone_at: S });
   });
 
+  // The owner's first real try (2026-12-06, 8a0e7ae): refused with "لا ملفات فيديو في هذا المجلد"
+  // although the folder held more than 30 files. Seven folders (five years, a pair of years, a
+  // folder of Korean series), many series each, the episodes inside season folders.
+  const realShape = (): Tree => {
+    const series = (n: number, tag: string): Tree => Object.fromEntries(Array.from({ length: n }, (_, i) => [`مسلسل ${tag} ${i + 1}`, { 'الموسم 1': { 'e1.mkv': 1 } }]));
+    return { 2019: series(40, '19'), '2021-2022': series(3, '21'), 2023: series(1, '23'), 2024: series(2, '24'), 2025: series(50, '25'), 2026: series(30, '26'), 'مسلسلات كورية': series(4, 'ك') };
+  };
+
+  it('the folder as it is on the owner\'s NAS: many series whose episodes lie in season folders are found, and all seven folders are added', async () => {
+    ((tree['sa7-05'] as Tree).SA7 as Tree)['المسلسلات الاسيوية'] = realShape();
+    const id = folderRow(ASIAN, { sibling: 'الشيلات، قسم الأطفال' });
+    const op = await finished((await ops.link(id, 'المسلسلات الآسيوية', 'fares')).opId);
+    expect(jfCalls.filter((c) => c.startsWith('add')).map((c) => c.split('\\').pop())).toEqual(['2019', '2021-2022', '2023', '2024', '2025', '2026', 'مسلسلات كورية']);
+    expect(op).toMatchObject({ status: 'ok', message: 'تم: أُضيفت مجلداته (2019، 2021-2022، 2023، 2024، 2025، 2026، مسلسلات كورية) وظهر 130 من 130 ملف (الأعمال: 130).' });
+    expect(op.result).toMatchObject({ each: ['2019', '2021-2022', '2023', '2024', '2025', '2026', 'مسلسلات كورية'], notAdded: [], nasFiles: 130, portalFiles: 130, plan: 'recorded' });
+  });
+
+  it('a folder of years lying among the years (Korean series by year) is opened one level more, and the plan is told of both', async () => {
+    const shape = realShape();
+    shape['مسلسلات كورية'] = { 2024: { 'مسلسل ك1': { 'e1.mkv': 1 } }, 2025: { 'مسلسل ك2': { S1: { 'e1.mkv': 1 } } }, صور: { 'p.jpg': 1 } };
+    ((tree['sa7-05'] as Tree).SA7 as Tree)['المسلسلات الاسيوية'] = shape;
+    const id = folderRow(ASIAN);
+    const op = await finished((await ops.link(id, 'المسلسلات الآسيوية', 'fares')).opId);
+    const added = jfCalls.filter((c) => c.startsWith('add')).map((c) => c.slice(`add المسلسلات الآسيوية <- ${ASIAN}\\`.length));
+    expect(added).toEqual(['2019', '2021-2022', '2023', '2024', '2025', '2026', 'مسلسلات كورية\\2024', 'مسلسلات كورية\\2025']);
+    expect(op.status).toBe('ok');
+    expect(op.result).toMatchObject({ nasFiles: 128, portalFiles: 128, notAdded: [] });
+    expect((op.result as LinkProof).each?.slice(-2)).toEqual(['مسلسلات كورية\\2024', 'مسلسلات كورية\\2025']);
+    expect(recorded.map((r) => [r.path, r.each])).toEqual([
+      ['sa7-05/SA7/المسلسلات الاسيوية', true],
+      ['sa7-05/SA7/المسلسلات الاسيوية/مسلسلات كورية', true],
+    ]);
+  });
+
+  it('a year folder that could not be read to the end is taken, not dropped; a folder that holds nothing at all is said not to be known', async () => {
+    // with a ceiling of three folders: 2023 answers at once, 2019 keeps its file one folder too deep to be seen
+    ((tree['sa7-05'] as Tree).SA7 as Tree)['المسلسلات الاسيوية'] = { 2019: { م: { 'الموسم 1': { حلقات: { 'e1.mkv': 1 } } } }, 2022: { صور: { 'p.jpg': 1 } }, 2023: { م3: { 'e1.mkv': 1 } } };
+    const id = folderRow(ASIAN);
+    const tight = new NasOps({
+      db,
+      jf,
+      scanner,
+      lock: new LibrariesLock(lockFile, (pid) => pid === process.pid),
+      nasRoot: HOST,
+      list,
+      hintFor: () => ({ kind: 'plan' }),
+      limits: { quick: { dirs: 3, ms: 60_000, files: 1, deep: true } },
+      now: () => NOW,
+    });
+    const { opId } = await tight.link(id, 'المسلسلات الآسيوية', 'fares');
+    await tight.done;
+    // 2019: not known, taken. 2022: read whole, no video, left out. 2023: has video.
+    expect(tight.view(opId)?.result).toMatchObject({ each: ['2019', '2023'], nasFiles: 2, portalFiles: 2 });
+    // nothing found anywhere within the ceiling: refused as "not known", in other words than "no video"
+    ((tree['sa7-05'] as Tree).SA7 as Tree)['فارغ كبير'] = { a: { b: { c: { d: { 'e.mkv': 1 } } } } };
+    const big = folderRow(`${HOST}\\sa7-05\\SA7\\فارغ كبير`);
+    expect(await refusal(tight.link(big, 'المسلسلات الآسيوية', 'fares'))).toEqual({ code: 'CONFLICT', message: 'لم نعثر على ملف من نوع هذه المكتبة في المجلد، وقراءته لم تكتمل (مجلدات كثيرة جداً، أو مجلد لم يُجب). أعد المحاولة؛ وإن تكرر فأبلغ المدير.' });
+    expect(existsSync(lockFile)).toBe(false);
+  });
+
   it('the same folder given to a library of films is one path: films are found at any depth', async () => {
     const id = folderRow(ASIAN, { sibling: 'الشيلات' });
     const op = await finished((await ops.link(id, 'الأفلام الآسيوية', 'fares')).opId);
@@ -705,6 +807,19 @@ describe('sync: a folder put inside a folder a library already holds', () => {
     expect(proof).toMatchObject({ newTitleCount: 1, newFiles: 2, notShownCount: 1, checkedAll: true });
     expect(proof.newTitles.map((t) => t.name)).toEqual(['مسلسل وصل']);
     expect(proof.notShown).toEqual([{ name: 'لم يُقرأ', path: `${HINDI}\\2020\\لم يُقرأ`, library: 'المسلسلات الهندية', files: 1 }]);
+  });
+
+  it('a folder that shows no title is found even when its files lie deep behind many folders', async () => {
+    await scanner.start(1);
+    await scanner.done;
+    const deep: Tree = {};
+    for (let i = 1; i <= 80; i++) deep[`جزء ${i}`] = { حلقات: { 'e1.mkv': 1 } };
+    (hindi()['2020'] as Tree)['مسلسل عميق'] = deep;
+    for (const f of filesOf(`${HINDI}\\2020\\مسلسل عميق`)) scanner.skip.add(f);
+    const op = await finished((await ops.sync(1, 'fares')).opId);
+    const proof = op.result as SyncProof;
+    expect(proof.notShown.map((f) => f.name)).toEqual(['مسلسل عميق']);
+    expect(proof.notShown[0]?.files).toBeGreaterThan(0);
   });
 
   it('every library: one full scan; nothing new is said plainly and is ok', async () => {
@@ -850,6 +965,14 @@ describe('ق-05.14: one folder inside a library, without scanning the library', 
     expect(ops.running).toBeNull();
     // and it is free again
     expect((await finished((await ops.syncFolder(1, NEW, 'fares')).opId)).status).toBe('ok');
+  });
+
+  it('a year with many series whose episodes lie in season folders is accepted (it was refused as "no video" by the 40-folder count)', async () => {
+    const year = hindi()['2020'] as Tree;
+    for (let i = 1; i <= 60; i++) year[`مسلسل كثير ${i}`] = { 'الموسم 1': { 'e1.mkv': 1 } };
+    const op = await finished((await ops.syncFolder(1, YEAR, 'fares')).opId);
+    expect(op.status).toBe('ok');
+    expect(op.result).toMatchObject({ nasFiles: 65, portalFiles: 65, complete: true });
   });
 
   it('files that arrive a few at a time are waited for: every arrival restarts the quiet wait', async () => {
