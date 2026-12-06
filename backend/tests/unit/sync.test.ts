@@ -372,6 +372,26 @@ describe('a series in two folders shown as one (T058d)', () => {
     expect(jf.calls.filter((c) => c === 'admin')).toHaveLength(1);
   });
 
+  it('ق-08: each of the two takes the years of its own folder; the one in the later year folder is a work of that year', async () => {
+    setup2();
+    // one identity for both (the same work on the internet), which began in 2022; its second part is dated 2023
+    jf.clock = 1_796_515_200; // 2026-12-06
+    sync = new CatalogSync(db, jf, { now: () => jf.clock * 1000, pageSize: 3, guardMin: 4 });
+    (jf.items_.find((x) => x.Id === VISIBLE) as Item).ProductionYear = 2022;
+    for (const x of jf.admin_ as BaseItemDto[]) if (x.Id === VISIBLE || x.Id === HIDDEN) x.ProductionYear = 2022;
+    for (const e of jf.episodes_.get(VISIBLE) as Item[]) e.ProductionYear = (e.MediaSources?.[0]?.Path ?? '').startsWith(Y2023) && (e.MediaSources ?? []).length === 1 ? 2023 : 2022;
+    expect(await sync.run('full', { source: 'boot' })).toMatchObject({ status: 'ok' });
+    expect(q("SELECT t.jf_id, t.year, t.latest_year, (SELECT group_concat(year, ' ') FROM (SELECT year FROM title_years WHERE title_id = t.id ORDER BY year)) AS listed FROM titles t WHERE kind = 'series' ORDER BY jf_id")).toEqual([
+      { jf_id: VISIBLE, year: 2022, latest_year: 2023, listed: '2022 2023' },
+      { jf_id: HIDDEN, year: 2022, latest_year: 2022, listed: '2022' },
+    ]);
+    // with no date on any episode, the year folders alone say the same
+    for (const e of jf.episodes_.get(VISIBLE) as Item[]) delete e.ProductionYear;
+    jf.clock += 600;
+    await sync.run('full', { source: 'timer' });
+    expect(q("SELECT t.jf_id, t.latest_year FROM titles t WHERE kind = 'series' ORDER BY jf_id")).toEqual([{ jf_id: VISIBLE, latest_year: 2023 }, { jf_id: HIDDEN, latest_year: 2022 }]);
+  });
+
   it('later runs keep it: a full run writes it again, an incremental run leaves it and reports nothing', async () => {
     setup2();
     await sync.run('full', { source: 'boot' });
@@ -414,6 +434,154 @@ describe('a series in two folders shown as one (T058d)', () => {
     jf.admin_ = [];
     await sync.run('full', { source: 'boot' });
     expect(jf.calls).not.toContain('admin');
+  });
+});
+
+describe('ق-08: the newest year of a series, and the years it is listed under (T126, FR-1609)', () => {
+  const DEC_2026 = 1_796_515_200; // 2026-12-06T00:00:00Z
+  /** A series with its files under its folder: [season, episode, the day Jellyfin says it was first shown]. */
+  function show(n: number, o: { year?: number; folder?: string; eps: [number, number, string | null][] }): Item {
+    const sid = hex(n, 'b');
+    const path = `\\\\nas\\s\\${o.folder ?? 'مسلسلات'}\\مسلسل ${n}`;
+    const it: Item = { Id: sid, Type: 'Series', Name: `مسلسل ${n}`, Path: path, DateCreated: '2026-10-01T00:00:00Z', Etag: 'e1', _lib: LIB_TV, _saved: jf.clock,
+      ...(o.year === undefined ? {} : { ProductionYear: o.year }) };
+    jf.items_.push(it);
+    jf.episodes_.set(sid, o.eps.map(([se, e, day]) => episode(n, path, se, e, day)));
+    return it;
+  }
+  function episode(n: number, path: string, se: number, e: number, day: string | null): Item {
+    const eid = hex(n * 10000 + se * 100 + e, 'd');
+    return {
+      Id: eid, Type: 'Episode', Name: `الحلقة ${e}`, SeriesId: hex(n, 'b'), _lib: LIB_TV, _saved: jf.clock,
+      ...(day === null ? {} : { PremiereDate: `${day}T00:00:00.0000000Z`, ProductionYear: Number(day.slice(0, 4)) }),
+      MediaSources: [{ Id: eid, Path: `${path}\\S${se}\\${e}.mp4`, Container: 'mp4', MediaStreams: [{ Type: 'Video', Codec: 'h264', Width: 720 }, { Type: 'Audio', Codec: 'aac', Index: 1 }] }],
+    };
+  }
+  const years = (n: number, p = 'b') => {
+    const t = one<{ id: number; year: number | null; latest_year: number | null }>('SELECT id, year, latest_year FROM titles WHERE jf_id = ?', hex(n, p));
+    return [t.year, t.latest_year, q<{ year: number }>('SELECT year FROM title_years WHERE title_id = ? ORDER BY year', t.id).map((r) => r.year)];
+  };
+
+  beforeEach(() => {
+    jf.clock = DEC_2026;
+    sync = new CatalogSync(db, jf, { now: () => jf.clock * 1000, pageSize: 3, guardMin: 4 });
+  });
+
+  it('began in 2024 with a part of 2026: its year stays 2024, its newest year is 2026, and it is listed under both', async () => {
+    show(1, { year: 2024, eps: [[1, 1, '2024-03-11'], [1, 2, '2024-03-18'], [2, 1, '2026-02-18'], [2, 2, '2026-02-25']] });
+    show(2, { year: 2020, eps: [[1, 1, '2020-01-05'], [1, 2, null]] });
+    jf.movie(3, { ProductionYear: 1999 });
+    jf.movie(4);
+    await sync.run('full', { source: 'boot' });
+    expect(years(1)).toEqual([2024, 2026, [2024, 2026]]);
+    expect(years(2)).toEqual([2020, 2020, [2020]]);
+    expect(years(3, 'a')).toEqual([1999, 1999, [1999]]);
+    expect(years(4, 'a')).toEqual([null, null, []]);
+  });
+
+  it('an episode dated by its year alone counts; one without a date or a year says nothing', async () => {
+    const it = show(1, { year: 2022, eps: [[1, 1, null], [2, 1, null]] });
+    ((jf.episodes_.get(it.Id as string) as Item[])[1] as Item).ProductionYear = 2025;
+    await sync.run('full', { source: 'boot' });
+    expect(years(1)).toEqual([2022, 2025, [2022, 2025]]);
+  });
+
+  it('the year folder on the NAS: for a part the internet has no dates for yet, and for a series it knows nothing of', async () => {
+    show(1, { year: 2024, folder: 'المسلسلات العربية\\2026', eps: [[2, 1, null]] });
+    show(2, { folder: '٢٠٢٦', eps: [[1, 1, null]] });
+    show(3, { year: 2026, folder: '2024', eps: [[1, 1, '2026-01-01']] }); // filed under an older year: listed there too, still a work of 2026
+    await sync.run('full', { source: 'boot' });
+    expect(years(1)).toEqual([2024, 2026, [2024, 2026]]);
+    expect(years(2)).toEqual([null, 2026, [2026]]);
+    expect(years(3)).toEqual([2026, 2026, [2024, 2026]]);
+  });
+
+  it('a folder of a few years: its last year, unless the series\' own newest year is one of them', async () => {
+    show(1, { year: 2021, folder: '2021-2022', eps: [[1, 1, '2021-04-13']] });
+    show(2, { year: 2019, folder: '2021-2022', eps: [[1, 1, '2019-05-06']] });
+    show(3, { folder: '2021 - 22', eps: [[1, 1, null]] });
+    await sync.run('full', { source: 'boot' });
+    expect(years(1)).toEqual([2021, 2021, [2021]]);
+    expect(years(2)).toEqual([2019, 2022, [2019, 2022]]);
+    expect(years(3)).toEqual([null, 2022, [2022]]);
+  });
+
+  it('a film keeps its one year whatever folder it lies in', async () => {
+    jf.movie(5, { ProductionYear: 2020, Path: '\\\\nas\\s\\الافلام\\2026\\فيلم 5.mkv' });
+    await sync.run('full', { source: 'boot' });
+    expect(years(5, 'a')).toEqual([2020, 2020, [2020]]);
+  });
+
+  it('a year after next year, from an episode or a folder name, is a mistake and is left out; next year is not', async () => {
+    show(1, { year: 2024, folder: '2062', eps: [[1, 1, '2031-01-01'], [2, 1, '2027-01-09'], [3, 1, '1066-10-14']] });
+    show(2, { year: 2024, folder: '2028', eps: [[1, 1, null]] });
+    await sync.run('full', { source: 'boot' });
+    expect(years(1)).toEqual([2024, 2027, [2024, 2027]]);
+    expect(years(2)).toEqual([2024, 2024, [2024]]);
+  });
+
+  it('only the files under its own folder: the dates of another folder\'s episodes are not its own', async () => {
+    const it = show(1, { year: 2024, eps: [[1, 1, '2024-03-11']] });
+    (jf.episodes_.get(it.Id as string) as Item[]).push(episode(1, '\\\\nas\\s\\2026\\مسلسل 1', 2, 1, '2026-02-18'));
+    const r = await sync.run('full', { source: 'boot' });
+    expect(r?.status).toBe('partial'); // the file outside its folder is reported, as before
+    expect(years(1)).toEqual([2024, 2024, [2024]]);
+  });
+
+  it('a new part arrives: the next sync moves the newest year and counts the change; a sync with nothing new counts none', async () => {
+    const it = show(1, { year: 2024, eps: [[1, 1, '2024-03-11']] });
+    show(2, { year: 2020, eps: [[1, 1, '2020-01-05']] });
+    await sync.run('full', { source: 'boot' });
+    expect(years(1)).toEqual([2024, 2024, [2024]]);
+    expect(await sync.run('full', { source: 'timer' })).toMatchObject({ changed: 0, removed: 0 });
+
+    // the series item itself is as it was (same Etag): only an episode is new
+    jf.clock += 600;
+    (jf.episodes_.get(it.Id as string) as Item[]).push(episode(1, it.Path as string, 2, 1, '2026-02-18'));
+    expect(await sync.run('incremental', { source: 'timer' })).toMatchObject({ kind: 'incremental', status: 'ok', changed: 1 });
+    expect(years(1)).toEqual([2024, 2026, [2024, 2026]]);
+    expect(years(2)).toEqual([2020, 2020, [2020]]);
+
+    // a year between the two: the newest stays, the list grows, and that is a change too
+    jf.clock += 600;
+    (jf.episodes_.get(it.Id as string) as Item[]).push(episode(1, it.Path as string, 1, 2, '2025-01-01'));
+    expect(await sync.run('full', { source: 'timer' })).toMatchObject({ changed: 1, removed: 0 });
+    expect(years(1)).toEqual([2024, 2026, [2024, 2025, 2026]]);
+
+    // the internet source moves the middle part a year on: as many years as before, not the same ones
+    jf.clock += 600;
+    ((jf.episodes_.get(it.Id as string) as Item[])[2] as Item).PremiereDate = '2027-01-01T00:00:00.0000000Z';
+    expect(await sync.run('full', { source: 'timer' })).toMatchObject({ changed: 1, removed: 0 });
+    expect(years(1)).toEqual([2024, 2027, [2024, 2026, 2027]]);
+
+    // the part is taken off the NAS: the years go back
+    jf.clock += 600;
+    jf.episodes_.set(it.Id as string, (jf.episodes_.get(it.Id as string) as Item[]).slice(0, 1));
+    expect(await sync.run('full', { source: 'timer' })).toMatchObject({ changed: 1 });
+    expect(years(1)).toEqual([2024, 2024, [2024]]);
+  });
+
+  it('a series whose episodes could not be read this time keeps the years it had', async () => {
+    const it = show(1, { year: 2024, eps: [[1, 1, '2024-03-11'], [2, 1, '2026-02-18']] });
+    await sync.run('full', { source: 'boot' });
+    const read = jf.episodes.bind(jf);
+    jf.episodes = async (sid: string) => {
+      if (sid === it.Id) throw new JellyfinError('http', 'Jellyfin answered HTTP 500 to GET /Shows', 500);
+      return read(sid);
+    };
+    const r = await sync.run('full', { source: 'timer' });
+    expect(r).toMatchObject({ status: 'partial', changed: 0 });
+    expect(years(1)).toEqual([2024, 2026, [2024, 2026]]);
+    expect(one('SELECT episode_count FROM titles WHERE jf_id = ?', hex(1, 'b'))).toEqual({ episode_count: 2 });
+  });
+
+  it('a title that leaves the catalogue takes its years with it', async () => {
+    for (let n = 1; n <= 5; n++) show(n, { year: 2024, eps: [[1, 1, '2026-01-01']] });
+    await sync.run('full', { source: 'boot' });
+    expect(one('SELECT count(*) AS n FROM title_years')).toEqual({ n: 10 });
+    jf.items_ = jf.items_.filter((x) => x.Id !== hex(5, 'b'));
+    expect(await sync.run('full', { source: 'timer' })).toMatchObject({ removed: 1 });
+    expect(one('SELECT count(*) AS n FROM title_years')).toEqual({ n: 8 });
   });
 });
 

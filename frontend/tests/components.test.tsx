@@ -6,6 +6,7 @@ import { BadgeChips, badgeText } from '../src/components/BadgeChips';
 import { IMAGE_WIDTHS, Poster, hueOf, imageUrl, posterSrcSet } from '../src/components/Poster';
 import { PosterRow } from '../src/components/PosterRow';
 import { TitleCardView, metaText, seasonsText } from '../src/components/TitleCardView';
+import { yearSpan, yearsSpoken, yearsText } from '../src/lib/format';
 import type { TitleCard } from '../src/lib/types';
 
 const ID = '4f1c0e7a9b2d4c55a1e3f0b6c7d8e9f0';
@@ -94,6 +95,49 @@ describe('the card', () => {
     expect(metaText(card({ rating: 0, year: null }))).toBe('');
     expect(metaText(card({ kind: 'series', seasonCount: 3, rating: 8 }))).toBe('1963 · 3 مواسم');
     expect([1, 2, 5, 10, 11, 25].map(seasonsText)).toEqual(['موسم واحد', 'موسمان', '5 مواسم', '10 مواسم', '11 موسماً', '25 موسماً']);
+  });
+
+  it('ق-08: a series that began in 2024 with a part of 2026 shows both years; any other title its one year', () => {
+    const series = (more: Partial<TitleCard>) => card({ kind: 'series', seasonCount: 2, rating: null, ...more });
+    expect(metaText(series({ year: 2024, latestYear: 2026 }))).toBe('2024 – 2026 · موسمان');
+    expect(metaText(series({ year: 2024, latestYear: 2026 }), true)).toBe('من 2024 إلى 2026 · موسمان');
+    expect(metaText(series({ year: 2024, latestYear: 2024 }))).toBe('2024 · موسمان');
+    expect(metaText(series({ year: 2024, latestYear: null }))).toBe('2024 · موسمان');
+    expect(metaText(series({ year: 2024 }))).toBe('2024 · موسمان'); // a card kept on the phone before the newest year was sent
+    expect(metaText(series({ year: 2024, latestYear: 2023 }))).toBe('2024 · موسمان'); // never backwards
+    // no year of its own (Jellyfin knows nothing of it): the year of its folder alone
+    expect(metaText(series({ year: null, latestYear: 2026 }))).toBe('2026 · موسمان');
+    expect(metaText(series({ year: null, latestYear: null, seasonCount: null }))).toBe('');
+    expect(metaText(card({ year: 1963, latestYear: 1963 }))).toBe('1963 · ★ 7.9');
+
+    expect(yearSpan({ year: 2024, latestYear: 2026 })).toEqual({ from: 2024, to: 2026 });
+    expect(yearSpan({ year: null, latestYear: 2026 })).toEqual({ from: 2026, to: null });
+    expect(yearSpan({ year: null })).toBeNull();
+    expect([yearsText({ from: 2024, to: 2026 }), yearsSpoken({ from: 2024, to: 2026 }), yearsText({ from: 2024, to: null }), yearsSpoken({ from: 2024, to: null })]).toEqual([
+      '2024 – 2026', 'من 2024 إلى 2026', '2024', '2024',
+    ]);
+  });
+
+  it('ق-08: on the card the two years stand left to right inside the Arabic line, and are read out as "من … إلى …"', () => {
+    inRouter(<TitleCardView title={card({ kind: 'series', name: 'مسلسل', year: 2024, latestYear: 2026, seasonCount: 2, rating: null })} />);
+    const link = screen.getByRole('link');
+    expect(link.getAttribute('aria-label')).toBe('مسلسل، من 2024 إلى 2026 · موسمان، 720p، يعمل في VLC');
+    const years = within(link).getByText('2024 – 2026');
+    expect([years.tagName, years.getAttribute('dir')]).toEqual(['SPAN', 'ltr']);
+    expect(years.parentElement?.textContent).toBe('2024 – 2026 · موسمان');
+    // no hidden direction marks in the text (they are never used in the interface)
+    expect(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/.test(link.textContent ?? '')).toBe(false);
+  });
+
+  it('ق-08: one year is written as before, with no element of its own', () => {
+    inRouter(<TitleCardView title={card({ latestYear: 1963 })} />);
+    const line = within(screen.getByRole('link')).getByText('1963 · ★ 7.9');
+    expect([line.tagName, line.querySelector('span')]).toEqual(['P', null]);
+  });
+
+  it('a series with no year at all still says how many seasons it has', () => {
+    inRouter(<TitleCardView title={card({ kind: 'series', year: null, latestYear: null, rating: null, seasonCount: 2 })} />);
+    expect(within(screen.getByRole('link')).getByText('موسمان').tagName).toBe('P');
   });
 
   it('no line under the name when there is nothing to say', () => {

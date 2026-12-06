@@ -30,7 +30,13 @@ export interface TitleCard {
   id: string;
   kind: 'movie' | 'series' | 'video' | 'audio';
   name: string;
+  /** The year the title began. */
   year: number | null;
+  /**
+   * ق-08: the newest year it has something of: later than year for a series with a later part.
+   * Left out by a card kept on the phone before this was added.
+   */
+  latestYear?: number | null;
   rating: number | null;
   sectionId: number;
   posterTag: string | null;
@@ -70,6 +76,8 @@ export interface SectionsResponse {
 export interface SectionFilters {
   genres: { id: number; label: string; count: number }[];
   years: { year: number; count: number }[];
+  /** ق-08: a series counts under each of its years, so a decade's count comes ready: each title once. */
+  decades?: { from: number; count: number }[];
 }
 /** T119: the narrowing chosen, as the items and filters requests take it. */
 export interface SectionChoice {

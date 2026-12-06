@@ -8,6 +8,25 @@ const oneDecimal = new Intl.NumberFormat('en-US', { useGrouping: false, maximumF
 
 /** Years, episode numbers: 1963. */
 export const num = (n: number): string => whole.format(n);
+/**
+ * ق-08: the years a title shows. A series that began in 2024 and has a part of 2026: both.
+ * Any other title: its one year. A series with no year of its own shows its newest (its year folder's).
+ */
+export interface YearSpan {
+  from: number;
+  /** Only when it is later than from. */
+  to: number | null;
+}
+export function yearSpan(t: { year: number | null; latestYear?: number | null }): YearSpan | null {
+  const latest = t.latestYear ?? null;
+  if (t.year === null) return latest === null ? null : { from: latest, to: null };
+  return { from: t.year, to: latest !== null && latest > t.year ? latest : null };
+}
+/** "2024", or "2024 – 2026" (shown inside dir="ltr": the year it began first, as the digits are read). */
+export const yearsText = (s: YearSpan): string => (s.to === null ? num(s.from) : `${num(s.from)} – ${num(s.to)}`);
+/** The same for a screen reader: "من 2024 إلى 2026". */
+export const yearsSpoken = (s: YearSpan): string => (s.to === null ? num(s.from) : `من ${num(s.from)} إلى ${num(s.to)}`);
+
 /** Counts that can run into thousands: 1,244. */
 export const count = (n: number): string => grouped.format(n);
 /** Ratings: 7.9. */

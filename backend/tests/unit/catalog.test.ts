@@ -55,7 +55,20 @@ function seed(db: Db): void {
         '[{"index":1,"codec":"aac","lang":"ara","default":true}]', '[{"index":2,"codec":"subrip","lang":"eng","text":true}]', 1),
       ('${hex(2, 'f')}', '${hex(2, 'e')}', 40, 2, 0, 'e1.mkv', NULL, 'mkv', '1080p', 'remux', 30000000, 1, 2580, '[]', '[]', 1),
       ('${hex(3, 'f')}', '${hex(2, 'e')}', 40, 2, 1, 'e1b.avi', NULL, 'avi', 'SD', 'vlc', 1, 1, 2580, '[]', '[]', 1);
+    -- ق-08, as the sync writes them: a title's one year is its newest, and the year it is listed under
+    UPDATE titles SET latest_year = year;
+    INSERT INTO title_years (title_id, year) SELECT id, year FROM titles WHERE year IS NOT NULL;
   `);
+}
+
+/** ق-08: a series in section 4 that began in one year and has parts in others (as the sync writes it). */
+function seriesOfYears(db: Db, n: number, year: number | null, years: number[], extra: { rating?: number; genre?: number } = {}): void {
+  db.prepare(
+    `INSERT INTO titles (id, jf_id, section_id, kind, name, sort_name, year, latest_year, rating, added_at, search_text, seen_run, season_count, episode_count)
+     VALUES (?, ?, 4, 'series', ?, ?, ?, ?, ?, ?, 'x', 1, 2, 20)`,
+  ).run(n, hex(n), `مسلسل ${n}`, `s${n}`, year, years.length ? Math.max(...years) : null, extra.rating ?? null, NOW - n * DAY);
+  for (const y of years) db.prepare('INSERT INTO title_years (title_id, year) VALUES (?, ?)').run(n, y);
+  if (extra.genre) db.prepare('INSERT INTO title_genres (title_id, genre_id) VALUES (?, ?)').run(n, extra.genre);
 }
 
 interface Setup {
@@ -109,7 +122,7 @@ describe('GET /api/home (contract 3.2)', () => {
     const s = setup();
     const b = (await get(s, '/api/home')).json();
     expect(b.rows[0].items[0]).toEqual({
-      id: hex(40), kind: 'series', name: 'المسلسل', year: 2020, rating: 8.1, sectionId: 2, posterTag: null,
+      id: hex(40), kind: 'series', name: 'المسلسل', year: 2020, latestYear: 2020, rating: 8.1, sectionId: 2, posterTag: null,
       badges: { quality: null, lang: null, isNew: true, needsVlc: false }, seasonCount: 2, episodeCount: 3,
     });
     const f = b.rows[1].items;
@@ -224,6 +237,8 @@ describe('GET /api/sections/{id}/filters (T119)', () => {
     expect(b.years).toHaveLength(24);
     expect(b.years.slice(0, 2)).toEqual([{ year: 1990, count: 1 }, { year: 1989, count: 1 }]);
     expect(b.years.some((y: { year: number }) => [1966, 1967, 1968].includes(y.year))).toBe(false);
+    // the decades, newest first: 1990 alone; the eighties less 1981 and 1988; the seventies less 1974; the sixties less 1966, 1967 and 1968 (1960 is no film)
+    expect(b.decades).toEqual([{ from: 1990, count: 1 }, { from: 1980, count: 8 }, { from: 1970, count: 9 }, { from: 1960, count: 6 }]);
   });
 
   it('each counted within the other choice; a genre with nothing left is not listed, unless chosen', async () => {
@@ -235,7 +250,7 @@ describe('GET /api/sections/{id}/filters (T119)', () => {
 
   it('a section with no genre (audio): an empty list; errors as for the items', async () => {
     const s = setup();
-    expect((await get(s, '/api/sections/5/filters')).json()).toEqual({ genres: [], years: [] });
+    expect((await get(s, '/api/sections/5/filters')).json()).toEqual({ genres: [], years: [], decades: [] });
     for (const id of ['3', '99', 'x']) expect((await get(s, `/api/sections/${id}/filters`)).statusCode).toBe(404);
     expect((await get(s, '/api/sections/1/filters?yearFrom=1700')).statusCode).toBe(400);
   });
@@ -250,12 +265,85 @@ describe('GET /api/sections/{id}/filters (T119)', () => {
   });
 });
 
+describe('ق-08: a series is a work of each year it has a part in (T126, FR-1609)', () => {
+  const page4 = async (s: Setup, q = '') => (await get(s, `/api/sections/4/items${q}`)).json();
+  const filters4 = async (s: Setup, q = '') => (await get(s, `/api/sections/4/filters${q}`)).json();
+  /** Section 4: film 42 of 2001; series 50 began 2024, parts 2024 and 2026; 51 of 2026; 52 without a start, in the folder of 2026; 53 of 2019 to 2021; 54 no year at all. */
+  function withSeries(): Setup {
+    const s = setup();
+    seriesOfYears(s.db, 50, 2024, [2024, 2026], { rating: 7, genre: 1 });
+    seriesOfYears(s.db, 51, 2026, [2026], { rating: 9 });
+    seriesOfYears(s.db, 52, null, [2026]);
+    seriesOfYears(s.db, 53, 2019, [2019, 2020, 2021], { genre: 1 });
+    seriesOfYears(s.db, 54, null, []);
+    return s;
+  }
+
+  it('the year 2026 finds the series that began in 2024, and 2024 still finds it; the year between does not', async () => {
+    const s = withSeries();
+    let b = await page4(s, '?yearFrom=2026&yearTo=2026');
+    expect([b.total, ids(b.items)]).toEqual([3, [hex(50), hex(51), hex(52)]]);
+    b = await page4(s, '?yearFrom=2024&yearTo=2024');
+    expect(ids(b.items)).toEqual([hex(50)]);
+    expect((await page4(s, '?yearFrom=2025&yearTo=2025')).total).toBe(0);
+    // a decade holds it once, however many of its years lie in it
+    b = await page4(s, '?yearFrom=2020&yearTo=2029');
+    expect([b.total, ids(b.items)]).toEqual([4, [hex(50), hex(51), hex(52), hex(53)]]);
+    // either end alone
+    expect(ids((await page4(s, '?yearFrom=2025')).items)).toEqual([hex(50), hex(51), hex(52)]);
+    expect(ids((await page4(s, '?yearTo=2019')).items)).toEqual([hex(42), hex(53)]);
+    // with a genre
+    expect(ids((await page4(s, '?genre=1&yearFrom=2026&yearTo=2026')).items)).toEqual([hex(50)]);
+  });
+
+  it('by year is by the newest year: the series of 2024 with a part of 2026 stands with the works of 2026; no year at all, last', async () => {
+    const s = withSeries();
+    const down = (await page4(s, '?sort=year')).items;
+    expect(ids(down)).toEqual([hex(52), hex(51), hex(50), hex(53), hex(42), hex(54)]);
+    const up = (await page4(s, '?sort=year&order=asc')).items;
+    expect(ids(up)).toEqual([hex(42), hex(53), hex(50), hex(51), hex(52), hex(54)]);
+  });
+
+  it('the card says both: the year it began and its newest year', async () => {
+    const s = withSeries();
+    const cards = Object.fromEntries((await page4(s, '?sort=year')).items.map((x: { id: string; year: number | null; latestYear: number | null }) => [x.id, [x.year, x.latestYear]]));
+    expect(cards).toEqual({ [hex(50)]: [2024, 2026], [hex(51)]: [2026, 2026], [hex(52)]: [null, 2026], [hex(53)]: [2019, 2021], [hex(42)]: [2001, 2001], [hex(54)]: [null, null] });
+    expect((await get(s, `/api/titles/${hex(50)}`)).json()).toMatchObject({ year: 2024, latestYear: 2026 });
+    expect((await get(s, `/api/titles?ids=${hex(50)}`)).json().items[0]).toMatchObject({ year: 2024, latestYear: 2026 });
+  });
+
+  it('the filters count it under each of its years, and once in a decade', async () => {
+    const s = withSeries();
+    const b = await filters4(s);
+    expect(b.years).toEqual([
+      { year: 2026, count: 3 }, { year: 2024, count: 1 }, { year: 2021, count: 1 }, { year: 2020, count: 1 }, { year: 2019, count: 1 }, { year: 2001, count: 1 },
+    ]);
+    expect(b.decades).toEqual([{ from: 2020, count: 4 }, { from: 2010, count: 1 }, { from: 2000, count: 1 }]);
+    // a count is what the page of that choice holds
+    for (const y of b.years) expect((await page4(s, `?yearFrom=${y.year}&yearTo=${y.year}`)).total, String(y.year)).toBe(y.count);
+    for (const d of b.decades) expect((await page4(s, `?yearFrom=${d.from}&yearTo=${d.from + 9}`)).total, String(d.from)).toBe(d.count);
+    // within a genre
+    const g = await filters4(s, '?genre=1');
+    expect(g.years.map((y: { year: number }) => y.year)).toEqual([2026, 2024, 2021, 2020, 2019]);
+    expect(g.decades).toEqual([{ from: 2020, count: 2 }, { from: 2010, count: 1 }]);
+    // the genres under the year 2026: the series that began in 2024 is one of its comedies
+    expect((await filters4(s, '?yearFrom=2026&yearTo=2026')).genres).toEqual([{ id: 1, label: 'كوميدي', count: 1 }]);
+  });
+
+  it('a hidden series leaves the counts and the pages', async () => {
+    const s = withSeries();
+    s.db.prepare('INSERT INTO title_overrides (title_jf_id, hidden) VALUES (?, 1)').run(hex(50));
+    expect((await filters4(s)).years.slice(0, 2)).toEqual([{ year: 2026, count: 2 }, { year: 2021, count: 1 }]);
+    expect(ids((await page4(s, '?yearFrom=2026&yearTo=2026')).items)).toEqual([hex(51), hex(52)]);
+  });
+});
+
 describe('GET /api/titles/{id} (contract 3.5)', () => {
   it('a film: the card, its details, its files without path or name, the section badge', async () => {
     const s = setup();
     const b = (await get(s, `/api/titles/${hex(1)}`)).json();
     expect(b).toEqual({
-      id: hex(1), kind: 'movie', name: 'فيلم 1', year: 1961, rating: 1, sectionId: 1, posterTag: 'tag1',
+      id: hex(1), kind: 'movie', name: 'فيلم 1', year: 1961, latestYear: 1961, rating: 1, sectionId: 1, posterTag: 'tag1',
       badges: { quality: '720p', lang: null, isNew: true, needsVlc: false }, seasonCount: null, episodeCount: null,
       originalTitle: null, overview: null, genres: [{ id: 2, label: 'دراما' }, { id: 1, label: 'كوميدي' }], runtimeS: 6000, officialRating: null,
       premiereDate: null, backdropTag: null, section: { id: 1, name: 'الأفلام العربية' },

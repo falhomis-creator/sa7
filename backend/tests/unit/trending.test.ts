@@ -57,7 +57,7 @@ describe('trending()', () => {
     const row = trending(db, NOW_S);
     expect(row.map((t) => [t.name, t.devices])).toEqual([['فيلم 2', 12], ['فيلم 1', 5], ['فيلم 3', 3]]);
     expect(row[0]).toEqual({
-      id: id(2), kind: 'movie', name: 'فيلم 2', year: 2020, rating: 7.5, sectionId: 1, posterTag: null,
+      id: id(2), kind: 'movie', name: 'فيلم 2', year: 2020, latestYear: null, rating: 7.5, sectionId: 1, posterTag: null,
       badges: { quality: null, lang: null, isNew: false, needsVlc: false }, seasonCount: null, episodeCount: null, devices: 12,
     });
   });

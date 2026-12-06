@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  compat, container, isArabicLanguage, fileName, fileRows, language, mostCommon, quality, sectionKind, seconds, titleKind, titleRow, unixTime, worstCompat,
+  compat, container, isArabicLanguage, fileName, fileRows, itemYear, language, mostCommon, quality, sectionKind, seconds, titleKind, titleRow, titleYears, unixTime, worstCompat,
 } from '../../src/jellyfin/mapping.js';
 import type { BaseItemDto, MediaStream } from '../../src/jellyfin/types.js';
 
@@ -177,5 +177,52 @@ describe('titleRow', () => {
   });
   it('ignores episodes, seasons and folders', () => {
     expect(titleRow({ Id: 'c'.repeat(32), Type: 'Episode', Name: 'x' }, 0)).toBeNull();
+  });
+});
+
+describe('ق-08: the years of a title (T126)', () => {
+  it('itemYear: the day it was first shown, else its year; nothing when Jellyfin has neither', () => {
+    expect(itemYear({ PremiereDate: '2026-02-18T00:00:00.0000000Z', ProductionYear: 2025 })).toBe(2026);
+    expect(itemYear({ ProductionYear: 2025 })).toBe(2025);
+    expect(itemYear({ PremiereDate: null, ProductionYear: null })).toBeNull();
+    expect(itemYear({})).toBeNull();
+    expect(itemYear({ PremiereDate: 'soon', ProductionYear: 2024 })).toBe(2024);
+    expect(itemYear({ PremiereDate: '20261231', ProductionYear: 2024 })).toBe(2024); // digits that are not a day
+    expect(itemYear({ ProductionYear: 0 })).toBeNull();
+    expect(itemYear({ ProductionYear: 2024.5 })).toBeNull();
+  });
+
+  const SERIES = '\\\\192.168.50.233\\sa7-03\\المسلسلات العربية';
+  it('titleYears: the highest of the year it began, its episodes\' years and its year folder', () => {
+    expect(titleYears('series', 2024, `${SERIES}\\مسلسل`, [2024, 2026], 2027)).toEqual({ latest: 2026, years: [2024, 2026] });
+    expect(titleYears('series', 2024, `${SERIES}\\2026\\مسلسل`, [], 2027)).toEqual({ latest: 2026, years: [2024, 2026] });
+    expect(titleYears('series', 2024, `${SERIES}\\2025\\مسلسل`, [2026, 2024, 2026], 2027)).toEqual({ latest: 2026, years: [2024, 2025, 2026] });
+    expect(titleYears('series', null, `${SERIES}\\2026\\مسلسل`, [], 2027)).toEqual({ latest: 2026, years: [2026] });
+    expect(titleYears('series', null, `${SERIES}\\مسلسل`, [], 2027)).toEqual({ latest: null, years: [] });
+    expect(titleYears('series', 2024, null, [], 2027)).toEqual({ latest: 2024, years: [2024] });
+    // the year folder may be up to three folders above the series
+    expect(titleYears('series', 2020, `${SERIES}\\2026\\رمضان\\مصر\\مسلسل`, [], 2027).latest).toBe(2026);
+    expect(titleYears('series', 2020, `${SERIES}\\2026\\رمضان\\مصر\\كوميدي\\مسلسل`, [], 2027).latest).toBe(2020);
+    // the series' own folder named as a year is its name, not its year
+    expect(titleYears('series', 2020, `${SERIES}\\2026`, [], 2027).latest).toBe(2020);
+  });
+  it('titleYears: a folder of a few years gives its last, unless the series\' own newest year is already one of them', () => {
+    expect(titleYears('series', 2021, `${SERIES}\\2021-2022\\مسلسل`, [], 2027)).toEqual({ latest: 2021, years: [2021] });
+    expect(titleYears('series', 2022, `${SERIES}\\2021-2022\\مسلسل`, [], 2027)).toEqual({ latest: 2022, years: [2022] });
+    expect(titleYears('series', 2020, `${SERIES}\\2021-2022\\مسلسل`, [], 2027)).toEqual({ latest: 2022, years: [2020, 2022] });
+    expect(titleYears('series', 2020, `${SERIES}\\2021-2022\\مسلسل`, [2021], 2027)).toEqual({ latest: 2021, years: [2020, 2021] });
+    expect(titleYears('series', 2024, `${SERIES}\\2021-2022\\مسلسل`, [], 2027)).toEqual({ latest: 2024, years: [2022, 2024] });
+  });
+  it('titleYears: next year is the last year believed, 1880 the first; the year it began is kept as it is', () => {
+    expect(titleYears('series', 2024, `${SERIES}\\2027\\مسلسل`, [2027], 2027).latest).toBe(2027);
+    expect(titleYears('series', 2024, `${SERIES}\\2028\\مسلسل`, [2028, 1879], 2027)).toEqual({ latest: 2024, years: [2024] });
+    expect(titleYears('series', 2024, `${SERIES}\\مسلسل`, [1880], 2027).years).toEqual([1880, 2024]);
+    expect(titleYears('series', 2030, `${SERIES}\\مسلسل`, [], 2027)).toEqual({ latest: 2030, years: [2030] });
+  });
+  it('titleYears: a film, a clip and a sound file have their one year, whatever folder or dates', () => {
+    for (const kind of ['movie', 'video', 'audio'] as const) {
+      expect(titleYears(kind, 2020, `${SERIES}\\2026\\ملف.mkv`, [2026], 2027)).toEqual({ latest: 2020, years: [2020] });
+      expect(titleYears(kind, null, `${SERIES}\\2026\\ملف.mkv`, [2026], 2027)).toEqual({ latest: null, years: [] });
+    }
   });
 });

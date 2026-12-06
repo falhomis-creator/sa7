@@ -7,7 +7,7 @@
 
 import { normalizeJellyfinId } from '../config.js';
 import { normalize, searchText } from '../db/normalize.js';
-import { audioTitle, credit, folderTitle, genreNames, repairText } from './names.js';
+import { audioTitle, credit, folderTitle, folderYears, genreNames, repairText } from './names.js';
 import type { BaseItemDto, MediaSourceInfo, MediaStream } from './types.js';
 
 export type TitleKind = 'movie' | 'series' | 'video' | 'audio';
@@ -356,6 +356,51 @@ export function titleRow(item: BaseItemDto, now: number): TitleRow | null {
     jf_etag: item.Etag ?? null,
     genres: genreNames(item.Genres, kind === 'audio'), // names.ts, T058b
   };
+}
+
+// ---- ق-08: the years of a title (T126, FR-1609) ----
+
+/** No year before this one is a year; the catalogue's year filter starts here too. */
+export const YEAR_MIN = 1880;
+
+/** The year an episode was first shown: its PremiereDate, else its ProductionYear. Null when Jellyfin has neither. */
+export function itemYear(item: BaseItemDto): number | null {
+  const fromDate = /^(\d{4})-\d{2}-\d{2}/.exec(item.PremiereDate ?? '')?.[1];
+  const y = fromDate !== undefined ? Number(fromDate) : item.ProductionYear;
+  return typeof y === 'number' && Number.isInteger(y) && y > 0 ? y : null;
+}
+
+export interface TitleYears {
+  /** The newest year the title has something of; null when no year is known at all. */
+  latest: number | null;
+  /** Every year the title is listed under, oldest first. */
+  years: number[];
+}
+
+/**
+ * ق-08: a series that began in 2024 and got a new part in 2026 is a work of 2026 too. Jellyfin's
+ * ProductionYear is the year the series began, so the newest year is the highest of:
+ *   - that ProductionYear (titles.year, kept as it is);
+ *   - the years of its episodes (the files under its own folder), as Jellyfin dates them;
+ *   - the year folder it lies in on the NAS ("2026", or the last year of "2025-2026"), for a part
+ *     the internet source has no dates for yet. A folder of a few years says nothing new about a
+ *     series whose own newest year is already one of its years.
+ * A year from an episode or a folder after maxYear (next year) is a mistake and is left out.
+ * A film, a clip or a sound file has its one year.
+ */
+export function titleYears(kind: TitleKind, year: number | null, path: string | null | undefined, episodeYears: readonly number[], maxYear: number): TitleYears {
+  const years = new Set<number>();
+  if (year !== null) years.add(year);
+  if (kind === 'series') {
+    const sane = (y: number): boolean => Number.isInteger(y) && y >= YEAR_MIN && y <= maxYear;
+    for (const y of episodeYears) if (sane(y)) years.add(y);
+    const own = years.size ? Math.max(...years) : null;
+    const folder = folderYears(path);
+    // (own === folder.to: adding it again changes nothing)
+    if (folder && sane(folder.to) && !(own !== null && own >= folder.from && own < folder.to)) years.add(folder.to);
+  }
+  const sorted = [...years].sort((a, b) => a - b);
+  return { latest: sorted.length ? (sorted[sorted.length - 1] as number) : null, years: sorted };
 }
 
 /** Arabic labels written the first time a genre appears; editable in /admin later. */

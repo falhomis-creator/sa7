@@ -21,7 +21,7 @@ import { Crumbs } from './Tab';
 export const SORTS: { value: SectionSort; label: string }[] = [
   { value: 'added', label: 'الأحدث' },
   { value: 'name', label: 'الاسم' },
-  { value: 'year', label: 'سنة الإنتاج' },
+  { value: 'year', label: 'السنة' },
   { value: 'rating', label: 'التقييم' },
 ];
 const isSort = (v: string | null): v is SectionSort => SORTS.some((s) => s.value === v);
@@ -53,8 +53,12 @@ export function choiceOf(params: URLSearchParams): SectionChoice {
   else if (decade !== undefined && decade % 10 === 0) Object.assign(out, { yearFrom: decade, yearTo: decade + 9 });
   return out;
 }
-/** The years by decade, the newest first, each decade with its count. */
-export function decades(years: SectionFilters['years']): { from: number; count: number; years: SectionFilters['years'] }[] {
+/**
+ * The years by decade, the newest first, each decade with its count.
+ * ق-08: a series counts under each of its years, so the sum of a decade's years may be more than
+ * its titles: the count the server made (each title once) is the one shown when it is there.
+ */
+export function decades(years: SectionFilters['years'], counted: NonNullable<SectionFilters['decades']> = []): { from: number; count: number; years: SectionFilters['years'] }[] {
   const out: { from: number; count: number; years: SectionFilters['years'] }[] = [];
   for (const y of [...years].sort((a, b) => b.year - a.year)) {
     const from = Math.floor(y.year / 10) * 10;
@@ -63,6 +67,7 @@ export function decades(years: SectionFilters['years']): { from: number; count: 
     d.count += y.count;
     d.years.push(y);
   }
+  for (const d of out) d.count = counted.find((c) => c.from === d.from)?.count ?? d.count;
   return out;
 }
 
@@ -209,7 +214,7 @@ export default function Section() {
 function Filters({ data, choice, params, onGenre, onYear, onClear }: { data: SectionFilters; choice: SectionChoice; params: URLSearchParams; onGenre: (g: number | null) => void; onYear: (v: string) => void; onClear: () => void }) {
   const chip = (on: boolean) => `shrink-0 rounded-full px-3.5 py-1.5 text-sm transition-colors ${on ? 'bg-ink text-bg' : 'border border-line text-muted hover:text-ink'}`;
   const yearValue = params.get('year') && choice.yearFrom !== undefined && choice.yearFrom === choice.yearTo ? String(choice.yearFrom) : choice.yearFrom !== undefined ? `d${choice.yearFrom}` : '';
-  const byDecade = decades(data.years);
+  const byDecade = decades(data.years, data.decades);
   if (!data.genres.length && !byDecade.length) return null;
   return (
     <div className="space-y-3">

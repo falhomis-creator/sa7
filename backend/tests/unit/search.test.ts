@@ -130,6 +130,7 @@ describe('ranking', () => {
 describe('the answer (contract 3.8)', () => {
   it('cards, the text searched as normalised, the total and the time taken', async () => {
     const s = setup();
+    s.db.prepare('UPDATE titles SET latest_year = 1998 WHERE id = 7').run(); // ق-08: a second part two years later
     const r = await search(s, 'إخوة');
     expect(r.statusCode).toBe(200);
     expect(r.headers['cache-control']).toBe('no-store');
@@ -137,7 +138,7 @@ describe('the answer (contract 3.8)', () => {
     expect(b).toEqual({
       q: 'اخوه',
       items: [{
-        id: hex(7), kind: 'series', name: 'إخوة التراب', year: 1996, rating: null, sectionId: 1, posterTag: null,
+        id: hex(7), kind: 'series', name: 'إخوة التراب', year: 1996, latestYear: 1998, rating: null, sectionId: 1, posterTag: null,
         badges: { quality: null, lang: null, isNew: false, needsVlc: false }, seasonCount: 2, episodeCount: 30,
       }],
       total: 1,

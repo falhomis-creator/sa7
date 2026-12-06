@@ -18,7 +18,7 @@ import type { Db } from '../db/db.js';
 import { JellyfinError, type JellyfinClient } from './client.js';
 import {
   EPISODE_FIELDS, GENRE_LABELS, TAB_FOR_KIND, TITLE_FIELDS, TITLE_TYPES, fileRows, id, mostCommon, sectionKind, titleRow,
-  worstCompat, type Compat, type FileRow, type Lang, type Quality,
+  titleYears, worstCompat, type Compat, type FileRow, type Lang, type Quality,
 } from './mapping.js';
 import { splitEpisodes, type Split } from './episodes.js';
 import type { BaseItemDto } from './types.js';
@@ -429,9 +429,14 @@ export class CatalogSync {
       lang = (files[0] as FileRow).lang;
     }
 
-    const old = this.db.prepare('SELECT id, jf_etag, search_text FROM titles WHERE jf_id = ?').get(row.jf_id) as
-      | { id: number; jf_etag: string | null; search_text: string }
+    const old = this.db.prepare('SELECT id, jf_etag, search_text, latest_year FROM titles WHERE jf_id = ?').get(row.jf_id) as
+      | { id: number; jf_etag: string | null; search_text: string; latest_year: number | null }
       | undefined;
+
+    // ق-08: the newest year, and every year the title is listed under. A series whose episodes
+    // could not be read this time keeps the years it had (a film's are not looked at: it has its one year).
+    const hadYears = old ? this.yearsOf(old.id) : [];
+    const years = titleYears(row.kind, row.year, item.Path, split ? split.years : hadYears, new Date(this.now()).getUTCFullYear() + 1);
 
     // search_text is left out of the UPDATE: rewriting it would rewrite the search index row.
     const titleId = Number(
@@ -439,8 +444,8 @@ export class CatalogSync {
         this.db
           .prepare(`INSERT INTO titles (jf_id, section_id, kind, name, original_title, sort_name, year, overview, rating, official_rating,
                       runtime_s, album, artist, poster_tag, backdrop_tag, poster_ratio, added_at, premiere_date, season_count, episode_count,
-                      quality, lang_derived, lang_source, compat, search_text, jf_etag, seen_run, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+                      quality, lang_derived, lang_source, compat, search_text, jf_etag, seen_run, updated_at, latest_year)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (jf_id) DO UPDATE SET
                       section_id = excluded.section_id, kind = excluded.kind, name = excluded.name, original_title = excluded.original_title,
                       sort_name = excluded.sort_name, year = excluded.year, overview = excluded.overview, rating = excluded.rating,
@@ -448,17 +453,20 @@ export class CatalogSync {
                       poster_tag = excluded.poster_tag, backdrop_tag = excluded.backdrop_tag, poster_ratio = excluded.poster_ratio,
                       added_at = excluded.added_at, premiere_date = excluded.premiere_date, quality = excluded.quality,
                       lang_derived = excluded.lang_derived, lang_source = excluded.lang_source, compat = excluded.compat,
-                      jf_etag = excluded.jf_etag, seen_run = excluded.seen_run, updated_at = excluded.updated_at
+                      jf_etag = excluded.jf_etag, seen_run = excluded.seen_run, updated_at = excluded.updated_at,
+                      latest_year = excluded.latest_year
                     RETURNING id`)
           .get(
             row.jf_id, s.id, row.kind, row.name, row.original_title, row.sort_name, row.year, row.overview, row.rating, row.official_rating,
             row.runtime_s, row.album, row.artist, row.poster_tag, row.backdrop_tag, row.poster_ratio, row.added_at, row.premiere_date,
-            quality, lang.lang, lang.source, compat, row.search_text, row.jf_etag, st.id, now,
+            quality, lang.lang, lang.source, compat, row.search_text, row.jf_etag, st.id, now, years.latest,
           ) as { id: number }
       ).id,
     );
     if (old && old.search_text !== row.search_text) this.db.prepare('UPDATE titles SET search_text = ? WHERE id = ?').run(row.search_text, titleId);
-    if (!old || old.jf_etag !== row.jf_etag || old.search_text !== row.search_text) st.changed++;
+    // (a year that moved is a change too: the cards and the year filter show it, and their ETags follow the count)
+    const yearsMoved = this.writeYears(titleId, hadYears, years.years);
+    if (!old || old.jf_etag !== row.jf_etag || old.search_text !== row.search_text || old.latest_year !== years.latest || yearsMoved) st.changed++;
 
     this.writeGenres(titleId, row.genres);
     // Files outside the series' folder are left out here (T058c rule 2); another series may take them (T058d).
@@ -538,6 +546,19 @@ export class CatalogSync {
         f.video_codec, f.video_profile, f.width, f.height, f.bit_depth, f.video_range, f.interlaced, f.audio_tracks, f.subtitle_tracks,
         f.streams_known, f.quality, f.compat, st.id, this.nowS(),
       );
+  }
+
+  private yearsOf(titleId: number): number[] {
+    return (this.db.prepare('SELECT year FROM title_years WHERE title_id = ? ORDER BY year').all(titleId) as { year: number }[]).map((r) => Number(r.year));
+  }
+
+  /** ق-08: the years a title is listed under. True when they are not the ones it had. */
+  private writeYears(titleId: number, had: readonly number[], years: readonly number[]): boolean {
+    if (had.length === years.length && had.every((y, i) => y === years[i])) return false;
+    this.db.prepare('DELETE FROM title_years WHERE title_id = ?').run(titleId);
+    const add = this.db.prepare('INSERT INTO title_years (title_id, year) VALUES (?, ?)');
+    for (const y of years) add.run(titleId, y);
+    return true;
   }
 
   private writeGenres(titleId: number, names: string[]): void {

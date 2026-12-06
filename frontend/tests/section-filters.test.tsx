@@ -120,6 +120,27 @@ describe('what is left', () => {
     expect(c('year=2015&decade=2010&genre=7')).toEqual({ genre: 7, yearFrom: 2015, yearTo: 2015 });
     expect(decades([{ year: 2001, count: 1 }, { year: 2009, count: 2 }]).map((d) => [d.from, d.count, d.years.map((y) => y.year)])).toEqual([[2000, 3, [2009, 2001]]]);
   });
+
+  it('ق-08: a decade shows the count the server made (a series of 2024 and 2026 is one work of the twenties), and the sum of its years when it made none', async () => {
+    const years = [{ year: 2026, count: 3 }, { year: 2024, count: 1 }, { year: 2019, count: 2 }];
+    expect(decades(years, [{ from: 2020, count: 3 }, { from: 2010, count: 2 }]).map((d) => [d.from, d.count])).toEqual([[2020, 3], [2010, 2]]);
+    expect(decades(years, [{ from: 2020, count: 3 }]).map((d) => [d.from, d.count])).toEqual([[2020, 3], [2010, 2]]);
+    expect(decades(years).map((d) => [d.from, d.count])).toEqual([[2020, 4], [2010, 2]]);
+
+    filtersAnswer = () => json({ genres: [], years, decades: [{ from: 2020, count: 3 }, { from: 2010, count: 2 }] });
+    open('/section/3');
+    const select = (await screen.findByRole('combobox', { name: 'السنة' })) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['كل السنوات', 'كل 2020–2029 (3)', '2026 (3)', '2024 (1)', 'كل 2010–2019 (2)', '2019 (2)']);
+  });
+
+  it('ق-08: the order by year is named "السنة": it goes by the newest year of a work', async () => {
+    open('/section/3');
+    await screen.findAllByText('فيلم 1');
+    const order = screen.getByRole('group', { name: 'ترتيب الأعمال' });
+    expect(within(order).getAllByRole('button').map((x) => x.textContent)).toEqual(['الأحدث', 'الاسم', 'السنة', 'التقييم']);
+    fireEvent.click(within(order).getByRole('button', { name: 'السنة' }));
+    await waitFor(() => expect(last(items).sort).toBe('year'));
+  });
 });
 
 it('the songs of a narrowed section play on with the same narrowing (the audio bar asks for the next pages with it)', async () => {

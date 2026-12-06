@@ -49,6 +49,7 @@ interface Row extends BadgeRow {
   kind: TitleCard['kind'];
   name: string;
   year: number | null;
+  latest_year: number | null;
   rating: number | null;
   section_id: number;
   poster_tag: string | null;
@@ -82,7 +83,7 @@ export function searchRoutes(app: FastifyInstance, d: SearchDeps): void {
     const total = (d.db.prepare(`SELECT count(*) AS n ${from}`).get(match, nowS) as { n: number }).n;
     const candidates = d.db
       .prepare(
-        `SELECT t.jf_id, t.kind, t.name, t.year, t.rating, t.section_id, t.poster_tag, t.season_count, t.episode_count, ${BADGE_COLUMNS}
+        `SELECT t.jf_id, t.kind, t.name, t.year, t.latest_year, t.rating, t.section_id, t.poster_tag, t.season_count, t.episode_count, ${BADGE_COLUMNS}
          ${from}
          ORDER BY (t.search_text = ? OR t.search_text LIKE ? || ' %') DESC, (t.search_text LIKE ? || '%') DESC,
                   bm25(titles_fts), t.added_at DESC, t.id
@@ -104,6 +105,7 @@ export function searchRoutes(app: FastifyInstance, d: SearchDeps): void {
       kind: r.kind,
       name: r.name,
       year: r.year,
+      latestYear: r.latest_year,
       rating: r.rating,
       sectionId: r.section_id,
       posterTag: r.poster_tag,

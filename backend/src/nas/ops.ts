@@ -27,6 +27,7 @@ import type { VirtualFolderInfo } from '../jellyfin/types.js';
 import { holdsSeasonsDirectly, numberedTwins, related, samePath, seasonNamedFolders, sharedFolders, type LibrariesLock } from '../libraries/guards.js';
 import type { AddedEntry } from '../libraries/added.js';
 import { SKIP_DIR, mediaKind, nasKey, type ListDir } from './watch.js';
+import { yearNamedFolders } from '../jellyfin/names.js';
 
 export type OpKind = 'link' | 'sync';
 export type OpStatus = 'running' | 'ok' | 'partial' | 'failed' | 'interrupted';
@@ -216,10 +217,7 @@ export function linkTarget(hint: PlanHint, pathKey: string): LinkTarget {
   return { library: hint.library, near: [], refused: null };
 }
 
-/** Folders named as a year, or as a few years: "2023", "٢٠٢٤", "2021-2022", "2021 - 22". */
-export function yearNamedFolders(names: readonly string[]): string[] {
-  return names.filter((n) => /^(?:19|20)\d{2}(?:\s*[-_\u2013]\s*(?:(?:19|20)\d{2}|\d{2}))?$/.test(String(n).trim().replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))));
-}
+export { yearNamedFolders };
 /**
  * ق-05.12: a folder of year folders. Given whole to a series library, Jellyfin would show "2023"
  * and "2024" as two series; each folder inside it is a path of the library instead (what the plan

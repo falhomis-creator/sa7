@@ -85,6 +85,22 @@ describe('a film', () => {
     expect(screen.getByRole('link', { name: 'الأفلام العربية' }).getAttribute('href')).toBe('/section/3');
   });
 
+  it('ق-08: a series with a later part shows the year it began and its newest, left to right; a series of one year, that year', async () => {
+    serve({ [SERIES]: { ...SERIES_DETAIL, year: 2024, latestYear: 2026, rating: null }, [MOVIE]: detail({ kind: 'series', runtimeS: null, files: [], year: null, latestYear: 2026, rating: null }) });
+    open(`/title/${SERIES}`);
+    await screen.findByRole('heading', { level: 1, name: 'باب الحارة' });
+    const years = screen.getByText('2024 – 2026');
+    expect([years.tagName, years.getAttribute('dir'), years.parentElement?.textContent]).toEqual(['SPAN', 'ltr', '2024 – 2026 · موسمان']);
+  });
+
+  it('ق-08: a series with no year of its own shows the year of its folder alone', async () => {
+    serve({ [MOVIE]: detail({ kind: 'series', runtimeS: null, files: [], year: null, latestYear: 2026, rating: null }) });
+    open(`/title/${MOVIE}`);
+    await screen.findByRole('heading', { level: 1, name: 'عائلة زيزي' });
+    const line = screen.getByText('2026');
+    expect([line.tagName, line.querySelector('span')]).toEqual(['P', null]);
+  });
+
   it('play opens /watch/{id}; sound and subtitles listed, image subtitles marked as VLC (FR-107)', async () => {
     serve({ [MOVIE]: detail() });
     const router = open(`/title/${MOVIE}`);

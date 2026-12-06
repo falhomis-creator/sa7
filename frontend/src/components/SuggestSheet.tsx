@@ -22,7 +22,7 @@ import { api } from '../lib/api';
 import { counted, TITLES } from '../lib/format';
 import type { SuggestItem, SuggestOptions, SuggestResponse } from '../lib/types';
 import { Poster } from './Poster';
-import { metaText } from './TitleCardView';
+import { MetaLine } from './TitleCardView';
 
 export const SUGGEST_TITLE = 'اقترح لي سهرة';
 /** The ids chosen in each group, in rising order; both empty: anything. */
@@ -198,7 +198,6 @@ export function SuggestSheet({ onClose }: { onClose: () => void }) {
 // the sheet lives on the home page: going to the title closes it with the page
 function Offer({ item, poolSize }: { item: SuggestItem; poolSize: number }) {
   const why = becauseText(item);
-  const meta = metaText(item);
   return (
     <div className="flex gap-4">
       <div className="aspect-[2/3] w-24 shrink-0 overflow-hidden rounded-card bg-surface-2 ring-1 ring-line">
@@ -206,7 +205,7 @@ function Offer({ item, poolSize }: { item: SuggestItem; poolSize: number }) {
       </div>
       <div className="min-w-0 flex-1 space-y-1.5">
         <p className="text-lg font-bold leading-snug [overflow-wrap:anywhere]">{item.name}</p>
-        {meta && <p className="text-sm text-muted">{meta}</p>}
+        <MetaLine title={item} className="text-sm text-muted" />
         {why && <p className="text-sm text-accent">{why}</p>}
         {poolSize > 1 && <p className="text-xs text-faint">في هذا الاختيار {counted(poolSize, TITLES)}</p>}
         <Link to={`/title/${item.id}`} className="inline-block rounded-full bg-accent px-5 py-2 text-sm font-bold text-accent-ink">

@@ -100,7 +100,7 @@ describe('what may be offered (FR-901, FR-902)', () => {
     expect(r).toEqual({
       poolSize: 1,
       item: {
-        id: id(5), kind: 'series', name: 'غربة البن', year: 2000, rating: null, sectionId: 2, posterTag: null,
+        id: id(5), kind: 'series', name: 'غربة البن', year: 2000, latestYear: null, rating: null, sectionId: 2, posterTag: null,
         badges: { quality: null, lang: null, isNew: false, needsVlc: false }, seasonCount: 0, episodeCount: 0,
         because: 'pick', note: 'كوميديا يمنية خفيفة',
       },

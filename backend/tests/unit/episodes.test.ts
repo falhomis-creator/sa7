@@ -439,3 +439,26 @@ describe('the series name is its folder (rule 7, owner 2026-12-01)', () => {
     expect(film?.name).toBe('Papicha'); // films keep their names
   });
 });
+
+describe('ق-08: the years of the episodes a series took (T126)', () => {
+  const ROOT = '\\\\nas\\s\\مسلسل';
+  const ep = (n: number, path: string, extra: Partial<BaseItemDto> = {}): BaseItemDto => ({
+    Id: n.toString(16).padStart(32, '0'), Type: 'Episode', ...extra,
+    MediaSources: [{ Id: n.toString(16).padStart(32, '0'), Path: path, Container: 'mp4', MediaStreams: [{ Type: 'Video', Codec: 'h264', Width: 720 }] }],
+  });
+  it('each year once, oldest first; from the day first shown, else the year; the files of another folder do not count', () => {
+    const split = splitEpisodes({ Id: 'f'.repeat(32), Type: 'Series', Path: ROOT }, [
+      ep(1, `${ROOT}\\S2\\1.mp4`, { PremiereDate: '2026-02-18T00:00:00.0000000Z' }),
+      ep(2, `${ROOT}\\S1\\1.mp4`, { PremiereDate: '2024-03-11T00:00:00.0000000Z', ProductionYear: 2023 }),
+      ep(3, `${ROOT}\\S1\\2.mp4`, { ProductionYear: 2024 }),
+      ep(4, `${ROOT}\\S1\\3.mp4`),
+      ep(5, '\\\\nas\\s\\2030\\مسلسل\\S3\\1.mp4', { PremiereDate: '2030-01-01T00:00:00.0000000Z' }),
+    ]);
+    expect(split.years).toEqual([2024, 2026]);
+    expect(split.outside).toBe(1);
+  });
+  it('no date at all: no year', () => {
+    expect(splitEpisodes({ Id: 'f'.repeat(32), Type: 'Series', Path: ROOT }, [ep(1, `${ROOT}\\1.mp4`)]).years).toEqual([]);
+    expect(splitEpisodes({ Id: 'f'.repeat(32), Type: 'Series', Path: ROOT }, []).years).toEqual([]);
+  });
+});

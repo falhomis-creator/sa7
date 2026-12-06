@@ -33,7 +33,7 @@
 
 import { createHash } from 'node:crypto';
 import { normalize } from '../db/normalize.js';
-import { fileRows, id, unixTime, type FileRow } from './mapping.js';
+import { fileRows, id, itemYear, unixTime, type FileRow } from './mapping.js';
 import { titleFromFile } from './names.js';
 import type { BaseItemDto } from './types.js';
 
@@ -232,6 +232,8 @@ export interface Split {
   outside: number;
   /** Their MediaSource ids: another series may take them (T058d). */
   outsideIds: string[];
+  /** ق-08: the years Jellyfin dates the episode items of this folder's files by, oldest first, each once. */
+  years: number[];
 }
 
 const collator = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' });
@@ -399,5 +401,7 @@ export function splitEpisodes(series: BaseItemDto, items: readonly BaseItemDto[]
       episodeCount,
     };
   });
-  return { seasons, episodes, outside: outsideIds.length, outsideIds };
+  // ق-08: only the items whose files this series took; a merged item dates all its files by one episode
+  const years = [...new Set(files.map((x) => itemYear(x.item)).filter((y): y is number => y !== null))].sort((a, b) => a - b);
+  return { seasons, episodes, outside: outsideIds.length, outsideIds, years };
 }

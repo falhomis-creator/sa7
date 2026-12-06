@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { normalizeJellyfinId } from '../config.js';
 import type { Db } from '../db/db.js';
-import type { TitleKind } from '../jellyfin/mapping.js';
+import { YEAR_MIN, type TitleKind } from '../jellyfin/mapping.js';
 import { clientKey } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
 import { RateLimiter } from '../lib/rateLimit.js';
@@ -32,6 +32,8 @@ export interface TitleCard {
   kind: TitleKind;
   name: string;
   year: number | null;
+  /** ق-08: the newest year the title has something of (a series with a later part); the same as year otherwise. */
+  latestYear: number | null;
   rating: number | null;
   sectionId: number;
   posterTag: string | null;
@@ -40,13 +42,14 @@ export interface TitleCard {
   episodeCount: number | null;
 }
 
-export const CARD_COLUMNS = `t.id AS tid, t.jf_id, t.kind, t.name, t.year, t.rating, t.section_id, t.poster_tag, t.season_count, t.episode_count, ${BADGE_COLUMNS}`;
+export const CARD_COLUMNS = `t.id AS tid, t.jf_id, t.kind, t.name, t.year, t.latest_year, t.rating, t.section_id, t.poster_tag, t.season_count, t.episode_count, ${BADGE_COLUMNS}`;
 export interface CardRow extends BadgeRow {
   tid: number;
   jf_id: string;
   kind: TitleKind;
   name: string;
   year: number | null;
+  latest_year: number | null;
   rating: number | null;
   section_id: number;
   poster_tag: string | null;
@@ -61,6 +64,7 @@ export function card(r: CardRow, nowS: number, newDays: number): TitleCard {
     kind: r.kind,
     name: r.name,
     year: r.year,
+    latestYear: r.latest_year,
     rating: r.rating,
     sectionId: r.section_id,
     posterTag: r.poster_tag,
@@ -120,10 +124,11 @@ export class CatalogVersion {
 
 // ---- Requests ----
 
-const SORTS = { added: 't.added_at', name: 't.sort_name', year: 't.year', rating: 't.rating' } as const;
+// ق-08: by year is by the newest year, so a series with a part of 2026 stands among the works of 2026
+const SORTS = { added: 't.added_at', name: 't.sort_name', year: 't.latest_year', rating: 't.rating' } as const;
 type SortKey = keyof typeof SORTS;
 /** T119: ?yearFrom=&yearTo= (one year: both the same; a decade: 2010 and 2019). Either may be left out. */
-export const YEAR_MIN = 1880;
+export { YEAR_MIN };
 export const YEAR_MAX = 2100;
 function yearRange(q: Record<string, string | undefined>): { from: number | null; to: number | null } | null {
   const from = intIn(q.yearFrom, YEAR_MIN, YEAR_MAX);
@@ -132,7 +137,10 @@ function yearRange(q: Record<string, string | undefined>): { from: number | null
   if (from !== null && to !== null && from > to) throw new AppError('BAD_REQUEST');
   return { from, to };
 }
-/** The conditions of a genre and a year range, after "WHERE ... ", over titles t. */
+/**
+ * The conditions of a genre and a year range, after "WHERE ... ", over titles t.
+ * ق-08: a title is of every year in title_years, so a series is found under the year of each part.
+ */
 function filterSql(genre: number | null, years: { from: number | null; to: number | null } | null): { sql: string; args: number[] } {
   let sql = '';
   const args: number[] = [];
@@ -140,13 +148,17 @@ function filterSql(genre: number | null, years: { from: number | null; to: numbe
     sql += ' AND t.id IN (SELECT title_id FROM title_genres WHERE genre_id = ?)';
     args.push(genre);
   }
-  if (years?.from != null) {
-    sql += ' AND t.year >= ?';
-    args.push(years.from);
-  }
-  if (years?.to != null) {
-    sql += ' AND t.year <= ?';
-    args.push(years.to);
+  if (years) {
+    sql += ' AND t.id IN (SELECT title_id FROM title_years WHERE 1 = 1';
+    if (years.from !== null) {
+      sql += ' AND year >= ?';
+      args.push(years.from);
+    }
+    if (years.to !== null) {
+      sql += ' AND year <= ?';
+      args.push(years.to);
+    }
+    sql += ')';
   }
   return { sql, args };
 }
@@ -308,10 +320,17 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
       if (chosen) genres.push({ ...chosen, n: 0 });
     }
     const inGenre = filterSql(genre, null);
-    const yearRows = db
-      .prepare(`SELECT t.year, count(*) AS n FROM titles t ${VISIBLE_JOINS} WHERE t.section_id = ? AND ${VISIBLE_SQL}${inGenre.sql} AND t.year IS NOT NULL GROUP BY t.year ORDER BY t.year DESC`)
-      .all(sectionId, g.nowS, ...inGenre.args) as { year: number; n: number }[];
-    return reply.send({ genres: genres.map((x) => ({ id: x.id, label: x.label, count: x.n })), years: yearRows.map((y) => ({ year: y.year, count: y.n })) });
+    // ق-08: a series counts under each of its years, and once in a decade it has several years in
+    const yearsFrom = `FROM title_years ty JOIN titles t ON t.id = ty.title_id ${VISIBLE_JOINS} WHERE t.section_id = ? AND ${VISIBLE_SQL}${inGenre.sql}`;
+    const yearRows = db.prepare(`SELECT ty.year, count(*) AS n ${yearsFrom} GROUP BY ty.year ORDER BY ty.year DESC`).all(sectionId, g.nowS, ...inGenre.args) as { year: number; n: number }[];
+    const decadeRows = db
+      .prepare(`SELECT ty.year / 10 * 10 AS decade, count(DISTINCT t.id) AS n ${yearsFrom} GROUP BY decade ORDER BY decade DESC`)
+      .all(sectionId, g.nowS, ...inGenre.args) as { decade: number; n: number }[];
+    return reply.send({
+      genres: genres.map((x) => ({ id: x.id, label: x.label, count: x.n })),
+      years: yearRows.map((y) => ({ year: y.year, count: y.n })),
+      decades: decadeRows.map((x) => ({ from: x.decade, count: x.n })),
+    });
   });
 
   // 3.6 — several cards at once (registered before 3.5 is irrelevant: different paths)

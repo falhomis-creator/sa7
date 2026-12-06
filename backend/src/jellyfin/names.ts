@@ -182,3 +182,26 @@ export function genreNames(values: readonly (string | null | undefined)[] | null
   }
   return [...out.values()];
 }
+
+// ---- Year folders (ق-05.12, ق-07.3, ق-08) ----
+
+/** Folders named as a year, or as a few years: "2023", "٢٠٢٤", "2021-2022", "2021 - 22". */
+export function yearNamedFolders(names: readonly string[]): string[] {
+  return names.filter((n) => /^(?:19|20)\d{2}(?:\s*[-_\u2013]\s*(?:(?:19|20)\d{2}|\d{2}))?$/.test(String(n).trim().replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))));
+}
+
+/** The year folder a title lies in: the nearest folder above its own that is named as a year, at most three up. */
+export function folderYears(path: string | null | undefined): { from: number; to: number } | null {
+  const segs = (path ?? '').split(/[\\/]+/).filter(Boolean);
+  for (let i = segs.length - 2; i >= Math.max(0, segs.length - 4); i -= 1) {
+    const name = segs[i] as string;
+    if (!yearNamedFolders([name]).length) continue;
+    const digits = name.trim().replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+    const from = Number(digits.slice(0, 4));
+    const tail = /(\d{2,4})\s*$/.exec(digits.slice(4))?.[1];
+    let to = tail === undefined ? from : tail.length === 4 ? Number(tail) : Math.floor(from / 100) * 100 + Number(tail);
+    if (to < from) to = from;
+    return { from, to };
+  }
+  return null;
+}

@@ -28,10 +28,9 @@ import { normalizeJellyfinId } from '../config.js';
 import type { Db } from '../db/db.js';
 import { JellyfinError, type JellyfinClient } from '../jellyfin/client.js';
 import { fileName } from '../jellyfin/mapping.js';
-import { folderTitle } from '../jellyfin/names.js';
+import { folderTitle, folderYears } from '../jellyfin/names.js';
 import type { BaseItemDto, RemoteSearchResult } from '../jellyfin/types.js';
 import { AppError } from '../lib/errors.js';
-import { yearNamedFolders } from '../nas/ops.js';
 
 export type YearFit = 'same' | 'near' | 'other';
 export interface Candidate {
@@ -79,21 +78,7 @@ export interface MatchInfo {
   last: MatchResult | null;
 }
 
-/** The year folder a title lies in: the nearest folder above its own that is named as a year, at most three up. */
-export function folderYears(path: string | null | undefined): { from: number; to: number } | null {
-  const segs = (path ?? '').split(/[\\/]+/).filter(Boolean);
-  for (let i = segs.length - 2; i >= Math.max(0, segs.length - 4); i -= 1) {
-    const name = segs[i] as string;
-    if (!yearNamedFolders([name]).length) continue;
-    const digits = name.trim().replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
-    const from = Number(digits.slice(0, 4));
-    const tail = /(\d{2,4})\s*$/.exec(digits.slice(4))?.[1];
-    let to = tail === undefined ? from : tail.length === 4 ? Number(tail) : Math.floor(from / 100) * 100 + Number(tail);
-    if (to < from) to = from;
-    return { from, to };
-  }
-  return null;
-}
+export { folderYears };
 
 const fitOf = (year: number | null, want: { from: number; to: number } | null): YearFit | null => {
   if (!want) return null;

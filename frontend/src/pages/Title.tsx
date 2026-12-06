@@ -17,10 +17,11 @@ import { ReportButton } from '../components/ReportSheet';
 import { HIGH_BITRATE, HighBitrateMark, HighBitrateNote } from '../components/HighBitrate';
 import { badgeText, VlcCone } from '../components/BadgeChips';
 import { imageUrl, Poster } from '../components/Poster';
+import { Years } from '../components/TitleCardView';
 import { lastEpisode, progressOf } from '../device/store';
 import { useDevice } from '../device/useDevice';
 import { ApiError, api } from '../lib/api';
-import { counted, duration, EPISODES, num, rating, SEASONS } from '../lib/format';
+import { counted, duration, EPISODES, num, rating, SEASONS, yearSpan } from '../lib/format';
 import type { EpisodeInfo, FileInfo, SeasonEpisodes, SeasonInfo, TitleDetail } from '../lib/types';
 import { queueFromSection, useAudio, useAudioState } from '../player/AudioPlayer';
 
@@ -106,8 +107,8 @@ function TitleSkeleton() {
 
 function TitleView({ t }: { t: TitleDetail }) {
   const [params, setParams] = useSearchParams();
+  const years = yearSpan(t); // ق-08: "2024 – 2026" for a series with a later part
   const meta = [
-    t.year !== null ? num(t.year) : '',
     duration(t.runtimeS),
     t.officialRating ?? '',
     t.rating ? `★ ${rating(t.rating)}` : '',
@@ -142,7 +143,13 @@ function TitleView({ t }: { t: TitleDetail }) {
                 <bdi>{t.originalTitle}</bdi>
               </p>
             )}
-            {meta.length > 0 && <p className="text-sm text-muted">{meta.join(' · ')}</p>}
+            {(years || meta.length > 0) && (
+              <p className="text-sm text-muted">
+                {years && <Years span={years} />}
+                {years && meta.length > 0 ? ' · ' : ''}
+                {meta.join(' · ')}
+              </p>
+            )}
             {(chips.length > 0 || t.genres.length > 0) && (
               <ul className="flex flex-wrap gap-1.5" aria-label="عن العمل">
                 {chips.map((c) => (
