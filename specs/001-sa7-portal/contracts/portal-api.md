@@ -1364,6 +1364,85 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 - القيد يسري من الطلب التالي للمشترك على `/dl/` (ق-01.7)، ولا يمس `/s/` ولا البث.
 - الصفحة تسأل كل 15 ثانية. الحماية كبقية مسارات الإدارة (§6.1)، وكل تغيير يُكتب في سجل الخلفية باسم المدير.
 
+### 6.10 المحتوى الراكد وتوفير المساحة — القرار ق-09 · FR-1610
+
+للقراءة فقط: لا مسار هنا يحذف أو ينقل شيئاً، لا على الـ NAS ولا في Jellyfin. القرارات ق-09.1 إلى ق-09.12 في `data-model.md` (قسم `011_stale`).
+
+#### `GET /api/admin/stale` — ما لا يشاهده أحد، الأكبر أولاً
+
+| المعامل | القيم | الافتراضي |
+|---|---|---|
+| `state` | `stale` (لم يُشاهد أبداً، أو لم يُشاهد منذ `days`) \| `never` \| `older` (شوهد، وآخر مشاهدة قبل أكثر من `days`) \| `all` | `stale` |
+| `days` | 1 إلى 3650 | 90 |
+| `grace` | 0 إلى 3650: ما أُضيف في آخر `grace` يوماً لا يُعرض؛ `0` بلا استبعاد | 30 |
+| `section` | رقم قسم | — |
+| `share` | اسم مشاركة (`sa7-05`، بأي حروف) | — |
+| `sort` | `size` \| `last` \| `views` \| `added` \| `name` | `size` |
+| `order` | `asc` \| `desc` | `desc`، و`asc` لـ `name` و`last` (الأقدم مشاهدةً أولاً، ومن لم يُشاهد قبل الجميع) |
+| `offset`، `limit` | `limit` فوق 200 يُقص إلى 200 | 0، 50 |
+
+معامل غير معروف أو قيمة خارج المدى ← `422 VALIDATION`.
+
+```json
+{
+  "filters": { "section": null, "share": null, "state": "stale", "days": 90, "grace": 30, "sort": "size", "order": "desc" },
+  "items": [{
+    "id": "…32 حرفاً", "name": "حارة القمر", "kind": "series", "year": 2010, "latestYear": 2010,
+    "section": { "id": 2, "name": "المسلسلات العربية", "status": "active" }, "seasonCount": 2, "episodeCount": 60,
+    "unit": "folder", "path": "\\\\192.168.50.233\\sa7-05\\المسلسلات العربية\\2010\\حارة القمر", "share": "sa7-05",
+    "bytes": 65498251264, "files": 63, "sizeState": "measured", "measuredAt": "2026-12-06T00:20:00.000Z",
+    "views": 0, "lastViewAt": null, "addedAt": "2024-06-19T00:00:00.000Z"
+  }],
+  "total": 7, "nextOffset": null,
+  "totalBytes": 142270791680, "estimated": 0, "missing": 1,
+  "viewsSince": "2026-12-04T09:00:00.000Z", "generatedAt": "2026-12-06T12:00:00.000Z",
+  "sections": [{ "id": 2, "name": "المسلسلات العربية", "status": "active", "titles": 6, "bytes": 98000000000 }],
+  "shares": [{ "share": "sa7-05", "titles": 6, "bytes": 98000000000 }],
+  "sizes": Sizes
+}
+```
+
+- `kind`: `movie` | `series` | `video` (الصوتيات خارج الصفحة). `seasonCount` و`episodeCount` للمسلسل فقط.
+- `unit`: `folder` (مجلد المسلسل كله، و`files` عدد كل ما فيه) | `files` (ملفات العمل كما يعرفها الفهرس). `path`: المجلد، أو الملف، أو المجلد الذي يجمع ملفاته؛ كما هو على الـ NAS ليُنسخ.
+- `sizeState`: `estimated` (من الفهرس، و`measuredAt: null`) | `measured` | `partial` («على الأقل») | `missing` (غير موجود في مساره، و`bytes: 0`).
+- `views` و`lastViewAt`: ما عدّته البوابة (`title_views`)؛ `lastViewAt: null` لم يُشاهد منذ `viewsSince`. `viewsSince: null` لم تُعدّ مشاهدة بعد.
+- `addedAt`: للمسلسل تاريخ آخر ملف أُضيف له.
+- `totalBytes` و`estimated` و`missing` لكل ما يطابق الفلاتر، لا للصفحة المعروضة.
+- `sections` (بترتيب المالك) و`shares`: كل ما له حجم، بلا فلاتر، لقائمتَي الاختيار.
+
+`Sizes` = `{ "available": true, "counts": { "estimated", "measured", "partial", "missing" }, "running": { "runId", "startedAt", "total", "done" } | null, "last": { "runId", "source": "nightly" | "admin", "status": "ok" | "partial" | "failed" | "interrupted", "startedAt", "finishedAt", "total", "done", "bytes", "message" } | null }`. `available: false` حين تعمل الخلفية بلا قياس.
+
+#### `GET /api/admin/stale/duplicates` — الأعمال الموجودة بأكثر من نسخة
+
+يقبل `section` و`share` (تُعرض المجموعة التي لها نسخة هناك). الرد:
+
+```json
+{
+  "filters": { "section": null, "share": null },
+  "groups": [{
+    "kind": "movie", "name": "الرسالة", "reason": "tmdb", "parts": false, "tmdbId": "12345",
+    "totalBytes": 17179869184, "extraBytes": 4294967296,
+    "copies": [{
+      "id": "…", "name": "The Message", "year": 1976, "latestYear": 1976, "section": { "id": 3, "name": "أفلام قديمة", "status": "hidden" },
+      "quality": "1080p", "unit": "files", "path": "\\\\192.168.50.233\\sa7-08\\old\\The Message.mkv", "share": "sa7-08",
+      "bytes": 12884901888, "files": 1, "sizeState": "measured", "seasonCount": null, "episodeCount": null, "sharedEpisodes": null,
+      "views": 0, "lastViewAt": null, "addedAt": "…Z"
+    }]
+  }],
+  "total": 1, "extraBytes": 4294967296, "partsGroups": 0,
+  "viewsSince": "…Z", "sections": [], "shares": [], "sizes": Sizes
+}
+```
+
+- `reason`: `tmdb` (رقم TMDB نفسه) | `name` (الاسم نفسه كما يُقرأ؛ وللفيلم السنة نفسها) | `versions` (فيلم يحمله Jellyfin بعدة نسخ: `copies` ملفاته، وحجم كل ملف كما قرأه Jellyfin، والمشاهدات مشاهدات الفيلم).
+- `copies` من الأكبر، و`extraBytes` ما تأخذه النسخ عدا أكبرها. نسخة بلا ملف على الـ NAS: `path` و`bytes` و`sizeState` و`unit` و`share` كلها `null`.
+- `sharedEpisodes` (للمسلسل): كم من حلقات النسخة (بالموسم والرقم) موجود في نسخة أخرى من المجموعة. `parts: true` حين لا تشترك النسخ في حلقة: أجزاء على الأرجح؛ تأتي آخراً ولا تدخل في `extraBytes` الإجمالي، وعددها `partsGroups`.
+- الترتيب: الأكثر مساحةً زائدة أولاً. 300 مجموعة على الأكثر، و`total` عددها كله.
+
+#### `GET /api/admin/stale/sizes` و`POST /api/admin/stale/sizes`
+
+`GET` ← `Sizes`. `POST` بجسم فارغ `{}` («تحديث الأحجام») ← `202 { "runId": 5 }` ويجري القياس في الخلفية؛ `409 CONFLICT` وقياس آخر يجري أو والقياس غير مفعّل؛ `422` لأي حقل في الجسم. يُسجَّل باسم المدير.
+
 ## 7. رموز الأخطاء
 
 | الرمز | HTTP | المعنى | الرسالة للمشترك |

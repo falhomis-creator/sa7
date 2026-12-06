@@ -444,8 +444,8 @@ export class CatalogSync {
         this.db
           .prepare(`INSERT INTO titles (jf_id, section_id, kind, name, original_title, sort_name, year, overview, rating, official_rating,
                       runtime_s, album, artist, poster_tag, backdrop_tag, poster_ratio, added_at, premiere_date, season_count, episode_count,
-                      quality, lang_derived, lang_source, compat, search_text, jf_etag, seen_run, updated_at, latest_year)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                      quality, lang_derived, lang_source, compat, search_text, jf_etag, seen_run, updated_at, latest_year, folder, tmdb_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (jf_id) DO UPDATE SET
                       section_id = excluded.section_id, kind = excluded.kind, name = excluded.name, original_title = excluded.original_title,
                       sort_name = excluded.sort_name, year = excluded.year, overview = excluded.overview, rating = excluded.rating,
@@ -454,12 +454,12 @@ export class CatalogSync {
                       added_at = excluded.added_at, premiere_date = excluded.premiere_date, quality = excluded.quality,
                       lang_derived = excluded.lang_derived, lang_source = excluded.lang_source, compat = excluded.compat,
                       jf_etag = excluded.jf_etag, seen_run = excluded.seen_run, updated_at = excluded.updated_at,
-                      latest_year = excluded.latest_year
+                      latest_year = excluded.latest_year, folder = excluded.folder, tmdb_id = excluded.tmdb_id
                     RETURNING id`)
           .get(
             row.jf_id, s.id, row.kind, row.name, row.original_title, row.sort_name, row.year, row.overview, row.rating, row.official_rating,
             row.runtime_s, row.album, row.artist, row.poster_tag, row.backdrop_tag, row.poster_ratio, row.added_at, row.premiere_date,
-            quality, lang.lang, lang.source, compat, row.search_text, row.jf_etag, st.id, now, years.latest,
+            quality, lang.lang, lang.source, compat, row.search_text, row.jf_etag, st.id, now, years.latest, row.folder, row.tmdb_id,
           ) as { id: number }
       ).id,
     );

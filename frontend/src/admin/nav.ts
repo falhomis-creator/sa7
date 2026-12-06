@@ -1,6 +1,6 @@
 // T068 — The admin pages of Phase 5 (US3). Later stories add their own (channels T079,
 // announcements T094, requests T095, reports T096, matches T101, picks T106, statistics T113, NAS
-// folders ق-02, downloads ق-01): one line here and one route in AdminApp.tsx. The permission to
+// folders ق-02, downloads ق-01, stale content ق-09): one line here and one route in AdminApp.tsx. The permission to
 // download is on the tab, the section and the title (T109), the general speed on "الحماية
 // والسرعة" (T110); who downloads, and a speed for one subscriber, are on "التحميل" (ق-01).
 
@@ -24,6 +24,8 @@ export const ADMIN_PAGES: readonly AdminPage[] = [
   { path: 'scan', label: 'تحديث المكتبة', about: 'فحص الملفات الجديدة على الـ NAS ومزامنة الفهرس، مع عرض التقدم.', task: 'T073' },
   // decision ق-02
   { path: 'nas-folders', label: 'مجلدات الـ NAS', about: 'مجلدات فيها وسائط ولا تتبع أي مكتبة: الجديدة التي تنتظرك، والمعروفة، والمتجاهَلة، وفحصها الآن.', task: 'ق-02' },
+  // decision ق-09
+  { path: 'stale', label: 'المحتوى الراكد وتوفير المساحة', about: 'ما لا يشاهده أحد ويأخذ مساحة على الـ NAS، الأكبر أولاً، والأعمال المكررة؛ تقرير ومسارات تُنسخ، بلا حذف.', task: 'T127' },
   { path: 'channels', label: 'القنوات المباشرة', about: 'إضافة القنوات وترتيبها وشعاراتها ومجموعاتها، ومجلد البث المباشر.', task: 'T079' },
   { path: 'announcements', label: 'الإعلانات', about: 'العروض والأخبار وإعلانات الصيانة أعلى صفحات المشتركين، بمواعيدها وترتيبها.', task: 'T094' },
   { path: 'requests', label: 'الطلبات', about: 'ما طلبه المشتركون من أفلام ومسلسلات، الأكثر طلباً أولاً، وربطها بالعمل حين يتوفر.', task: 'T095' },

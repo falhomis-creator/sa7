@@ -30,6 +30,8 @@ import { reportRoutes } from './community/reports.js';
 import { requestRoutes } from './community/requests.js';
 import { adminTitleRoutes } from './admin/titles.js';
 import { titleMatchRoutes, type TitleMatcher } from './admin/titleMatch.js';
+import { adminStaleRoutes } from './admin/stale.js';
+import type { SizeMeter } from './nas/sizes.js';
 import { clientHasher } from './lib/clientHash.js';
 import { pickRoutes } from './stats/picks.js';
 import { suggestRoutes } from './stats/suggest.js';
@@ -86,6 +88,8 @@ export interface AppDeps {
   titleMatch?: TitleMatcher;
   /** Decision ق-02: the look for NAS folders no library holds, behind /api/admin/nas-folders. */
   nasWatch?: Omit<NasFoldersDeps, 'db'>;
+  /** ق-09: what measures the room each title takes on the NAS; without it the page shows estimates only. */
+  stale?: { meter: SizeMeter };
   /** T079: the live channels. dataDir holds the logos; liveDirInitial is SA7_LIVE_DIR, used until live.dir is set. */
   live?: { dataDir: string; liveDirInitial: string };
   /**
@@ -187,6 +191,8 @@ export function buildApp(d: AppDeps): FastifyInstance {
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
   if (d.nasWatch) adminNasFolderRoutes(app, { now: d.admin?.now ?? d.stream?.now, ...d.nasWatch, db: d.db });
+  // ق-09: "المحتوى الراكد وتوفير المساحة" (read-only: sizes, viewings, paths to copy)
+  adminStaleRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, ...(d.stale ? { meter: d.stale.meter } : {}) });
   if (d.live) {
     const live = d.live;
     liveRoutes(app, { db: d.db, dataDir: live.dataDir, liveDir: () => liveDirOf(d.db, live.liveDirInitial), policy, now: d.admin?.now ?? d.stream?.now });

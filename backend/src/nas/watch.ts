@@ -568,5 +568,7 @@ export function deleteOldNasRows(db: Db, nowS: number): number {
   const folders = Number(db.prepare('DELETE FROM nas_folders WHERE gone_at IS NOT NULL AND gone_at < ?').run(nowS - GONE_KEEP_DAYS * 86_400).changes);
   // decision ق-05.10: the operations asked from the panel
   const ops = Number(db.prepare("DELETE FROM nas_ops WHERE status <> 'running' AND id NOT IN (SELECT id FROM nas_ops ORDER BY id DESC LIMIT ?)").run(OPS_KEEP).changes);
-  return scans + folders + ops;
+  // decision ق-09: the runs that measured what the titles take (kept in step with nas/sizes.ts, RUNS_KEEP)
+  const sizes = Number(db.prepare("DELETE FROM size_runs WHERE status <> 'running' AND id NOT IN (SELECT id FROM size_runs ORDER BY id DESC LIMIT 100)").run().changes);
+  return scans + folders + ops + sizes;
 }

@@ -317,6 +317,16 @@ export interface TitleRow {
   search_text: string;
   jf_etag: string | null;
   genres: string[];
+  /** ق-09: a series' own folder, as Jellyfin gives it. */
+  folder: string | null;
+  /** ق-09: the work's number at TMDB, for a film or a series Jellyfin matched. */
+  tmdb_id: string | null;
+}
+
+/** The number of a work at TMDB among an item's ids, whatever capitals the key has; null when it has none. */
+export function tmdbId(item: Pick<BaseItemDto, 'ProviderIds'>): string | null {
+  const v = Object.entries(item.ProviderIds ?? {}).find(([k]) => k.toLowerCase() === 'tmdb')?.[1];
+  return typeof v === 'string' && /^\d{1,12}$/.test(v.trim()) ? v.trim() : null;
 }
 
 export function titleRow(item: BaseItemDto, now: number): TitleRow | null {
@@ -355,6 +365,8 @@ export function titleRow(item: BaseItemDto, now: number): TitleRow | null {
     search_text: searchText(name, fromFolder ? null : item.OriginalTitle, item.ProductionYear, artist, album),
     jf_etag: item.Etag ?? null,
     genres: genreNames(item.Genres, kind === 'audio'), // names.ts, T058b
+    folder: kind === 'series' && item.Path ? item.Path.replace(/[\\/]+$/, '') : null,
+    tmdb_id: kind === 'movie' || kind === 'series' ? tmdbId(item) : null,
   };
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  compat, container, isArabicLanguage, fileName, fileRows, itemYear, language, mostCommon, quality, sectionKind, seconds, titleKind, titleRow, titleYears, unixTime, worstCompat,
+  compat, container, isArabicLanguage, fileName, fileRows, itemYear, language, mostCommon, quality, sectionKind, seconds, titleKind, titleRow, titleYears, tmdbId, unixTime, worstCompat,
 } from '../../src/jellyfin/mapping.js';
 import type { BaseItemDto, MediaStream } from '../../src/jellyfin/types.js';
 
@@ -223,6 +223,32 @@ describe('ق-08: the years of a title (T126)', () => {
     for (const kind of ['movie', 'video', 'audio'] as const) {
       expect(titleYears(kind, 2020, `${SERIES}\\2026\\ملف.mkv`, [2026], 2027)).toEqual({ latest: 2020, years: [2020] });
       expect(titleYears(kind, null, `${SERIES}\\2026\\ملف.mkv`, [2026], 2027)).toEqual({ latest: null, years: [] });
+    }
+  });
+});
+
+describe('ق-09: what tells two copies of one work apart, and where a series lies (T127)', () => {
+  it('tmdbId: the number among the ids Jellyfin holds, whatever capitals the key has; nothing else is a number', () => {
+    expect(tmdbId({ ProviderIds: { Imdb: 'tt0074896', Tmdb: '12345' } })).toBe('12345');
+    expect(tmdbId({ ProviderIds: { TMDB: ' 7 ' } })).toBe('7');
+    expect(tmdbId({ ProviderIds: { tmdb: '' } })).toBeNull();
+    expect(tmdbId({ ProviderIds: { Tmdb: 'tt123' } })).toBeNull();
+    expect(tmdbId({ ProviderIds: { Tmdb: '1234567890123' } })).toBeNull();
+    expect(tmdbId({ ProviderIds: { Imdb: 'tt1' } })).toBeNull();
+    expect(tmdbId({ ProviderIds: null })).toBeNull();
+    expect(tmdbId({})).toBeNull();
+  });
+  it('titleRow: a series keeps its folder (no slash at its end) and its number; a film its number only; a clip or a sound file neither', () => {
+    const src = [{ Id: 'b'.repeat(32), Path: '\\\\nas\\s\\f.mkv', Container: 'mkv' }];
+    const ids = { ProviderIds: { Tmdb: '55' } };
+    const series = titleRow({ Id: 'a'.repeat(32), Type: 'Series', Name: 'x', Path: '\\\\nas\\tv\\2026\\مسلسل\\', ...ids }, 0);
+    expect([series?.folder, series?.tmdb_id]).toEqual(['\\\\nas\\tv\\2026\\مسلسل', '55']);
+    expect(titleRow({ Id: 'a'.repeat(32), Type: 'Series', Name: 'x' }, 0)?.folder).toBeNull();
+    const film = titleRow({ Id: 'a'.repeat(32), Type: 'Movie', Name: 'x', Path: '\\\\nas\\s\\f.mkv', MediaSources: src, ...ids }, 0);
+    expect([film?.folder, film?.tmdb_id]).toEqual([null, '55']);
+    for (const Type of ['Video', 'Audio']) {
+      const other = titleRow({ Id: 'a'.repeat(32), Type, Name: 'x', Path: '\\\\nas\\s\\f.mkv', MediaSources: src, ...ids }, 0);
+      expect([other?.folder, other?.tmdb_id], Type).toEqual([null, null]);
     }
   });
 });

@@ -585,6 +585,25 @@ describe('ق-08: the newest year of a series, and the years it is listed under (
   });
 });
 
+describe('ق-09: the folder of a series and the TMDB number (T127)', () => {
+  it('are written with the title and follow Jellyfin at the next sync', async () => {
+    const film = jf.movie(1, { ProviderIds: { Tmdb: '12345', Imdb: 'tt1' } });
+    jf.movie(2);
+    const show = jf.series(7, [[1, 2]]);
+    show.ProviderIds = { Tmdb: '50' };
+    await sync.run('full', { source: 'boot' });
+    expect(q('SELECT jf_id, folder, tmdb_id FROM titles ORDER BY id')).toEqual([
+      { jf_id: hex(1), folder: null, tmdb_id: '12345' }, { jf_id: hex(2), folder: null, tmdb_id: null }, { jf_id: hex(7, 'b'), folder: '\\\\nas\\s\\مسلسل 7', tmdb_id: '50' },
+    ]);
+    // the owner corrects the film's match (decision ق-07), and Jellyfin forgets the series' number
+    film.ProviderIds = { Tmdb: '777' };
+    show.ProviderIds = {};
+    jf.clock += 600;
+    await sync.run('full', { source: 'timer' });
+    expect(q('SELECT tmdb_id FROM titles ORDER BY id').map((r) => (r as { tmdb_id: string | null }).tmdb_id)).toEqual(['777', null, null]);
+  });
+});
+
 describe('libraries that disappear', () => {
   it('become gone, keep their titles, and come back as pending', async () => {
     jf.movie(1);

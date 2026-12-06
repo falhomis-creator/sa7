@@ -9,6 +9,9 @@
 // Once per (address, title) or (address, channel) every 30 minutes: seeking, a new grant after a 403,
 // another audio track or the next episode is not a new viewing. Rows older than 30 days go in the
 // nightly clean-up (db/housekeeping.ts). Recording never stands in the way of playing.
+//   title_views  (decision ق-09) how many viewings each title had and when the last one was, with
+//                no address and no device: it is not cleaned with the rows above, so "nobody has
+//                watched this for a year" can be said a year from now.
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -48,7 +51,13 @@ export function recordView(db: Db, v: TitleView): boolean {
        WHERE NOT EXISTS (SELECT 1 FROM view_events WHERE title_jf_id = ? AND client_hash = ? AND started_at > ?)`,
     )
     .run(v.titleJf, v.episodeJf, v.titleJf, v.client, v.device, v.route, v.nowS, v.titleJf, v.client, v.nowS - VIEW_GAP_S);
-  return Number(r.changes) > 0;
+  if (Number(r.changes) === 0) return false;
+  // ق-09: the count that stays after the 30 days
+  db.prepare(
+    `INSERT INTO title_views (title_jf_id, views, first_at, last_at) VALUES (?, 1, ?, ?)
+     ON CONFLICT (title_jf_id) DO UPDATE SET views = views + 1, first_at = min(first_at, excluded.first_at), last_at = max(last_at, excluded.last_at)`,
+  ).run(v.titleJf, v.nowS, v.nowS);
+  return true;
 }
 
 export interface LiveView {

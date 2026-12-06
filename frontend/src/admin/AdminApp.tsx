@@ -31,6 +31,7 @@ import Reports from './Reports';
 import Requests from './Requests';
 import Scan from './Scan';
 import Sections from './Sections';
+import Stale from './Stale';
 
 /** Pages that are built; the others say which task builds them. */
 const BUILT: Record<string, (me: AdminMe) => ReactNode> = {
@@ -42,7 +43,7 @@ const BUILT: Record<string, (me: AdminMe) => ReactNode> = {
     </div>
   ),
   downloads: () => <Downloads />,
-  sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, 'nas-folders': () => <NasFolders />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
+  sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, 'nas-folders': () => <NasFolders />, stale: () => <Stale />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
 };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';

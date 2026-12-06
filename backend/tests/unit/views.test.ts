@@ -11,7 +11,7 @@ import type { Caps } from '../../src/playback/decide.js';
 import { RATE_DEFAULTS } from '../../src/playback/rate.js';
 import type { FileState, RemuxOpen, RemuxSessions } from '../../src/playback/routes.js';
 import { DEFAULT_BLOCKED_AGENTS, type StreamPolicy } from '../../src/stream/authorize.js';
-import { recordLiveView, recordView, VIEW_GAP_S } from '../../src/stats/views.js';
+import { deleteOldViews, recordLiveView, recordView, VIEW_GAP_S, VIEWS_KEEP_DAYS } from '../../src/stats/views.js';
 
 const GRANT = 'p'.repeat(64);
 const SESSION = 's'.repeat(64);
@@ -316,5 +316,51 @@ describe('recordView and recordLiveView', () => {
     expect(recordLiveView(db, { channelId: 1, client: 'h', device: 'other', nowS: NOW_S })).toBe(true);
     expect(recordLiveView(db, { channelId: 1, client: 'h', device: 'other', nowS: NOW_S + 1 })).toBe(false);
     expect(recordLiveView(db, { channelId: 2, client: 'h', device: 'other', nowS: NOW_S })).toBe(false);
+  });
+});
+
+describe('ق-09: the count that stays (title_views)', () => {
+  const counts = (db: Db) => db.prepare('SELECT title_jf_id, views, first_at, last_at FROM title_views ORDER BY title_jf_id').all();
+
+  it('one more for every viewing written, none for one that is not; the first and the last time; no address, no device', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    seed(db);
+    const v = { titleJf: id('a'), episodeJf: null, device: 'android' as const, route: 'a' as const };
+    recordView(db, { ...v, client: 'h1', nowS: NOW_S });
+    recordView(db, { ...v, client: 'h1', nowS: NOW_S + 60 }); // the same viewing
+    recordView(db, { ...v, client: 'h2', nowS: NOW_S + 120 });
+    recordView(db, { ...v, client: 'h1', nowS: NOW_S + VIEW_GAP_S + 5 });
+    recordView(db, { titleJf: id('d'), episodeJf: id('5'), client: 'h1', device: 'ios', route: 'b', nowS: NOW_S + 7 });
+    expect(counts(db)).toEqual([
+      { title_jf_id: id('a'), views: 3, first_at: NOW_S, last_at: NOW_S + VIEW_GAP_S + 5 },
+      { title_jf_id: id('d'), views: 1, first_at: NOW_S + 7, last_at: NOW_S + 7 },
+    ]);
+    expect((db.raw.prepare("SELECT name FROM pragma_table_info('title_views') ORDER BY cid").all() as { name: string }[]).map((c) => c.name)).toEqual(['title_jf_id', 'views', 'first_at', 'last_at']);
+    // a viewing written late (a clock set back) never moves the last time back, nor the first forward
+    recordView(db, { ...v, client: 'h3', nowS: NOW_S - 1000 });
+    expect(counts(db)[0]).toEqual({ title_jf_id: id('a'), views: 4, first_at: NOW_S - 1000, last_at: NOW_S + VIEW_GAP_S + 5 });
+  });
+
+  it('is not cleaned with the viewings of the last 30 days: a year from now it still says when the title was last watched', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    seed(db);
+    recordView(db, { titleJf: id('a'), episodeJf: null, client: 'h', device: 'android', route: 'a', nowS: NOW_S });
+    const later = NOW_S + 365 * 86_400;
+    expect(deleteOldViews(db, later)).toBe(1);
+    expect(VIEWS_KEEP_DAYS).toBe(30);
+    expect(db.prepare('SELECT count(*) AS n FROM view_events').get()).toEqual({ n: 0 });
+    expect(counts(db)).toEqual([{ title_jf_id: id('a'), views: 1, first_at: NOW_S, last_at: NOW_S }]);
+    // watched again after the log was emptied: the count goes on
+    recordView(db, { titleJf: id('a'), episodeJf: null, client: 'h', device: 'android', route: 'a', nowS: later });
+    expect(counts(db)).toEqual([{ title_jf_id: id('a'), views: 2, first_at: NOW_S, last_at: later }]);
+  });
+
+  it('POST /api/play counts it, an episode for its series', async () => {
+    const s = setup();
+    await play(s, id('5'), { caps: IPHONE });
+    await play(s, id('a'));
+    expect(counts(s.db)).toEqual([{ title_jf_id: id('a'), views: 1, first_at: NOW_S, last_at: NOW_S }, { title_jf_id: id('d'), views: 1, first_at: NOW_S, last_at: NOW_S }]);
   });
 });
