@@ -60,7 +60,8 @@ describe('the header, the menu, the overview', () => {
     expect(navLink('البلاغات').textContent).toBe('البلاغات3');
     expect(navLink('الطلبات').textContent).toBe('الطلبات12');
     expect(navLink('الإعلانات').textContent).toBe('الإعلانات');
-    const lines = [...screen.getByRole('list', { name: 'ما ينتظرك' }).querySelectorAll('li')].map((l) => l.textContent);
+    // the header's chips and the overview page arrive separately: the list is waited for (it was read at once, and on a slow run it was not there yet)
+    const lines = [...(await screen.findByRole('list', { name: 'ما ينتظرك' })).querySelectorAll('li')].map((l) => l.textContent);
     expect(lines).toEqual([
       'قناة مباشرة توقفت ولم تطّلع عليها بعد. افتح الصفحة',
       '3 أعمال عليها بلاغات مفتوحة. افتح الصفحة',
