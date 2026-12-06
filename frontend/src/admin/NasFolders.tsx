@@ -191,6 +191,11 @@ export default function NasFolders() {
     onSuccess: started('بدأت المزامنة. تابع الخطوات أدناه.'),
     onError: refused,
   });
+  const syncFolder = useMutation({
+    mutationFn: (v: { sectionId: number; path: string }) => adminApi.post<{ opId: number }>('/api/admin/nas-folders/sync-folder', v),
+    onSuccess: started('أُبلغ Jellyfin بالمجلد. تابع الخطوات أدناه.'),
+    onError: refused,
+  });
   // an operation that just ended changed what waits: the header's count is asked again
   const runningOp = q.data?.linking?.running?.id ?? null;
   const lastRunning = useRef<number | null>(null);
@@ -214,7 +219,7 @@ export default function NasFolders() {
   const busy = decide.isPending;
   const linking = d.linking;
   const libraries: LibraryRef[] = linking?.libraries ?? [];
-  const opBusy = (linking?.running ?? null) !== null || link.isPending || sync.isPending;
+  const opBusy = (linking?.running ?? null) !== null || link.isPending || sync.isPending || syncFolder.isPending;
   const onLink = (id: number, library: string | undefined) => link.mutate({ id, library });
   const done = doneId === null ? null : (linking?.recent.find((o) => o.id === doneId) ?? null);
 
@@ -317,7 +322,7 @@ export default function NasFolders() {
       />
       {d.folders.length < d.counts.new + d.counts.known + d.counts.ignored && <p className="text-xs text-faint">تظهر أول {count(d.folders.length)} مجلد فقط؛ الجديدة كلها بينها.</p>}
 
-      {linking && <SyncBox libraries={libraries} busy={opBusy} onSync={(sectionId) => sync.mutate(sectionId)} />}
+      {linking && <SyncBox libraries={libraries} busy={opBusy} onSync={(sectionId) => sync.mutate(sectionId)} onSyncFolder={(sectionId, path) => syncFolder.mutate({ sectionId, path })} />}
       {linking && <RecentOps ops={done ? linking.recent.filter((o) => o.id !== done.id) : linking.recent} />}
 
       {/* a fresh form after each save: the key makes React start it again from the saved values */}

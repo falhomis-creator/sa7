@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RUNNING_EVERY_MS, type NasFolder, type NasFoldersData } from '../src/admin/NasFolders';
-import { filesOutOf, opTitle, type LinkProof, type NasOp, type SyncProof } from '../src/admin/NasLink';
+import { filesOutOf, opTitle, type Browse, type FolderProof, type LinkProof, type NasOp, type SyncProof } from '../src/admin/NasLink';
 import { routes } from '../src/app/router';
 import { makeQueryClient } from '../src/lib/queryClient';
 
@@ -119,6 +119,8 @@ let calls: Call[];
 let data: NasFoldersData;
 let meCalls: number;
 let refuse: { status: number; code: string; message: string } | null;
+/** ق-05.14: what GET .../browse answers, by the path asked for ('' for the library's own folders). */
+let browse: Record<string, Browse | { error: string }>;
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
 
 beforeEach(() => {
@@ -126,6 +128,7 @@ beforeEach(() => {
   data = structuredClone(DATA);
   meCalls = 0;
   refuse = null;
+  browse = {};
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -137,6 +140,19 @@ beforeEach(() => {
         return json({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 0, newFolders: data.counts.new } });
       }
       if (url === '/api/admin/nas-folders') return json(data);
+      if (url.startsWith('/api/admin/nas-folders/browse?')) {
+        const q = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+        const answer = browse[q.get('path') ?? ''];
+        if (!answer) return json({ error: { code: 'NOT_FOUND', message: 'no such folder in the test', details: null } }, 404);
+        return 'error' in answer ? json({ error: { code: 'CONFLICT', message: answer.error, details: null } }, 409) : json(answer);
+      }
+      if (url === '/api/admin/nas-folders/sync-folder' && method === 'POST') {
+        if (refuse) return json({ error: { code: refuse.code, message: refuse.message, details: null } }, refuse.status);
+        const b = body as { sectionId: number; path: string };
+        const linking = data.linking as NonNullable<NasFoldersData['linking']>;
+        data = { ...data, linking: { ...linking, running: op({ kind: 'sync', step: 'scan', folder: { id: null, path: b.path, name: b.path.split(/[\\/]/).filter(Boolean).pop() ?? '' }, sectionId: b.sectionId, library: LIBRARIES.find((l) => l.sectionId === b.sectionId)?.name ?? null }) } };
+        return json({ opId: 9 }, 202);
+      }
       const linking = data.linking as NonNullable<NasFoldersData['linking']>;
       const link = /^\/api\/admin\/nas-folders\/(\d+)\/link$/.exec(url);
       if ((link || url === '/api/admin/nas-folders/sync') && method === 'POST') {
@@ -438,6 +454,133 @@ describe('"مزامنة مكتبة"', () => {
     expect(last.getByText(/4 ملفات، مكتبة «المسلسلات الهندية»/)).toBeTruthy();
     // the older operation is folded, with its verdict in the line
     expect(last.getByText(/مزامنة كل المكتبات/).closest('summary')?.textContent).toContain('تمّت');
+  });
+});
+
+describe('ق-05.14: "مزامنة هذا المجلد فقط"', () => {
+  const YEAR = `${HINDI}\\2020`;
+  const SERIES = `${YEAR}\\مسلسل وصل`;
+  const TOP: Browse = { sectionId: 1, library: 'المسلسلات الهندية', path: null, parent: null, atTop: true, folders: [{ name: 'المسلسلات الهندية / 2020', path: YEAR }, { name: 'المسلسلات الهندية / 2021', path: `${HINDI}\\2021` }] };
+  const IN_YEAR: Browse = { ...TOP, path: YEAR, atTop: false, folders: [{ name: 'مسلسل قديم', path: `${YEAR}\\مسلسل قديم` }, { name: 'مسلسل وصل', path: SERIES }] };
+  const IN_SERIES: Browse = { ...TOP, path: SERIES, parent: YEAR, atTop: false, folders: [] };
+  beforeEach(() => {
+    browse = { '': TOP, [YEAR]: IN_YEAR, [SERIES]: IN_SERIES };
+  });
+  const folderMode = async () => {
+    await open();
+    const box = within(region('مزامنة مكتبة'));
+    // the choice appears once a library is chosen, and "the whole library" is the one checked
+    expect(box.queryByRole('radio')).toBeNull();
+    fireEvent.change(box.getByLabelText('المكتبة'), { target: { value: '1' } });
+    expect((box.getByRole('radio', { name: 'المكتبة كلها' }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(box.getByRole('radio', { name: 'مجلد منها فقط' }));
+    return box;
+  };
+
+  it('walks down the library\'s own folders to the folder, and sends that folder alone', async () => {
+    const box = await folderMode();
+    const button = box.getByRole('button', { name: 'مزامنة هذا المجلد فقط' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(box.queryByRole('button', { name: 'مزامنة' })).toBeNull();
+    const top = await box.findByRole('list', { name: 'مجلدات المكتبة' });
+    expect(within(top).getAllByRole('button').map((b) => b.textContent)).toEqual(['المسلسلات الهندية / 2020', 'المسلسلات الهندية / 2021']);
+    fireEvent.click(within(top).getByRole('button', { name: 'المسلسلات الهندية / 2020' }));
+    const inYear = await box.findByRole('list', { name: 'المجلدات بداخله' });
+    expect(within(inYear).getAllByRole('button').map((b) => b.textContent)).toEqual(['مسلسل قديم', 'مسلسل وصل']);
+    // the year itself can be synced: the button is live
+    expect(button.disabled).toBe(false);
+    fireEvent.click(within(inYear).getByRole('button', { name: 'مسلسل وصل' }));
+    expect(await box.findByText('لا مجلدات بداخله.')).toBeTruthy();
+    // back goes to the folder above, then to the library's folders
+    fireEvent.click(box.getByRole('button', { name: 'رجوع' }));
+    await box.findByRole('list', { name: 'المجلدات بداخله' });
+    fireEvent.click(box.getByRole('button', { name: 'رجوع' }));
+    await box.findByRole('list', { name: 'مجلدات المكتبة' });
+    expect(button.disabled).toBe(true);
+    fireEvent.click(within(await box.findByRole('list', { name: 'مجلدات المكتبة' })).getByRole('button', { name: 'المسلسلات الهندية / 2020' }));
+    fireEvent.click(within(await box.findByRole('list', { name: 'المجلدات بداخله' })).getByRole('button', { name: 'مسلسل وصل' }));
+    await box.findByText('لا مجلدات بداخله.');
+    expect(changes()).toEqual([]);
+    fireEvent.click(button);
+    await waitFor(() => expect(changes()).toEqual([{ method: 'POST', url: '/api/admin/nas-folders/sync-folder', body: { sectionId: 1, path: SERIES } }]));
+    const running = await screen.findByRole('region', { name: 'جارٍ الآن: مزامنة مجلد «مسلسل وصل» وحده من مكتبة «المسلسلات الهندية»' });
+    expect(within(running).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      '✓إبلاغ Jellyfin بالمجلد (انتهت)',
+      '●Jellyfin يقرأ هذا المجلد وحده، والبوابة تجلب ما قرأه (الآن)',
+      '○التحقق: عدّ ما ظهر في البوابة (لم تبدأ)',
+    ]);
+    expect(within(running).getByText(/المكتبة نفسها لا تُفحص/)).toBeTruthy();
+  });
+
+  it('a typed or pasted path is sent as it is (trimmed), and comes before a picked folder', async () => {
+    const box = await folderMode();
+    fireEvent.click(within(await box.findByRole('list', { name: 'مجلدات المكتبة' })).getByRole('button', { name: 'المسلسلات الهندية / 2020' }));
+    await box.findByRole('list', { name: 'المجلدات بداخله' });
+    fireEvent.change(box.getByLabelText('أو اكتب المسار أو الصقه:'), { target: { value: '  المسلسلات الهندية/2020/مسلسل وصل  ' } });
+    fireEvent.click(box.getByRole('button', { name: 'مزامنة هذا المجلد فقط' }));
+    await waitFor(() => expect(changes()).toEqual([{ method: 'POST', url: '/api/admin/nas-folders/sync-folder', body: { sectionId: 1, path: 'المسلسلات الهندية/2020/مسلسل وصل' } }]));
+  });
+
+  it('a refusal is shown in the backend\'s words; the folders that cannot be read say so; another library starts the choice again', async () => {
+    refuse = { status: 409, code: 'CONFLICT', message: 'هذا المسار ليس داخل مسارات مكتبة «المسلسلات الهندية». لمجلد خارج المكتبات استعمل «ربط ومزامنة».' };
+    const box = await folderMode();
+    await box.findByRole('list', { name: 'مجلدات المكتبة' });
+    fireEvent.change(box.getByLabelText('أو اكتب المسار أو الصقه:'), { target: { value: '\\\\192.168.50.233\\sa7-08\\x' } });
+    fireEvent.click(box.getByRole('button', { name: 'مزامنة هذا المجلد فقط' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(refuse.message);
+    expect(screen.queryByRole('region', { name: /جارٍ الآن/ })).toBeNull();
+    // another library: what was typed and picked is forgotten
+    browse = { '': { error: 'هذه المكتبة لم تعد في Jellyfin.' } };
+    fireEvent.change(box.getByLabelText('المكتبة'), { target: { value: '2' } });
+    expect((box.getByLabelText('أو اكتب المسار أو الصقه:') as HTMLInputElement).value).toBe('');
+    expect(await box.findByText('هذه المكتبة لم تعد في Jellyfin.')).toBeTruthy();
+    // "every library" has no folder to pick
+    fireEvent.change(box.getByLabelText('المكتبة'), { target: { value: 'all' } });
+    expect(box.queryByRole('radio')).toBeNull();
+    expect(box.getByRole('button', { name: 'مزامنة' })).toBeTruthy();
+  });
+
+  it('while it waits: the files of the folder as they arrive, then the check', async () => {
+    const running = (o: Partial<NasOp>) => op({ kind: 'sync', step: 'scan', folder: { id: null, path: SERIES, name: 'مسلسل وصل' }, ...o });
+    data = { ...data, linking: { libraries: LIBRARIES, running: running({ folderProgress: { portalFiles: 2, nasFiles: 3, delayS: 60 } }), recent: [] } };
+    await open();
+    const box = await screen.findByRole('region', { name: /جارٍ الآن: مزامنة مجلد «مسلسل وصل» وحده/ });
+    expect(within(box).getAllByRole('listitem')[1]?.textContent).toBe('●Jellyfin يقرأ هذا المجلد وحده، والبوابة تجلب ما قرأه: ظهر 2 من 3 ملف (الآن)');
+    expect(within(box).getByText(/Jellyfin ينتظر 60 ثانية قبل أن يبدأ القراءة/)).toBeTruthy();
+  });
+
+  it('the proof: files of the folder in the portal out of those on the NAS, what is new, the titles as links, and that the library was not scanned', async () => {
+    const done: FolderProof = { folder: true, nasFiles: 3, nasCounted: true, portalBefore: 1, portalFiles: 3, missingCount: 0, missing: [], titleCount: 1, titles: [{ id: 'new1', name: 'مسلسل وصل', kind: 'series' }], waitedS: 90, delayS: 60, complete: true };
+    const part: FolderProof = { ...done, portalBefore: 0, portalFiles: 2, missingCount: 1, missing: ['S2/e1.mkv'], waitedS: 240, complete: false };
+    const none: FolderProof = { ...done, portalBefore: 0, portalFiles: 0, missingCount: 3, missing: ['a.mkv'], titleCount: 0, titles: [], waitedS: 210, complete: false };
+    const folder = { id: null, path: SERIES, name: 'مسلسل وصل' };
+    data = {
+      ...data,
+      linking: {
+        libraries: LIBRARIES,
+        running: null,
+        recent: [
+          op({ id: 13, kind: 'sync', status: 'ok', step: 'done', folder, message: 'تم: ظهر 3 من 3 ملف من هذا المجلد (الجديد: 2).', result: done, finishedAt: '2026-12-06T09:30:00.000Z' }),
+          op({ id: 12, kind: 'sync', status: 'partial', step: 'done', folder, message: 'p', result: part, finishedAt: '2026-12-06T09:20:00.000Z' }),
+          op({ id: 11, kind: 'sync', status: 'failed', step: 'done', folder, message: 'f', result: none, finishedAt: '2026-12-06T09:10:00.000Z' }),
+        ],
+      },
+    };
+    await open();
+    const last = within(await screen.findByRole('region', { name: 'آخر العمليات' }));
+    expect(last.getAllByText('مزامنة مجلد «مسلسل وصل» وحده من مكتبة «المسلسلات الهندية»:', { exact: false })).toHaveLength(3);
+    expect(last.getByText('3 من 3 ملف')).toBeTruthy();
+    expect(last.getByText('الجديد في هذه العملية: 2؛ كان ظاهراً قبلها: 1.')).toBeTruthy();
+    expect((last.getAllByRole('link', { name: 'مسلسل وصل' })[0] as HTMLAnchorElement).getAttribute('href')).toBe('/title/new1');
+    expect(last.getByText('المكتبة نفسها لم تُفحص. مدة الانتظار 90 ثانية (منها 60 يتعمّدها Jellyfin قبل القراءة).')).toBeTruthy();
+    // the partial one: the file that did not arrive, and why the wait ended
+    expect(last.getByText('2 من 3 ملف')).toBeTruthy();
+    expect(last.getByText('S2/e1.mkv')).toBeTruthy();
+    expect(last.getAllByText(/انتهى الانتظار لأن الجديد توقف عن الوصول/)).toHaveLength(2);
+    // the one that brought nothing
+    expect(last.getByText('0 من 3 ملف')).toBeTruthy();
+    expect(last.getByText('لا عمل في البوابة من هذا المجلد.')).toBeTruthy();
+    expect(last.getByText('لا جديد في هذه العملية.')).toBeTruthy();
   });
 });
 

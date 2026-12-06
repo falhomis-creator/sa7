@@ -9,6 +9,10 @@
 //          the proof is taken again.
 //   sync   a folder put INSIDE a folder a library already holds: one library, or all, is scanned
 //          and synced, and the proof says what is new and which folders still show nothing.
+//   folder (ق-05.14) ONE folder inside a library, without scanning the library: Jellyfin is told
+//          that the folder changed (POST /Library/Media/Updated) and reads it by itself a minute
+//          later, saying nothing back; the catalogue's quick sync (only what Jellyfin saved since
+//          the last one) is run until the folder's files are all there, or nothing more arrives.
 //
 // The checks are those of the batch script (libraries/guards.ts), and the lock file is the same:
 // while one of the two changes the libraries the other refuses.
@@ -72,6 +76,26 @@ export interface SyncProof {
   checkedAll: boolean;
 }
 
+/** ق-05.14: one folder inside a library, read by Jellyfin alone and brought by the quick sync. */
+export interface FolderProof {
+  folder: true;
+  /** Files of the library's kind under the folder on the NAS. */
+  nasFiles: number;
+  nasCounted: boolean;
+  /** Of those, in the catalogue before the operation, and now. */
+  portalBefore: number;
+  portalFiles: number;
+  missingCount: number;
+  missing: string[];
+  titleCount: number;
+  titles: TitleRef[];
+  /** Seconds from the report to Jellyfin until the wait ended, and the delay Jellyfin keeps before it reads. */
+  waitedS: number;
+  delayS: number;
+  /** false: the wait ended because nothing more arrived (or at its ceiling), not because every file was there. */
+  complete: boolean;
+}
+
 export const LIST_MISSING = 20;
 export const LIST_TITLES = 50;
 export const LIST_NOT_SHOWN = 50;
@@ -85,6 +109,19 @@ export const LINK_COUNT: CountLimits = Object.freeze({ dirs: 6000, ms: 180_000 }
 export const QUICK_COUNT: CountLimits = Object.freeze({ dirs: 40, ms: 20_000 });
 /** The look at the folders of the libraries after a sync. */
 export const NOT_SHOWN_LOOK: CountLimits = Object.freeze({ dirs: 3000, ms: 120_000 });
+
+/** The wait of a folder sync (ق-05.14). Jellyfin gives no sign of its end: the files arriving are the sign. */
+export interface FolderWait {
+  /** Between two quick syncs. */
+  pollMs: number;
+  /** Nothing new for this long, after Jellyfin's own delay: the wait ends. */
+  quietMs: number;
+  /** Whatever happens, the wait ends here. */
+  maxMs: number;
+  /** Jellyfin's delay when it does not say (its default). */
+  defaultDelayS: number;
+}
+export const FOLDER_WAIT: FolderWait = Object.freeze({ pollMs: 30_000, quietMs: 150_000, maxMs: 20 * 60_000, defaultDelayS: 60 });
 
 type Want = 'video' | 'audio';
 /** A section of sounds reads sounds; every other kind reads pictures. */
@@ -172,9 +209,58 @@ export function holdsYearsDirectly(names: readonly string[]): boolean {
   return years > 0 && years * 2 >= names.length;
 }
 
+// ------------------------------------------------------------------ a folder inside a library (ق-05.14)
+
+const unslash = (p: string): string => p.trim().replace(/\//g, '\\').replace(/\\+$/, '');
+const plain = (s: string): string => s.normalize('NFC').trim().toLowerCase();
+const badSegment = (seg: string): boolean => seg === '' || seg === '.' || seg === '..';
+
+/**
+ * Where a typed folder may lie inside a library's folders, most likely first:
+ *   - a whole address ("\\\\host\\share\\a\\b"): the library folder it is, or is inside of;
+ *   - a part of one ("المسلسلات العربية/2026/مسلسل"): its first names are matched against the last
+ *     names of each library folder, and it is also tried as lying directly inside each one.
+ * The NAS decides among the candidates (the names must exist); none here means "not in this library".
+ */
+export function folderCandidates(locations: readonly string[], typed: string): { location: string; rest: string[] }[] {
+  const t = unslash(typed);
+  if (!t) return [];
+  if (t.startsWith('\\\\')) {
+    const key = samePath(t);
+    for (const loc of [...locations].sort((a, b) => b.length - a.length)) {
+      const l = samePath(loc);
+      if (key === l) return [{ location: loc, rest: [] }];
+      if (!key.startsWith(`${l}\\`)) continue;
+      const rest = t.slice(unslash(loc).length + 1).split('\\');
+      return rest.some(badSegment) ? [] : [{ location: loc, rest }];
+    }
+    return [];
+  }
+  const segs = t.split('\\').filter((x) => x !== '');
+  if (!segs.length || segs.some(badSegment)) return [];
+  const out: { location: string; rest: string[]; overlap: number }[] = [];
+  for (const loc of locations) {
+    const tail = unslash(loc).split('\\').filter(Boolean);
+    let overlap = 0;
+    for (let k = Math.min(tail.length, segs.length); k >= 1; k -= 1) {
+      if (tail.slice(-k).every((x, i) => plain(x) === plain(segs[i] as string))) {
+        overlap = k;
+        break;
+      }
+    }
+    out.push({ location: loc, rest: segs.slice(overlap), overlap });
+  }
+  return out.sort((a, b) => b.overlap - a.overlap).map(({ location, rest }) => ({ location, rest }));
+}
+
 // ------------------------------------------------------------------ the operations
 
-export type OpsJellyfin = Pick<JellyfinClient, 'hasAdminKey' | 'virtualFolders' | 'addLibraryPath' | 'canReadFolder' | 'libraryScanTask'>;
+export type OpsJellyfin = Pick<JellyfinClient, 'hasAdminKey' | 'virtualFolders' | 'addLibraryPath' | 'canReadFolder' | 'libraryScanTask'> & Partial<Pick<JellyfinClient, 'reportPathChanged' | 'libraryMonitorDelay'>>;
+/** The catalogue's quick sync (jellyfin/sync.ts), for a folder sync: only what Jellyfin saved since the last good run. */
+export interface OpsCatalog {
+  readonly running: unknown;
+  start(kind: 'incremental', o: { source: 'admin' }): { runId: number; done: Promise<unknown> } | null;
+}
 export interface OpsScanner {
   readonly current: { phase: 'scan' | 'sync'; progress: number } | null;
   done: Promise<void>;
@@ -191,6 +277,11 @@ export interface OpsOptions {
   list: ListDir;
   /** What the plan of batches says about a folder (admin/nasFolders.ts). */
   hintFor: (pathKey: string, siblingLibrary: string | null) => PlanHint;
+  /** ق-05.14: without it a folder alone cannot be synced. */
+  catalog?: OpsCatalog;
+  /** The wait between two looks (the tests do not wait). */
+  sleep?: (ms: number) => Promise<void>;
+  folderWait?: Partial<FolderWait>;
   /** ق-05.13: writes what was added into data\libraries-added.json (libraries/added.ts); throws when it cannot. */
   recordAdded?: (entry: AddedEntry) => void;
   now?: () => number;
@@ -226,7 +317,9 @@ export interface OpView {
   scanProgress: number | null;
   /** 'scan' or 'sync' inside the scan step. */
   scanPhase: 'scan' | 'sync' | null;
-  result: LinkProof | SyncProof | null;
+  /** ق-05.14, while a folder sync waits for Jellyfin: how many of the folder's files are in the catalogue so far. */
+  folderProgress: { portalFiles: number; nasFiles: number | null; delayS: number } | null;
+  result: LinkProof | SyncProof | FolderProof | null;
   startedAt: string;
   finishedAt: string | null;
   startedBy: string | null;
@@ -252,6 +345,7 @@ export class NasOps {
   private currentId: number | null = null;
   /** Held from the first check of a request to the end of its work: two clicks never start two. */
   private busy = false;
+  private folderLive: OpView['folderProgress'] = null;
   /** The background work of the running operation (the tests wait for it). */
   done: Promise<void> = Promise.resolve();
 
@@ -308,7 +402,8 @@ export class NasOps {
       message: r.message,
       scanProgress: live && scanning && live.phase === 'scan' ? live.progress : null,
       scanPhase: live && scanning ? live.phase : null,
-      result: r.result === null ? null : (JSON.parse(r.result) as LinkProof | SyncProof),
+      folderProgress: r.status === 'running' && Number(r.id) === this.currentId ? this.folderLive : null,
+      result: r.result === null ? null : (JSON.parse(r.result) as LinkProof | SyncProof | FolderProof),
       startedAt: iso(r.started_at) as string,
       finishedAt: iso(r.finished_at),
       startedBy: r.started_by,
@@ -349,7 +444,7 @@ export class NasOps {
     this.o.db.prepare("UPDATE nas_ops SET step = ? WHERE id = ? AND status = 'running'").run(step, id);
   }
 
-  private end(id: number, status: OpStatus, message: string, result: LinkProof | SyncProof | null): void {
+  private end(id: number, status: OpStatus, message: string, result: LinkProof | SyncProof | FolderProof | null): void {
     this.o.db
       .prepare("UPDATE nas_ops SET status = ?, step = 'done', message = ?, result = ?, finished_at = ? WHERE id = ?")
       .run(status, message, result === null ? null : JSON.stringify(result), this.nowS(), id);
@@ -608,6 +703,213 @@ export class NasOps {
       titles: this.titles(titleIds.slice(0, LIST_TITLES)),
       visible: (this.o.db.prepare('SELECT status FROM sections WHERE id = ?').get(Number(section.id)) as { status: string } | undefined)?.status === 'active',
     };
+  }
+
+  // ---------------------------------------------------------------- one folder inside a library (ق-05.14)
+
+  /** The library of a section as Jellyfin has it now, or a refusal. */
+  private libraryOf(sectionId: number, libs: readonly VirtualFolderInfo[]): { section: Section; lib: VirtualFolderInfo } {
+    const section = this.sections().find((x) => Number(x.id) === sectionId);
+    if (!section) throw new AppError('NOT_FOUND', { message: 'لا توجد مكتبة بهذا الرقم.' });
+    const lib = libs.find((l) => hex(l.ItemId) === section.jf_id);
+    if (!lib) throw refuse('هذه المكتبة لم تعد في Jellyfin.');
+    return { section, lib };
+  }
+
+  /**
+   * The folder a person typed or picked, as it is on the NAS: the library folder as Jellyfin
+   * writes it, then each name below it as the NAS spells it. Jellyfin looks a path up letter for
+   * letter, so the spelling matters.
+   */
+  private async realFolder(lib: VirtualFolderInfo, typed: string): Promise<string> {
+    const candidates = folderCandidates(lib.Locations ?? [], typed);
+    if (!candidates.length) throw refuse(`هذا المسار ليس داخل مسارات مكتبة «${lib.Name ?? ''}». لمجلد خارج المكتبات استعمل «ربط ومزامنة».`);
+    const found: string[] = [];
+    for (const c of candidates) {
+      let at = c.location;
+      let ok = true;
+      for (const seg of c.rest) {
+        let entries;
+        try {
+          entries = await this.o.list(at);
+        } catch {
+          ok = false;
+          break;
+        }
+        const dirs = entries.filter((e) => e.dir && !SKIP_DIR.test(e.name)).map((e) => e.name);
+        const name = dirs.find((n) => n === seg) ?? dirs.find((n) => plain(n) === plain(seg));
+        if (name === undefined) {
+          ok = false;
+          break;
+        }
+        at = `${at}${this.sep}${name}`;
+      }
+      if (!ok) continue;
+      // a whole address names one place; a part of one may fit several library folders
+      if (unslash(typed).startsWith('\\\\')) return at;
+      if (!found.includes(at)) found.push(at);
+    }
+    if (found.length === 0) throw refuse('لم نجد هذا المجلد على الـ NAS داخل مسارات المكتبة. تأكد من الاسم، أو اختره من القائمة.');
+    if (found.length > 1) throw refuse(`أكثر من مجلد في المكتبة يطابق هذا المسار (${found.length}). اختره من القائمة، أو الصق عنوانه كاملاً.`);
+    return found[0] as string;
+  }
+
+  /** The folders to pick from: a library's own folders, or what is inside one of them (names only, from the NAS). */
+  async browse(sectionId: number, at: string | null): Promise<{ sectionId: number; library: string; path: string | null; parent: string | null; atTop: boolean; folders: { name: string; path: string }[] }> {
+    let libs: VirtualFolderInfo[];
+    try {
+      libs = await this.o.jf.virtualFolders();
+    } catch (e) {
+      throw new AppError('JELLYFIN_DOWN', { message: 'Jellyfin لا يجيب الآن. حاول بعد دقائق.', cause: e });
+    }
+    const { section, lib } = this.libraryOf(sectionId, libs);
+    const locations = lib.Locations ?? [];
+    const order = (a: { name: string }, b: { name: string }): number => a.name.localeCompare(b.name, 'ar', { numeric: true });
+    const base = { sectionId: Number(section.id), library: section.jf_name };
+    if (at === null) {
+      // one library folder: its name alone says little ("2024"), so the folder above it comes with it
+      const label = (p: string): string => unslash(p).split('\\').filter(Boolean).slice(-2).join(' / ');
+      return { ...base, path: null, parent: null, atTop: true, folders: locations.map((p) => ({ name: label(p), path: p })).sort(order) };
+    }
+    const real = await this.realFolder(lib, at);
+    let entries;
+    try {
+      entries = await this.o.list(real);
+    } catch {
+      throw refuse('تعذّرت قراءة المجلد على الـ NAS الآن.');
+    }
+    const isLocation = locations.some((l) => samePath(l) === samePath(real));
+    const cut = Math.max(real.lastIndexOf('\\'), real.lastIndexOf('/'));
+    return {
+      ...base,
+      path: real,
+      parent: isLocation ? null : real.slice(0, cut),
+      atTop: false,
+      folders: entries.filter((e) => e.dir && !SKIP_DIR.test(e.name)).map((e) => ({ name: e.name, path: `${real}${this.sep}${e.name}` })).sort(order),
+    };
+  }
+
+  /** Checks, then starts the work: Jellyfin is told of the folder, and the quick sync brings what it read. */
+  async syncFolder(sectionId: number, typed: string, admin: string | null): Promise<{ opId: number }> {
+    if (this.busy) throw refuse(BUSY);
+    this.busy = true;
+    let started = false;
+    try {
+      const { jf, catalog } = this.o;
+      if (!catalog || !jf.reportPathChanged) throw refuse('مزامنة مجلد وحده غير مفعّلة في هذا التشغيل.');
+      const libs = await this.quiet();
+      const { section, lib } = this.libraryOf(sectionId, libs);
+      const real = await this.realFolder(lib, typed);
+      const want = wantOf(section.kind);
+      const some = await countMedia(this.o.list, real, this.sep, want, this.o.limits?.quick ?? QUICK_COUNT, 0, this.now);
+      if (some.files === 0) throw refuse(want === 'audio' ? 'لا ملفات صوت في هذا المجلد تقرؤها هذه المكتبة.' : 'لا ملفات فيديو في هذا المجلد تقرؤها هذه المكتبة.');
+      const key = nasKey(real, this.o.nasRoot);
+      if (key === null) throw refuse('هذا المسار ليس على الـ NAS، فلا يُقابَل بما في البوابة. استعمل «مزامنة مكتبة».');
+
+      const opId = this.begin('sync', { folderId: null, path: real, library: section.jf_name, sectionId: Number(section.id), step: 'scan', admin });
+      this.o.log?.info(`NAS operation #${opId}: sync the folder ${real} of "${section.jf_name}" alone (by ${admin ?? '?'})`);
+      this.folderLive = null;
+      this.done = this.runFolder(opId, { path: real, key }, section)
+        .catch((e: unknown) => this.end(opId, 'failed', `حدث خطأ غير متوقع: ${text(e)}`, null))
+        .finally(() => {
+          this.folderLive = null;
+          this.currentId = null;
+          this.busy = false;
+        });
+      started = true;
+      return { opId };
+    } finally {
+      if (!started) this.busy = false;
+    }
+  }
+
+  private async runFolder(opId: number, folder: { path: string; key: string }, section: Section): Promise<void> {
+    const { jf } = this.o;
+    const catalog = this.o.catalog as OpsCatalog;
+    const wait: FolderWait = { ...FOLDER_WAIT, ...this.o.folderWait };
+    const sleep = this.o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const under = (): Set<string> => new Set(this.sectionFiles(Number(section.id)).filter((f) => f.key.startsWith(`${folder.key}/`)).map((f) => f.key));
+    const portalBefore = under().size;
+
+    let delayS = wait.defaultDelayS;
+    try {
+      delayS = (await jf.libraryMonitorDelay?.()) ?? wait.defaultDelayS;
+    } catch {
+      // Jellyfin's default is assumed
+    }
+    const toldAt = this.now();
+    try {
+      await (jf.reportPathChanged as NonNullable<OpsJellyfin['reportPathChanged']>)(folder.path);
+    } catch (e) {
+      return this.end(opId, 'failed', `Jellyfin لم يقبل طلب قراءة المجلد: ${text(e)}`, null);
+    }
+    // while Jellyfin keeps its delay, the folder is counted
+    const nas = await countMedia(this.o.list, folder.path, this.sep, wantOf(section.kind), this.o.limits?.link ?? LINK_COUNT, 20_000, this.now);
+    this.folderLive = { portalFiles: portalBefore, nasFiles: nas.complete ? nas.files : null, delayS };
+
+    const readsFrom = toldAt + delayS * 1000;
+    let have = portalBefore;
+    let lastGrowth = readsFrom;
+    let complete = false;
+    let problem: string | null = null;
+    if (this.now() < readsFrom) await sleep(readsFrom - this.now());
+    for (;;) {
+      await sleep(wait.pollMs);
+      // only what Jellyfin saved since the last good sync, in every library: seconds, not a scan
+      const run = catalog.running ? null : catalog.start('incremental', { source: 'admin' });
+      if (run) {
+        await run.done;
+        const row = this.o.db.prepare('SELECT status, message FROM sync_runs WHERE id = ?').get(run.runId) as { status: string; message: string | null } | undefined;
+        problem = row && row.status !== 'ok' && row.status !== 'partial' ? `مزامنة الفهرس لم تكتمل${row.message ? ` (${row.message})` : ''}.` : null;
+      }
+      const now = under().size;
+      if (now > have) {
+        have = now;
+        lastGrowth = this.now();
+      }
+      this.folderLive = { portalFiles: have, nasFiles: nas.complete ? nas.files : null, delayS };
+      if (nas.complete && have >= nas.files) {
+        complete = true;
+        break;
+      }
+      if (this.now() - lastGrowth >= wait.quietMs || this.now() - toldAt >= wait.maxMs) break;
+    }
+
+    this.step(opId, 'verify');
+    const files = under();
+    const missing = nas.names.filter((rel) => !files.has(`${folder.key}/${rel.normalize('NFC').toLowerCase()}`));
+    const titleIds = [...new Set(this.sectionFiles(Number(section.id)).filter((f) => f.key.startsWith(`${folder.key}/`)).map((f) => f.titleId))];
+    const proof: FolderProof = {
+      folder: true,
+      nasFiles: nas.files,
+      nasCounted: nas.complete,
+      portalBefore,
+      portalFiles: files.size,
+      missingCount: missing.length,
+      missing: missing.slice(0, LIST_MISSING),
+      titleCount: titleIds.length,
+      titles: this.titles(titleIds.slice(0, LIST_TITLES)),
+      waitedS: Math.round((this.now() - toldAt) / 1000),
+      delayS,
+      complete,
+    };
+    const count = `${proof.portalFiles} من ${proof.nasFiles}${proof.nasCounted ? '' : '+'} ملف`;
+    const fresh = proof.portalFiles - portalBefore;
+    const tail = problem ? ` ${problem}` : '';
+    if (complete && !problem) {
+      return this.end(opId, 'ok', fresh > 0 ? `تم: ظهر ${count} من هذا المجلد (الجديد: ${fresh}).` : `لا جديد: ملفات هذا المجلد ظاهرة كلها أصلاً (${count}).`, proof);
+    }
+    if (complete) return this.end(opId, 'partial', `ظهر ${count} من هذا المجلد (الجديد: ${fresh}).${tail}`, proof);
+    if (fresh > 0) {
+      const why = missing.length > 0 ? 'بعض الملفات لم يظهر.' : 'المجلد كبير ولم يكتمل عدّه على الـ NAS، فلا يُجزم أن كل ما فيه ظهر.';
+      return this.end(opId, 'partial', `ظهر ${count} من هذا المجلد (الجديد: ${fresh}). ${why}${tail}`, proof);
+    }
+    return this.end(
+      opId,
+      'failed',
+      `لم يظهر شيء جديد من هذا المجلد (${count}) بعد انتظار ${proof.waitedS} ثانية. قد يكون Jellyfin لم يتعرّف على ترتيبه، أو ما زال يقرؤه: أعد المحاولة بعد دقائق، أو استعمل «مزامنة مكتبة».${tail}`,
+      proof,
+    );
   }
 
   // ---------------------------------------------------------------- sync

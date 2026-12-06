@@ -79,6 +79,7 @@ export async function main(): Promise<FastifyInstance> {
       list: listDir(),
       hintFor: (key, sibling) => hintFor(readPlan(), key, sibling),
       recordAdded: (entry) => void recordAdded(addedFile, entry),
+      catalog: sync,
       log: syncLog,
     });
     // T100: without the token the card shows the admin's manual matches only (configNotices says so)

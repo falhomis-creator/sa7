@@ -350,9 +350,14 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
   let scans: (number | null)[];
   let jfBusy: boolean;
   let addedFile: string;
+  /** ق-05.14: the folders Jellyfin was told of. */
+  let changed: string[];
+  let clock: number;
 
   beforeEach(async () => {
     locations = [`//nas/${HINDI}/2020`];
+    changed = [];
+    clock = NOW;
     scans = [];
     jfBusy = false;
     db.prepare("INSERT INTO sections (id, jf_id, jf_name, kind, status, sort_order) VALUES (1, ?, 'المسلسلات الهندية', 'series', 'active', 1), (2, 'gone-one', 'قديمة', 'movies', 'gone', 2)").run(ID1);
@@ -362,8 +367,21 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
       libraryScanTask: async () => ({ Key: 'RefreshLibrary', State: jfBusy ? ('Running' as const) : ('Idle' as const), CurrentProgressPercentage: 12 }),
       canReadFolder: async () => true,
       addLibraryPath: async (_name: string, folder: string) => void locations.push(folder),
+      reportPathChanged: async (folder: string) => void changed.push(folder),
+      libraryMonitorDelay: async () => 60,
     };
-    // the scan and the sync of T073 in one step: Jellyfin "reads" every .mkv under the library's folders
+    // Jellyfin "reads" every .mkv under a folder; a title is a folder directly inside a library folder
+    const walk = async (at: string, title: string | null, runId: number): Promise<void> => {
+      for (const e of await list(at)) {
+        if (e.dir) await walk(`${at}/${e.name}`, title ?? e.name, runId);
+        else if (e.name.endsWith('.mkv') && title && !db.prepare('SELECT 1 FROM media_files WHERE nas_path = ?').get(`${at}/${e.name}`)) {
+          db.prepare("INSERT OR IGNORE INTO titles (jf_id, section_id, kind, name, sort_name, added_at, search_text, seen_run) VALUES (?, 1, 'series', ?, ?, ?, ?, ?)").run(`t-${title}`, title, title, S, title, runId);
+          const titleId = Number((db.prepare('SELECT id FROM titles WHERE jf_id = ?').get(`t-${title}`) as { id: number }).id);
+          db.prepare('INSERT INTO media_files (jf_source_id, jf_item_id, title_id, file_name, nas_path, seen_run) VALUES (?, ?, ?, ?, ?, ?)').run(`s-${at}/${e.name}`, `i-${at}/${e.name}`, titleId, e.name, `${at}/${e.name}`, runId);
+        }
+      }
+    };
+    // the scan and the sync of T073 in one step
     const scanner = {
       current: null as { phase: 'scan' | 'sync'; progress: number } | null,
       done: Promise.resolve(),
@@ -371,20 +389,15 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
         scans.push(sectionId);
         const runId = Number((db.prepare("INSERT INTO sync_runs (kind, section_id, source, started_at, status, finished_at) VALUES ('jf_scan', ?, 'admin', ?, 'ok', ?) RETURNING id").get(sectionId, S, S) as { id: number }).id);
         const syncId = Number((db.prepare("INSERT INTO sync_runs (kind, section_id, source, started_at, status, finished_at) VALUES (?, ?, 'admin', ?, 'ok', ?) RETURNING id").get(sectionId === null ? 'full' : 'section', sectionId, S, S) as { id: number }).id);
-        const walk = async (at: string, title: string | null): Promise<void> => {
-          for (const e of await list(at)) {
-            if (e.dir) await walk(`${at}/${e.name}`, title ?? e.name);
-            else if (e.name.endsWith('.mkv') && title && !db.prepare('SELECT 1 FROM media_files WHERE nas_path = ?').get(`${at}/${e.name}`)) {
-              db.prepare("INSERT OR IGNORE INTO titles (jf_id, section_id, kind, name, sort_name, added_at, search_text, seen_run) VALUES (?, 1, 'series', ?, ?, ?, ?, ?)").run(`t-${title}`, title, title, S, title, syncId);
-              const titleId = Number((db.prepare('SELECT id FROM titles WHERE jf_id = ?').get(`t-${title}`) as { id: number }).id);
-              db.prepare('INSERT INTO media_files (jf_source_id, jf_item_id, title_id, file_name, nas_path, seen_run) VALUES (?, ?, ?, ?, ?, ?)').run(`s-${at}/${e.name}`, `i-${at}/${e.name}`, titleId, e.name, `${at}/${e.name}`, syncId);
-            }
-          }
-        };
         this.done = (async () => {
-          for (const loc of locations) await walk(loc, null);
+          for (const loc of locations) await walk(loc, null, syncId);
         })();
         return { runId };
+      },
+      /** ق-05.14: one folder alone, as Jellyfin reads it after POST /Library/Media/Updated. */
+      async bring(folder: string, runId: number) {
+        const loc = locations.find((l) => folder === l || folder.startsWith(`${l}/`)) as string;
+        await walk(folder, folder === loc ? null : (folder.slice(loc.length + 1).split('/')[0] as string), runId);
       },
     };
     addedFile = path.join(dir, 'data', 'libraries-added.json');
@@ -399,7 +412,18 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
       list,
       hintFor: (key, sibling) => hintFor(read(), key, sibling),
       recordAdded: (entry) => void recordAdded(addedFile, entry),
-      now: () => NOW,
+      // the quick sync: what Jellyfin read of the folders it was told of
+      catalog: {
+        running: null,
+        start: () => {
+          const runId = Number((db.prepare("INSERT INTO sync_runs (kind, source, started_at, status, finished_at) VALUES ('incremental', 'admin', ?, 'ok', ?) RETURNING id").get(S, S) as { id: number }).id);
+          return { runId, done: (async () => void (await Promise.all(changed.map((folder) => scanner.bring(folder, runId)))))() };
+        },
+      },
+      sleep: async (ms) => {
+        clock += ms;
+      },
+      now: () => clock,
     });
     app2 = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => NOW }, nasWatch: { watcher, planFile, addedFile, ops } });
     const r = await app2.inject({ method: 'POST', url: '/api/admin/login', remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { username: 'fares', password: PW } });
@@ -548,6 +572,52 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
     expect(readAdded(addedFile)).toHaveLength(1);
   });
 
+  it('ق-05.14: GET .../browse picks a folder of a library, POST .../sync-folder syncs that folder alone', async () => {
+    const year = hindi()['2020'] as Tree;
+    year['مسلسل وصل'] = { S1: { 'e1.mkv': 1, 'e2.mkv': 1 } };
+    year['مسلسل لم يُطلب'] = { 'e1.mkv': 1 };
+    const top = await call2('GET', '/api/admin/nas-folders/browse?sectionId=1');
+    expect(top.json()).toEqual({ sectionId: 1, library: 'المسلسلات الهندية', path: null, parent: null, atTop: true, folders: [{ name: 'المسلسلات الهندية / 2020', path: `//nas/${HINDI}/2020` }] });
+    const inside = await call2('GET', `/api/admin/nas-folders/browse?sectionId=1&path=${encodeURIComponent(`//nas/${HINDI}/2020`)}`);
+    expect(inside.json().folders.map((f: { name: string }) => f.name)).toEqual(['م', 'مسلسل لم يُطلب', 'مسلسل وصل']);
+    expect((await call2('GET', `/api/admin/nas-folders/browse?sectionId=1&path=${encodeURIComponent('//nas/sa7-08')}`)).statusCode).toBe(409);
+    for (const odd of ['', '?sectionId=x', '?sectionId=1&path=', '?sectionId=1&deep=1']) expect((await call2('GET', `/api/admin/nas-folders/browse${odd}`)).statusCode, odd).toBe(422);
+    expect((await call2('GET', '/api/admin/nas-folders/browse?sectionId=44')).statusCode).toBe(404);
+
+    const target = `//nas/${HINDI}/2020/مسلسل وصل`;
+    const r = await call2('POST', '/api/admin/nas-folders/sync-folder', { sectionId: 1, path: target });
+    expect(r.statusCode).toBe(202);
+    await ops.done;
+    expect(changed, 'Jellyfin was told of that folder, and of nothing else').toEqual([target]);
+    expect(scans, 'no library was scanned').toEqual([]);
+    const op = (await call2('GET', `/api/admin/nas-folders/ops/${r.json().opId}`)).json();
+    expect(op).toMatchObject({
+      kind: 'sync',
+      status: 'ok',
+      folder: { id: null, path: target, name: 'مسلسل وصل' },
+      library: 'المسلسلات الهندية',
+      sectionId: 1,
+      message: 'تم: ظهر 2 من 2 ملف من هذا المجلد (الجديد: 2).',
+      result: { folder: true, nasFiles: 2, portalBefore: 0, portalFiles: 2, missingCount: 0, titleCount: 1, delayS: 60, complete: true },
+    });
+    expect(op.result.titles).toEqual([{ id: 't-مسلسل وصل', name: 'مسلسل وصل', kind: 'series' }]);
+    expect(db.prepare("SELECT count(*) AS n FROM titles WHERE name = 'مسلسل لم يُطلب'").get()).toEqual({ n: 0 });
+    // in the page's last operations, as a folder sync
+    const page = (await call2('GET', '/api/admin/nas-folders')).json();
+    expect(page.linking.recent[0]).toMatchObject({ id: r.json().opId, kind: 'sync', folder: { name: 'مسلسل وصل' } });
+
+    // refusals: a folder outside the library, an odd body, no session
+    const outside = await call2('POST', '/api/admin/nas-folders/sync-folder', { sectionId: 1, path: '//nas/sa7-08/المسلسلات العربية/2024' });
+    expect(outside.statusCode).toBe(409);
+    expect(outside.json().error.message).toContain('ليس داخل مسارات مكتبة «المسلسلات الهندية»');
+    for (const body of [{}, { sectionId: 1 }, { path: target }, { sectionId: 1, path: '' }, { sectionId: 1, path: target, all: true }, { sectionId: 'x', path: target }]) {
+      expect((await call2('POST', '/api/admin/nas-folders/sync-folder', body)).statusCode, JSON.stringify(body)).toBe(422);
+    }
+    expect((await call2('POST', '/api/admin/nas-folders/sync-folder', { sectionId: 1, path: target }, '10.9.1.5')).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await call2('GET', '/api/admin/nas-folders/browse?sectionId=1', undefined, '10.9.1.5')).statusCode).toBeGreaterThanOrEqual(400);
+    expect(changed).toEqual([target]);
+  });
+
   it('POST .../sync: one library or all; a section that is not there is 404; an odd body is 422', async () => {
     const one = await call2('POST', '/api/admin/nas-folders/sync', { sectionId: 1 });
     expect(one.statusCode).toBe(202);
@@ -584,5 +654,7 @@ describe('ق-05: "ربط ومزامنة" and "مزامنة مكتبة" through t
     expect((await call('POST', '/api/admin/nas-folders/sync', {})).statusCode).toBe(409);
     expect((await call('POST', '/api/admin/nas-folders/1/link', {})).statusCode).toBe(409);
     expect((await call('GET', '/api/admin/nas-folders/ops/1')).statusCode).toBe(409);
+    expect((await call('GET', '/api/admin/nas-folders/browse?sectionId=1')).statusCode).toBe(409);
+    expect((await call('POST', '/api/admin/nas-folders/sync-folder', { sectionId: 1, path: 'x' })).statusCode).toBe(409);
   });
 });

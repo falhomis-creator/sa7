@@ -85,6 +85,30 @@ describe('authentication', () => {
     await expect(client(fake(netError('ECONNREFUSED')).impl).canReadFolder('x')).rejects.toMatchObject({ kind: 'unreachable' });
   });
 
+  it('reportPathChanged (ق-05.14): POST /Library/Media/Updated with the folder, the admin key, once', async () => {
+    const f = fake(new Response(null, { status: 204 }));
+    await client(f.impl).reportPathChanged('\\\\192.168.50.233\\sa7-08\\المسلسلات العربية\\2026');
+    expect(f.calls).toHaveLength(1);
+    const c = f.calls[0] as Call;
+    expect([c.method, c.url.pathname, c.url.search]).toEqual(['POST', '/Library/Media/Updated', '']);
+    expect(c.body).toEqual({ Updates: [{ Path: '\\\\192.168.50.233\\sa7-08\\المسلسلات العربية\\2026', UpdateType: 'Created' }] });
+    expect(c.headers.Authorization).toContain(`Token="${ADMIN}"`);
+    await expect(client(fake(json({}, 401)).impl).reportPathChanged('x')).rejects.toMatchObject({ kind: 'auth' });
+    await expect(client(fake().impl, { adminKey: null }).reportPathChanged('x')).rejects.toMatchObject({ kind: 'no_admin_key' });
+  });
+
+  it('libraryMonitorDelay (ق-05.14): the seconds Jellyfin waits, from its configuration; anything odd is "it does not say"', async () => {
+    const f = fake(json({ LibraryMonitorDelay: 60, ServerName: 'x' }));
+    expect(await client(f.impl).libraryMonitorDelay()).toBe(60);
+    const c = f.calls[0] as Call;
+    expect([c.method, c.url.pathname]).toEqual(['GET', '/System/Configuration']);
+    expect(c.headers.Authorization).toContain(`Token="${ADMIN}"`);
+    expect(await client(fake(json({ LibraryMonitorDelay: 0 })).impl).libraryMonitorDelay()).toBe(0);
+    for (const odd of [{}, { LibraryMonitorDelay: 'soon' }, { LibraryMonitorDelay: -5 }, { LibraryMonitorDelay: 999999 }, null]) {
+      expect(await client(fake(json(odd)).impl).libraryMonitorDelay(), JSON.stringify(odd)).toBeNull();
+    }
+  });
+
   it('refuses admin calls without an admin key, before sending anything', async () => {
     const f = fake();
     const jf = client(f.impl, { adminKey: null });

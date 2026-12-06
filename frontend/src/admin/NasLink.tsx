@@ -7,12 +7,17 @@
 //   - OpRunning     the operation that runs now, step by step
 //   - OpResult      the proof: was the folder added, how many of its files reached the portal
 //                   ("12 من 12 ملف"), and the titles that showed up, each a link to its page
-//   - SyncBox       "مزامنة مكتبة" for a folder put inside a folder a library already holds
+//   - SyncBox       "مزامنة مكتبة" for a folder put inside a folder a library already holds: the
+//                   whole library, or (ق-05.14) one folder of it alone, picked from the library's
+//                   own folders or typed
 //   - RecentOps     the last operations, each with its proof
 // The page never creates a library and nothing is ever written to the NAS.
 
+import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
+import { ApiError } from '../lib/api';
 import { count, counted, FILES, FOLDERS, TITLES } from '../lib/format';
+import { ADMIN_KEY, adminApi } from './api';
 
 export interface LinkInfo {
   /** The plan decided its library: this one and no other. */
@@ -60,6 +65,30 @@ export interface SyncProof {
   notShown: { name: string; path: string; library: string; files: number }[];
   checkedAll: boolean;
 }
+/** ق-05.14: one folder inside a library, read by Jellyfin alone. */
+export interface FolderProof {
+  folder: true;
+  nasFiles: number;
+  nasCounted: boolean;
+  portalBefore: number;
+  portalFiles: number;
+  missingCount: number;
+  missing: string[];
+  titleCount: number;
+  titles: TitleRef[];
+  waitedS: number;
+  delayS: number;
+  complete: boolean;
+}
+/** What GET /api/admin/nas-folders/browse answers: the folders to pick from. */
+export interface Browse {
+  sectionId: number;
+  library: string;
+  path: string | null;
+  parent: string | null;
+  atTop: boolean;
+  folders: { name: string; path: string }[];
+}
 export type OpStatus = 'running' | 'ok' | 'partial' | 'failed' | 'interrupted';
 export interface NasOp {
   id: number;
@@ -72,7 +101,9 @@ export interface NasOp {
   message: string | null;
   scanProgress: number | null;
   scanPhase: 'scan' | 'sync' | null;
-  result: LinkProof | SyncProof | null;
+  /** While a folder sync waits for Jellyfin: the folder's files in the catalogue so far. */
+  folderProgress?: { portalFiles: number; nasFiles: number | null; delayS: number } | null;
+  result: LinkProof | SyncProof | FolderProof | null;
   startedAt: string;
   finishedAt: string | null;
   startedBy: string | null;
@@ -83,7 +114,8 @@ export interface Linking {
   recent: NasOp[];
 }
 
-const isLinkProof = (r: LinkProof | SyncProof): r is LinkProof => 'nasFiles' in r;
+const isLinkProof = (r: LinkProof | SyncProof | FolderProof): r is LinkProof => 'added' in r;
+const isFolderProof = (r: LinkProof | SyncProof | FolderProof): r is FolderProof => 'folder' in r;
 const stamp = (iso: string): string => new Date(Date.parse(iso) + 3 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
 const ltrPath = (path: string): ReactNode => (
   <span dir="ltr" className="break-all text-xs">
@@ -92,7 +124,13 @@ const ltrPath = (path: string): ReactNode => (
 );
 /** What an operation is about, in a few words. */
 export const opTitle = (op: Pick<NasOp, 'kind' | 'folder' | 'library'>): string =>
-  op.kind === 'link' ? `ربط «${op.folder?.name ?? ''}» بمكتبة «${op.library ?? ''}»` : op.library ? `مزامنة مكتبة «${op.library}»` : 'مزامنة كل المكتبات';
+  op.kind === 'link'
+    ? `ربط «${op.folder?.name ?? ''}» بمكتبة «${op.library ?? ''}»`
+    : op.folder
+      ? `مزامنة مجلد «${op.folder.name}» وحده من مكتبة «${op.library ?? ''}»`
+      : op.library
+        ? `مزامنة مكتبة «${op.library}»`
+        : 'مزامنة كل المكتبات';
 
 export const STATUS_TEXT: Record<OpStatus, string> = { running: 'جارية', ok: 'تمّت', partial: 'تمّت وفيها نقص', failed: 'لم تنجح', interrupted: 'قُطعت' };
 const STATUS_CLASS: Record<OpStatus, string> = { running: 'text-accent', ok: 'text-ok', partial: 'text-warn', failed: 'text-danger', interrupted: 'text-warn' };
@@ -226,6 +264,7 @@ export const intoView = (el: HTMLElement | null): void => el?.scrollIntoView?.({
 
 /** The steps of a running operation, with Jellyfin's own progress while it scans. */
 export function OpRunning({ op }: { op: NasOp }) {
+  if (op.kind === 'sync' && op.folder) return <FolderRunning op={op} />;
   const order: NasOp['step'][] = op.kind === 'link' ? ['add', 'scan', 'verify'] : ['scan', 'verify'];
   // "scan_all" is the scan step again, of every library
   const step = op.step === 'scan_all' ? 'scan' : op.step;
@@ -255,6 +294,42 @@ export function OpRunning({ op }: { op: NasOp }) {
         <Step state={state('verify')}>التحقق: عدّ ما ظهر في البوابة</Step>
       </ol>
       {op.kind === 'link' && op.step === 'scan_all' && <p className="text-muted">فحص المكتبة وحدها لم يقرأ المجلد الجديد، فيُفحص الآن كل المكتبات مرة واحدة. قد يطول.</p>}
+      <p className="text-xs text-muted">يمكنك ترك الصفحة؛ العملية تكمل على السيرفر والنتيجة تبقى هنا.</p>
+    </section>
+  );
+}
+
+/** ق-05.14: a folder sync has no progress from Jellyfin; the files arriving in the portal are the progress. */
+function FolderRunning({ op }: { op: NasOp }) {
+  const verifying = op.step === 'verify';
+  const live = op.folderProgress ?? null;
+  return (
+    <section ref={intoView} aria-labelledby="nas-op-running" className={`space-y-3 rounded-card border p-4 text-sm ${BOX_CLASS.running}`}>
+      <h2 id="nas-op-running" className="font-medium">
+        جارٍ الآن: {opTitle(op)}
+      </h2>
+      <ol role="status" className="space-y-1">
+        <Step state="done">إبلاغ Jellyfin بالمجلد</Step>
+        <Step state={verifying ? 'done' : 'now'}>
+          Jellyfin يقرأ هذا المجلد وحده، والبوابة تجلب ما قرأه
+          {live && (
+            <>
+              : ظهر <bdi dir="ltr">{count(live.portalFiles)}</bdi>
+              {live.nasFiles !== null && (
+                <>
+                  {' '}
+                  من <bdi dir="ltr">{count(live.nasFiles)}</bdi>
+                </>
+              )}{' '}
+              ملف
+            </>
+          )}
+        </Step>
+        <Step state={verifying ? 'now' : 'next'}>التحقق: عدّ ما ظهر في البوابة</Step>
+      </ol>
+      <p className="text-muted">
+        Jellyfin ينتظر {live ? count(live.delayS) : 'نحو 60'} ثانية قبل أن يبدأ القراءة، ولا يُعلن انتهاءها: ننتظر حتى تظهر ملفات المجلد كلها، أو حتى يتوقف وصول الجديد. المكتبة نفسها لا تُفحص.
+      </p>
       <p className="text-xs text-muted">يمكنك ترك الصفحة؛ العملية تكمل على السيرفر والنتيجة تبقى هنا.</p>
     </section>
   );
@@ -375,6 +450,43 @@ function SyncProofList({ proof }: { proof: SyncProof }) {
   );
 }
 
+function FolderProofList({ proof }: { proof: FolderProof }) {
+  const all = proof.complete && proof.missingCount === 0;
+  const fresh = proof.portalFiles - proof.portalBefore;
+  return (
+    <ul className="space-y-2">
+      <Proof ok={all ? true : fresh > 0 ? 'warn' : false}>
+        ظهر في البوابة <strong>{filesOutOf(proof)}</strong> موجود في هذا المجلد على الـ <span dir="ltr">NAS</span>.
+        <span className="block text-xs text-muted">
+          {fresh > 0 ? `الجديد في هذه العملية: ${count(fresh)}` : 'لا جديد في هذه العملية'}
+          {proof.portalBefore > 0 && `؛ كان ظاهراً قبلها: ${count(proof.portalBefore)}`}.
+        </span>
+        {proof.missingCount > 0 && (
+          <div className="mt-1">
+            <p className="text-xs text-muted">لم يظهر ({count(proof.missingCount)}):</p>
+            <ul dir="ltr" className="text-start text-xs">
+              {proof.missing.map((m) => (
+                <li key={m}>
+                  <bdi>{m}</bdi>
+                </li>
+              ))}
+            </ul>
+            {proof.missingCount > proof.missing.length && <p className="text-xs text-faint">وغيرها: {count(proof.missingCount - proof.missing.length)}.</p>}
+          </div>
+        )}
+      </Proof>
+      <Proof ok={proof.titleCount > 0}>
+        {proof.titleCount > 0 ? <>أعمال هذا المجلد في البوابة ({counted(proof.titleCount, TITLES)}):</> : 'لا عمل في البوابة من هذا المجلد.'}
+        <TitleLinks titles={proof.titles} total={proof.titleCount} />
+      </Proof>
+      <li className="text-xs text-faint">
+        المكتبة نفسها لم تُفحص. مدة الانتظار {count(proof.waitedS)} ثانية (منها {count(proof.delayS)} يتعمّدها Jellyfin قبل القراءة).
+        {!proof.complete && ' انتهى الانتظار لأن الجديد توقف عن الوصول، لا لأن كل الملفات ظهرت.'}
+      </li>
+    </ul>
+  );
+}
+
 /** A finished operation: its verdict, the backend's sentence, and the proof. */
 export function OpResult({ op, titled = true }: { op: NasOp; titled?: boolean }) {
   return (
@@ -385,7 +497,7 @@ export function OpResult({ op, titled = true }: { op: NasOp; titled?: boolean })
         </p>
       )}
       {op.message && <p>{op.message}</p>}
-      {op.result && (isLinkProof(op.result) ? <LinkProofList op={op} proof={op.result} /> : <SyncProofList proof={op.result} />)}
+      {op.result && (isLinkProof(op.result) ? <LinkProofList op={op} proof={op.result} /> : isFolderProof(op.result) ? <FolderProofList proof={op.result} /> : <SyncProofList proof={op.result} />)}
       {op.folder && <p className="text-start">{ltrPath(op.folder.path)}</p>}
       <p className="text-xs text-faint">
         <bdi dir="ltr">{stamp(op.finishedAt ?? op.startedAt)}</bdi>
@@ -402,18 +514,97 @@ export function OpResult({ op, titled = true }: { op: NasOp; titled?: boolean })
 
 // ------------------------------------------------------------------ "مزامنة مكتبة"
 
-/** For a folder put inside a folder a library already holds: scan that library (or all) and sync. */
-export function SyncBox(p: { libraries: LibraryRef[]; busy: boolean; onSync: (sectionId: number | null) => void }) {
+/** ق-05.14: the folders of one library, to walk down to the folder to sync; or its address typed. */
+function FolderPicker(p: { sectionId: number; picked: string | null; onPick: (path: string | null) => void; typed: string; onType: (text: string) => void }) {
+  const q = useQuery<Browse>({
+    queryKey: [...ADMIN_KEY, 'nas-browse', p.sectionId, p.picked],
+    queryFn: ({ signal }) => adminApi.get<Browse>(`/api/admin/nas-folders/browse?sectionId=${p.sectionId}${p.picked === null ? '' : `&path=${encodeURIComponent(p.picked)}`}`, { signal }),
+    retry: false,
+  });
+  const d = q.data;
+  return (
+    <div className="space-y-2 rounded-lg border border-line bg-bg p-3">
+      <p className="flex flex-wrap items-center gap-2">
+        <span className="text-muted">المجلد المختار:</span>
+        {p.picked === null ? <span>لم يُختر بعد. اختر من مجلدات المكتبة:</span> : ltrPath(p.picked)}
+        {p.picked !== null && (
+          <button type="button" onClick={() => p.onPick(d?.parent ?? null)} className="rounded-full bg-surface-2 px-3 py-1 text-xs">
+            رجوع
+          </button>
+        )}
+      </p>
+      {q.isPending ? (
+        <p className="text-muted">جارٍ قراءة المجلدات…</p>
+      ) : q.isError ? (
+        <p role="alert" className="text-danger">
+          {q.error instanceof ApiError ? q.error.message : 'تعذّرت قراءة المجلدات.'}
+        </p>
+      ) : d && d.folders.length > 0 ? (
+        <>
+          {!d.atTop && <p className="text-xs text-muted">ما بداخله (اضغط للدخول، أو اضغط «مزامنة هذا المجلد فقط» للمجلد المختار كله):</p>}
+          <ul aria-label={d.atTop ? 'مجلدات المكتبة' : 'المجلدات بداخله'} className="flex max-h-56 flex-wrap gap-2 overflow-y-auto">
+            {d.folders.map((f) => (
+              <li key={f.path}>
+                <button type="button" onClick={() => p.onPick(f.path)} className="rounded-lg border border-line bg-surface px-3 py-1.5 text-start hover:border-accent">
+                  <bdi>{f.name}</bdi>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="text-xs text-muted">لا مجلدات بداخله.</p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor="nas-sync-typed" className="text-muted">
+          أو اكتب المسار أو الصقه:
+        </label>
+        <input
+          id="nas-sync-typed"
+          dir="ltr"
+          value={p.typed}
+          onChange={(e) => p.onType(e.target.value)}
+          placeholder={'\\\\192.168.50.233\\sa7-08\\…\\2026'}
+          className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-start"
+        />
+      </div>
+      <p className="text-xs text-faint">يُقبل العنوان كاملاً، أو جزء منه يبدأ باسم مجلد في المكتبة (مثل: المسلسلات العربية/2026/اسم المسلسل).</p>
+    </div>
+  );
+}
+
+/**
+ * For a folder put inside a folder a library already holds: scan that library (or all) and sync;
+ * or (ق-05.14) one folder of it alone, which Jellyfin reads by itself without scanning the library.
+ */
+export function SyncBox(p: { libraries: LibraryRef[]; busy: boolean; onSync: (sectionId: number | null) => void; onSyncFolder?: (sectionId: number, path: string) => void }) {
   const [chosen, setChosen] = useState('');
+  const [whole, setWhole] = useState(true);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [typed, setTyped] = useState('');
+  const sectionId = chosen === '' || chosen === 'all' ? null : Number(chosen);
+  const folderMode = !whole && sectionId !== null && p.onSyncFolder !== undefined;
+  const target = typed.trim() || picked;
   return (
     <section aria-labelledby="nas-sync" className="space-y-3 rounded-card border border-line bg-surface p-4 text-sm">
       <h2 id="nas-sync" className="font-medium">
         مزامنة مكتبة
       </h2>
-      <p className="text-muted">وضعتَ مجلداً داخل مسار مكتبة مربوطة أصلاً (مسلسل جديد داخل مجلد سنته مثلاً)؟ اختر مكتبته واضغط «مزامنة»: تُفحص تلك المكتبة وحدها ثم تُزامَن البوابة، ويُعرض لك ما ظهر.</p>
+      <p className="text-muted">
+        وضعتَ مجلداً داخل مسار مكتبة مربوطة أصلاً (مسلسل جديد داخل مجلد سنته مثلاً)؟ اختر مكتبته. «المكتبة كلها» تفحص المكتبة ثم تزامنها؛ و«مجلد منها فقط» يجعل Jellyfin يقرأ ذلك المجلد وحده، وهو أسرع في المكتبات الكبيرة.
+      </p>
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor="nas-sync-library">المكتبة</label>
-        <select id="nas-sync-library" value={chosen} onChange={(e) => setChosen(e.target.value)} className="rounded-lg border border-line bg-bg px-2 py-1.5">
+        <select
+          id="nas-sync-library"
+          value={chosen}
+          onChange={(e) => {
+            setChosen(e.target.value);
+            setPicked(null);
+            setTyped('');
+          }}
+          className="rounded-lg border border-line bg-bg px-2 py-1.5"
+        >
           <option value="">اختر…</option>
           {p.libraries.map((l) => (
             <option key={l.sectionId} value={String(l.sectionId)}>
@@ -422,10 +613,28 @@ export function SyncBox(p: { libraries: LibraryRef[]; busy: boolean; onSync: (se
           ))}
           <option value="all">كل المكتبات (أطول)</option>
         </select>
+        {p.onSyncFolder && sectionId !== null && (
+          <fieldset className="flex flex-wrap items-center gap-3">
+            <legend className="sr-only">ماذا يُزامَن</legend>
+            <label className="flex items-center gap-1">
+              <input type="radio" name="nas-sync-what" checked={whole} onChange={() => setWhole(true)} /> المكتبة كلها
+            </label>
+            <label className="flex items-center gap-1">
+              <input type="radio" name="nas-sync-what" checked={!whole} onChange={() => setWhole(false)} /> مجلد منها فقط
+            </label>
+          </fieldset>
+        )}
+      </div>
+      {folderMode && <FolderPicker sectionId={sectionId} picked={picked} onPick={setPicked} typed={typed} onType={setTyped} />}
+      {folderMode ? (
+        <button type="button" disabled={p.busy || !target} onClick={() => p.onSyncFolder?.(sectionId, target as string)} className="rounded-full bg-accent px-4 py-1.5 font-medium text-accent-ink disabled:opacity-60">
+          مزامنة هذا المجلد فقط
+        </button>
+      ) : (
         <button type="button" disabled={p.busy || chosen === ''} onClick={() => p.onSync(chosen === 'all' ? null : Number(chosen))} className="rounded-full bg-accent px-4 py-1.5 font-medium text-accent-ink disabled:opacity-60">
           مزامنة
         </button>
-      </div>
+      )}
     </section>
   );
 }

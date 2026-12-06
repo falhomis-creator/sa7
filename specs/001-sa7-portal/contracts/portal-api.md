@@ -1224,6 +1224,8 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `POST /api/admin/nas-folders/{id}/link` *(ق-05)* | `{ "library"?: "اسم مكتبة Jellyfin" }` | `202 { "opId" }` والعمل يجري في الخلفية. `library` لازم حين `link.choose` (أي مكتبة موجودة)؛ وحين تسمّي الخطة مكتبته فغيرها `422`. `409 CONFLICT` برسالة عربية لكل ما يرفضه حارس (أدناه) أو لعملية أو فحص يجري. `404` لمجلد غير موجود أو زال. `503 JELLYFIN_DOWN` إن لم يجب Jellyfin أو غاب مفتاح الإدارة. |
 | `POST /api/admin/nas-folders/sync` *(ق-05)* | `{ "sectionId"?: 12 \| null }` | `202 { "opId" }`: فحص مكتبة القسم ثم مزامنته؛ بلا `sectionId` كل المكتبات. `404` لقسم غير موجود، `409` لعملية أو فحص يجري. |
 | `GET /api/admin/nas-folders/ops/{id}` *(ق-05)* | — | `NasOp`. `404` إن لم توجد. |
+| `GET /api/admin/nas-folders/browse?sectionId=12[&path=…]` *(ق-05.14)* | — | `Browse`: بلا `path` مجلدات المكتبة نفسها، ومعه ما بداخل ذلك المجلد (أسماء من الـ NAS). `409` لمسار خارج مسارات المكتبة أو لا يُقرأ، `404` لقسم غير موجود، `422` لاستعلام ناقص أو زائد، `503` إن لم يجب Jellyfin. |
+| `POST /api/admin/nas-folders/sync-folder` *(ق-05.14)* | `{ "sectionId": 12, "path": "عنوان كامل أو جزء منه" }` | `202 { "opId" }`: يُبلَّغ Jellyfin بالمجلد وحده (`POST /Library/Media/Updated`) ثم تجلب المزامنة السريعة ما قرأه. `409` برسالة عربية: المسار ليس داخل مسارات المكتبة، غير موجود على الـ NAS، يطابق أكثر من مجلد، لا ملفات من نوع المكتبة فيه، أو عملية أو فحص يجري. `404` لقسم غير موجود، `422` لجسم ناقص أو زائد. |
 
 ```jsonc
 // NasFoldersPage
@@ -1269,7 +1271,8 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
   "library": "المسلسلات الهندية" | null, "sectionId": 12 | null,      // null في المزامنة: كل المكتبات
   "message": "تم: أُضيف المسار وظهر 12 من 12 ملف (الأعمال: 1)." | null,   // بالعربية، يُعرض كما هو
   "scanPhase": "scan" | "sync" | null, "scanProgress": 40 | null,   // أثناء خطوة الفحص
-  "result": LinkProof | SyncProof | null,
+  "folderProgress": { "portalFiles": 3, "nasFiles": 12 | null, "delayS": 60 } | null,   // ق-05.14، أثناء انتظار Jellyfin
+  "result": LinkProof | SyncProof | FolderProof | null,
   "startedAt": "…", "finishedAt": "…" | null, "startedBy": "fares" | null
 }
 // LinkProof
@@ -1279,6 +1282,14 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
   "missingCount": 0, "missing": ["S01/E03.mkv"],                 // أول 20، مسارات تحت المجلد
   "titleCount": 1, "titles": [{ "id": "<معرّف العمل العام>", "name": "…", "kind": "series" }],   // أول 50؛ الرابط /title/{id}
   "visible": true }                                                    // false: القسم غير ظاهر للمشتركين (بانتظار التفعيل أو مخفي)
+// FolderProof (ق-05.14): نتيجة «مزامنة هذا المجلد فقط»؛ NasOp.kind = "sync" و folder = { id: null, path, name }
+{ "folder": true, "nasFiles": 12, "nasCounted": true, "portalBefore": 0, "portalFiles": 12,
+  "missingCount": 0, "missing": ["S01/E03.mkv"], "titleCount": 1, "titles": [{ "id", "name", "kind" }],
+  "waitedS": 90, "delayS": 60,                                      // مدة الانتظار، ومنها مهلة Jellyfin قبل القراءة
+  "complete": true }                                                 // false: انتهى الانتظار لتوقف وصول الجديد أو عند سقفه
+// Browse (ق-05.14)
+{ "sectionId": 12, "library": "المسلسلات العربية", "path": null | "\\\\…\\2026", "parent": null | "\\\\…", "atTop": true,
+  "folders": [{ "name": "المسلسلات العربية / 2026", "path": "\\\\192.168.50.233\\sa7-08\\المسلسلات العربية\\2026" }] }
 // SyncProof
 { "newTitleCount": 2, "newTitles": [{ "id", "name", "kind" }], "newFiles": 31,
   "notShownCount": 1, "notShown": [{ "name": "مسلسل", "path": "\\\\…", "library": "…", "files": 4 }],   // أول 50
@@ -1399,4 +1410,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `/api/admin/stats` | T113 | FR-009 |
 | `/api/admin/downloads`، `/api/admin/downloads/clients/{id}/limit`، و`deviceId` في `POST /api/download/{id}` | T122 (القرار ق-01) | FR-1506، FR-1507 |
 | `/api/admin/nas-folders`، `/api/admin/nas-folders/scan`، `/api/admin/nas-folders/{id}` | T121 (القرار ق-02) | FR-1606 |
-| `/api/admin/nas-folders/{id}/link`، `/api/admin/nas-folders/sync`، `/api/admin/nas-folders/ops/{id}` | T124 (القرار ق-05) | FR-1607 |
+| `/api/admin/nas-folders/{id}/link`، `/api/admin/nas-folders/sync`، `/api/admin/nas-folders/sync-folder`، `/api/admin/nas-folders/browse`، `/api/admin/nas-folders/ops/{id}` | T124 (القرار ق-05) | FR-1607 |

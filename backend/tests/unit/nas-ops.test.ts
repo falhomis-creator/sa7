@@ -15,7 +15,7 @@ import { AppError } from '../../src/lib/errors.js';
 import type { TaskInfo, VirtualFolderInfo } from '../../src/jellyfin/types.js';
 import { LibrariesLock } from '../../src/libraries/guards.js';
 import type { AddedEntry } from '../../src/libraries/added.js';
-import { NasOps, countMedia, holdsYearsDirectly, linkTarget, wantOf, yearNamedFolders, type LinkProof, type OpView, type PlanHint, type SyncProof } from '../../src/nas/ops.js';
+import { FOLDER_WAIT, NasOps, countMedia, folderCandidates, holdsYearsDirectly, linkTarget, wantOf, yearNamedFolders, type FolderProof, type LinkProof, type OpView, type PlanHint, type SyncProof } from '../../src/nas/ops.js';
 import { deleteOldNasRows, OPS_KEEP, type DirEntry } from '../../src/nas/watch.js';
 
 const NOW = Date.parse('2026-12-06T02:00:00Z');
@@ -40,6 +40,15 @@ let hints: Map<string, PlanHint>;
 /** What the operations wrote into the plan's companion file (ق-05.13). */
 let recorded: AddedEntry[];
 let recordFails: boolean;
+/** The clock of the tests: a folder sync waits, and the wait moves it. */
+let clock: number;
+/** ق-05.14: the folders Jellyfin was told of, and when. */
+let reported: { path: string; at: number }[];
+let monitorDelay: number | null;
+let reportFails: Error | null;
+let catalog: FakeCatalog;
+/** Called at every wait of a folder sync: what the page would be shown meanwhile. */
+let onSleep: (() => void) | null;
 let dir: string;
 let lockFile: string;
 let db: Db;
@@ -80,6 +89,14 @@ const jf = {
   async canReadFolder(folder: string) {
     jfCalls.push(`canRead ${folder}`);
     return !jfCannotRead.has(folder);
+  },
+  async reportPathChanged(folder: string) {
+    jfCalls.push(`changed ${folder}`);
+    if (reportFails) throw reportFails;
+    reported.push({ path: folder, at: clock });
+  },
+  async libraryMonitorDelay() {
+    return monitorDelay;
   },
   async addLibraryPath(name: string, folder: string) {
     jfCalls.push(`add ${name} <- ${folder}`);
@@ -128,16 +145,21 @@ class FakeScanner {
   }
 
   /** One title per folder directly inside a library folder; one file row per file. */
-  private read(sectionId: number | null, runId: number): void {
+  /** only: files under this folder alone (what Jellyfin read after a reported change), at most `limit` of them. */
+  read(sectionId: number | null, runId: number, only: string | null = null, limit = Infinity): void {
+    let taken = 0;
     const sections = db.prepare('SELECT id, jf_id, kind FROM sections').all() as { id: number; jf_id: string; kind: string }[];
     for (const s of sections) {
       if (sectionId !== null && Number(s.id) !== sectionId) continue;
       const lib = libs.find((l) => l.ItemId === s.jf_id);
       for (const loc of lib?.Locations ?? []) {
-        if (sectionId !== null && !this.libraryScanReads(loc)) continue;
+        if (sectionId !== null && only === null && !this.libraryScanReads(loc)) continue;
         for (const file of filesOf(loc)) {
           if (this.skip.has(file) || !/\.(mkv|mp4|mp3)$/.test(file)) continue;
+          if (only !== null && !file.startsWith(`${only}\\`)) continue;
           if (db.prepare('SELECT 1 FROM media_files WHERE nas_path = ?').get(file)) continue;
+          if (taken >= limit) return;
+          taken += 1;
           const titleName = file.slice(loc.length + 1).split('\\')[0] as string;
           const jfId = `t-${s.id}-${loc}-${titleName}`;
           db.prepare("INSERT OR IGNORE INTO titles (jf_id, section_id, kind, name, sort_name, added_at, search_text, seen_run) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(jfId, s.id, s.kind === 'audio' ? 'audio' : 'series', titleName, titleName, S, titleName, runId);
@@ -146,6 +168,28 @@ class FakeScanner {
         }
       }
     }
+  }
+}
+
+/**
+ * The catalogue's quick sync: it brings what Jellyfin read of the folders it was told of, once
+ * Jellyfin's own delay has passed, `perRun` files at a time.
+ */
+class FakeCatalog {
+  running: unknown = null;
+  runs = 0;
+  status: 'ok' | 'failed' = 'ok';
+  perRun = Infinity;
+  /** Seconds Jellyfin really waits before reading (what libraryMonitorDelay() should have said). */
+  realDelayS = 60;
+  start(_kind: 'incremental', _o: { source: 'admin' }): { runId: number; done: Promise<unknown> } {
+    this.runs += 1;
+    const at = Math.floor(clock / 1000);
+    const runId = Number((db.prepare("INSERT INTO sync_runs (kind, source, started_at, status, finished_at, message) VALUES ('incremental', 'admin', ?, ?, ?, ?) RETURNING id").get(at, this.status, at, this.status === 'ok' ? null : 'Jellyfin is down') as { id: number }).id);
+    if (this.status === 'ok') {
+      for (const r of reported) if (clock >= r.at + this.realDelayS * 1000) scanner.read(null, runId, r.path, this.perRun);
+    }
+    return { runId, done: Promise.resolve() };
   }
 }
 
@@ -181,6 +225,12 @@ beforeEach(() => {
   hints = new Map();
   recorded = [];
   recordFails = false;
+  clock = NOW;
+  reported = [];
+  monitorDelay = 60;
+  reportFails = null;
+  catalog = new FakeCatalog();
+  onSleep = null;
   // the plan's batch takes every folder beside the years of the Hindi series: "2027" has its library decided
   hints.set(`sa7-04/مسلسلات/المسلسلات الهندية/2027`, { kind: 'batch', library: 'المسلسلات الهندية' });
   dir = mkdtempSync(path.join(os.tmpdir(), 'sa7-ops-'));
@@ -201,7 +251,12 @@ beforeEach(() => {
       if (recordFails) throw new Error('EPERM: operation not permitted');
       recorded.push(entry);
     },
-    now: () => NOW,
+    catalog,
+    sleep: async (ms) => {
+      onSleep?.();
+      clock += ms;
+    },
+    now: () => clock,
   });
 });
 afterEach(() => {
@@ -683,6 +738,235 @@ describe('sync: a folder put inside a folder a library already holds', () => {
     expect(op.status).toBe('failed');
     expect(op.message).toContain('فحص Jellyfin لم يكتمل');
     expect(ops.running).toBeNull();
+  });
+});
+
+describe('ق-05.14: one folder inside a library, without scanning the library', () => {
+  const YEAR = `${HINDI}\\2020`;
+  const NEW = `${YEAR}\\مسلسل وصل`;
+  beforeEach(async () => {
+    // the catalogue as it was: the old series is known; then two series are put inside the linked year
+    await scanner.start(1);
+    await scanner.done;
+    scanner.started = [];
+    const year = hindi()['2020'] as Tree;
+    year['مسلسل وصل'] = { S1: { 'e1.mkv': 1, 'e2.mkv': 1, 'e1.srt': 1 }, S2: { 'e1.mkv': 1 } };
+    year['مسلسل آخر جديد'] = { 'e1.mkv': 1 };
+  });
+  const before = (name: string) => db.prepare('SELECT count(*) AS n FROM titles WHERE name = ?').get(name) as { n: number };
+
+  it('folderCandidates: a whole address inside a library folder; a part of one matched by its first names; nothing outside, nothing with ".."', () => {
+    const locs = [`${HINDI}\\2020`, `${HINDI}\\2021`, `${HOST}\\sa7-04\\مسلسلات\\أخرى`];
+    expect(folderCandidates(locs, `${HINDI}\\2020\\`)).toEqual([{ location: locs[0], rest: [] }]);
+    expect(folderCandidates(locs, `${HINDI}/2021/مسلسل/S1`.replace(/\\/g, '/'))).toEqual([{ location: locs[1], rest: ['مسلسل', 'S1'] }]);
+    expect(folderCandidates(locs, `${HINDI.toUpperCase()}\\2020\\م`)).toEqual([{ location: locs[0], rest: ['م'] }]);
+    expect(folderCandidates(locs, `${HINDI}\\2019\\م`), 'a year that is not a library folder').toEqual([]);
+    expect(folderCandidates(locs, `${HINDI}\\20201`), 'only the same letters at the start').toEqual([]);
+    expect(folderCandidates(locs, `${HINDI}\\2020\\..\\2019`)).toEqual([]);
+    expect(folderCandidates(locs, `${HINDI}\\2020\\.\\م`)).toEqual([]);
+    // a part of an address: "the library's folder / year / series"
+    expect(folderCandidates(locs, 'المسلسلات الهندية/2021/مسلسل')[0]).toEqual({ location: locs[1], rest: ['مسلسل'] });
+    expect(folderCandidates(locs, '2020\\مسلسل')[0]).toEqual({ location: locs[0], rest: ['مسلسل'] });
+    // a name alone is tried inside every library folder: the NAS decides
+    expect(folderCandidates(locs, 'مسلسل').map((c) => c.rest)).toEqual([['مسلسل'], ['مسلسل'], ['مسلسل']]);
+    expect(folderCandidates(locs, '../سر')).toEqual([]);
+    expect(folderCandidates(locs, '  ')).toEqual([]);
+    expect(folderCandidates([], NEW)).toEqual([]);
+  });
+
+  it('tells Jellyfin of that folder alone, waits its delay, brings what it read with the quick sync, and proves 3 of 3; the library is never scanned', async () => {
+    const { opId } = await ops.syncFolder(1, NEW, 'fares');
+    expect(ops.view(opId)).toMatchObject({ kind: 'sync', status: 'running', step: 'scan', library: 'المسلسلات الهندية', sectionId: 1, folder: { id: null, path: NEW, name: 'مسلسل وصل' } });
+    expect((await refusal(ops.sync(1, 'fares'))).message, 'one operation at a time').toBe('عملية ربط أو مزامنة جارية الآن، انتظر انتهاءها.');
+    expect((await refusal(ops.syncFolder(1, `${YEAR}\\مسلسل آخر جديد`, 'fares'))).message, 'nor a second folder').toBe('عملية ربط أو مزامنة جارية الآن، انتظر انتهاءها.');
+    const op = await finished(opId);
+    expect(jfCalls).toEqual([`changed ${NEW}`]);
+    expect(scanner.started, 'no scan of the library, and none of all').toEqual([]);
+    expect(catalog.runs, 'the first quick sync after the delay brought everything').toBe(1);
+    expect(op).toMatchObject({ status: 'ok', step: 'done', message: 'تم: ظهر 3 من 3 ملف من هذا المجلد (الجديد: 3).', folderProgress: null });
+    const proof = op.result as FolderProof;
+    expect(proof).toEqual({
+      folder: true,
+      nasFiles: 3,
+      nasCounted: true,
+      portalBefore: 0,
+      portalFiles: 3,
+      missingCount: 0,
+      missing: [],
+      titleCount: 1,
+      titles: [expect.objectContaining({ name: 'مسلسل وصل', kind: 'series' })],
+      waitedS: 60 + FOLDER_WAIT.pollMs / 1000,
+      delayS: 60,
+      complete: true,
+    });
+    // the other new series of the same year was not asked for, and is not there
+    expect(before('مسلسل آخر جديد')).toEqual({ n: 0 });
+    expect(existsSync(lockFile), 'no library is changed: no lock').toBe(false);
+    expect(ops.running).toBeNull();
+  });
+
+  it('a part of the address, with other letter case, is found on the NAS and sent to Jellyfin as the NAS spells it', async () => {
+    (hindi()['2020'] as Tree)['Show X'] = { 'e1.mkv': 1 };
+    const op = await finished((await ops.syncFolder(1, 'المسلسلات الهندية/2020/show x/', 'fares')).opId);
+    expect(jfCalls).toEqual([`changed ${YEAR}\\Show X`]);
+    expect(op.message).toBe('تم: ظهر 1 من 1 ملف من هذا المجلد (الجديد: 1).');
+    // the library folder itself can be the folder
+    jfCalls = [];
+    const year = await finished((await ops.syncFolder(1, '2020', 'fares')).opId);
+    expect(jfCalls).toEqual([`changed ${YEAR}`]);
+    expect(year.result).toMatchObject({ nasFiles: 6, portalFiles: 6, portalBefore: 2, complete: true });
+  });
+
+  it('what it refuses before telling Jellyfin anything', async () => {
+    const cases: [number, string, string, string][] = [
+      [1, `${HOST}\\sa7-02\\شيلات\\قديم`, 'CONFLICT', 'هذا المسار ليس داخل مسارات مكتبة «المسلسلات الهندية». لمجلد خارج المكتبات استعمل «ربط ومزامنة».'],
+      [1, `${HINDI}\\2027`, 'CONFLICT', 'هذا المسار ليس داخل مسارات مكتبة «المسلسلات الهندية». لمجلد خارج المكتبات استعمل «ربط ومزامنة».'],
+      [1, `${YEAR}\\لا وجود له`, 'CONFLICT', 'لم نجد هذا المجلد على الـ NAS داخل مسارات المكتبة. تأكد من الاسم، أو اختره من القائمة.'],
+      [1, `${YEAR}\\..\\..`, 'CONFLICT', 'هذا المسار ليس داخل مسارات مكتبة «المسلسلات الهندية». لمجلد خارج المكتبات استعمل «ربط ومزامنة».'],
+      [1, `${YEAR}\\مسلسل وصل\\S1\\e1.mkv`, 'CONFLICT', 'لم نجد هذا المجلد على الـ NAS داخل مسارات المكتبة. تأكد من الاسم، أو اختره من القائمة.'],
+      [2, `${SONGS}\\قديم\\x`, 'CONFLICT', 'لم نجد هذا المجلد على الـ NAS داخل مسارات المكتبة. تأكد من الاسم، أو اختره من القائمة.'],
+      [77, NEW, 'NOT_FOUND', 'لا توجد مكتبة بهذا الرقم.'],
+    ];
+    for (const [section, path, code, message] of cases) expect(await refusal(ops.syncFolder(section, path, 'fares')), path).toEqual({ code, message });
+    // a folder with no file of the library's kind
+    (hindi()['2020'] as Tree)['صور'] = { 'p.jpg': 1 };
+    expect((await refusal(ops.syncFolder(1, `${YEAR}\\صور`, 'fares'))).message).toBe('لا ملفات فيديو في هذا المجلد تقرؤها هذه المكتبة.');
+    // the same name inside two folders of the library: not guessed
+    libs[0]?.Locations?.push(`${HINDI}\\2027`);
+    hindi()['2027'] = { 'مسلسل وصل': { 'e1.mkv': 1 } };
+    expect((await refusal(ops.syncFolder(1, 'مسلسل وصل', 'fares'))).message).toBe('أكثر من مجلد في المكتبة يطابق هذا المسار (2). اختره من القائمة، أو الصق عنوانه كاملاً.');
+    // Jellyfin busy, the panel's scan running, a library gone
+    task = { State: 'Running', CurrentProgressPercentage: 9 };
+    expect((await refusal(ops.syncFolder(1, NEW, 'fares'))).message).toContain('Jellyfin يفحص المكتبات الآن');
+    task = { State: 'Idle' };
+    scanner.current = { phase: 'sync', progress: 100 };
+    expect((await refusal(ops.syncFolder(1, NEW, 'fares'))).message).toBe('تحديث المكتبة جارٍ الآن، انتظر انتهاءه.');
+    scanner.current = null;
+    libs.pop();
+    expect((await refusal(ops.syncFolder(2, SONGS, 'fares'))).message).toBe('هذه المكتبة لم تعد في Jellyfin.');
+    expect(jfCalls).toEqual([]);
+    expect(catalog.runs).toBe(0);
+    expect(db.prepare('SELECT count(*) AS n FROM nas_ops').get()).toEqual({ n: 0 });
+    expect(ops.running).toBeNull();
+    // and it is free again
+    expect((await finished((await ops.syncFolder(1, NEW, 'fares')).opId)).status).toBe('ok');
+  });
+
+  it('files that arrive a few at a time are waited for: every arrival restarts the quiet wait', async () => {
+    catalog.perRun = 1;
+    const shown: unknown[] = [];
+    const { opId } = await ops.syncFolder(1, NEW, 'fares');
+    onSleep = () => shown.push(ops.view(opId)?.folderProgress);
+    const op = await finished(opId);
+    // what the page shows while it waits: the delay first, then the files as they arrive
+    expect(shown).toEqual([{ portalFiles: 0, nasFiles: 3, delayS: 60 }, { portalFiles: 0, nasFiles: 3, delayS: 60 }, { portalFiles: 1, nasFiles: 3, delayS: 60 }, { portalFiles: 2, nasFiles: 3, delayS: 60 }]);
+    expect(catalog.runs).toBe(3);
+    expect(op).toMatchObject({ status: 'ok', result: { portalFiles: 3, complete: true, waitedS: 60 + (3 * FOLDER_WAIT.pollMs) / 1000 } });
+  });
+
+  it('a file Jellyfin never reads: the wait ends when nothing more arrives, the result is partial and names it', async () => {
+    scanner.skip.add(`${NEW}\\S2\\e1.mkv`);
+    const op = await finished((await ops.syncFolder(1, NEW, 'fares')).opId);
+    expect(op).toMatchObject({ status: 'partial', message: 'ظهر 2 من 3 ملف من هذا المجلد (الجديد: 2). بعض الملفات لم يظهر.' });
+    const proof = op.result as FolderProof;
+    expect(proof).toMatchObject({ portalFiles: 2, missingCount: 1, missing: ['S2/e1.mkv'], complete: false });
+    // the quiet wait, counted from the last arrival, and far from the ceiling
+    expect(proof.waitedS).toBe(60 + (FOLDER_WAIT.pollMs + FOLDER_WAIT.quietMs) / 1000);
+    expect(proof.waitedS * 1000).toBeLessThan(FOLDER_WAIT.maxMs);
+  });
+
+  it('nothing arrives at all: failed after the quiet wait, saying what to try', async () => {
+    for (const f of filesOf(NEW)) scanner.skip.add(f);
+    const op = await finished((await ops.syncFolder(1, NEW, 'fares')).opId);
+    expect(op.status).toBe('failed');
+    expect(op.message).toBe(`لم يظهر شيء جديد من هذا المجلد (0 من 3 ملف) بعد انتظار ${60 + FOLDER_WAIT.quietMs / 1000} ثانية. قد يكون Jellyfin لم يتعرّف على ترتيبه، أو ما زال يقرؤه: أعد المحاولة بعد دقائق، أو استعمل «مزامنة مكتبة».`);
+    expect(op.result).toMatchObject({ portalBefore: 0, portalFiles: 0, missingCount: 3, complete: false });
+    expect(ops.running).toBeNull();
+  });
+
+  it('a Jellyfin that keeps arriving slowly is not waited for beyond the ceiling', async () => {
+    const many: Tree = {};
+    for (let i = 1; i <= 80; i++) many[`e${i}.mkv`] = 1;
+    (hindi()['2020'] as Tree)['طويل'] = many;
+    catalog.perRun = 1;
+    const op = await finished((await ops.syncFolder(1, `${YEAR}\\طويل`, 'fares')).opId);
+    const proof = op.result as FolderProof;
+    expect(op.status).toBe('partial');
+    expect(proof.complete).toBe(false);
+    expect(proof.waitedS * 1000).toBeGreaterThanOrEqual(FOLDER_WAIT.maxMs);
+    expect(proof.waitedS * 1000).toBeLessThan(FOLDER_WAIT.maxMs + 2 * FOLDER_WAIT.pollMs);
+    expect(proof.portalFiles).toBeGreaterThan(0);
+    expect(proof.missingCount).toBe(80 - proof.portalFiles);
+  });
+
+  it('a folder whose files are all there already: said plainly after one look, and ok', async () => {
+    const op = await finished((await ops.syncFolder(1, `${YEAR}\\مسلسل قديم`, 'fares')).opId);
+    expect(op).toMatchObject({ status: 'ok', message: 'لا جديد: ملفات هذا المجلد ظاهرة كلها أصلاً (1 من 1 ملف).' });
+    expect(op.result).toMatchObject({ portalBefore: 1, portalFiles: 1, complete: true });
+    expect(jfCalls, 'Jellyfin is still told: a file may have been replaced').toEqual([`changed ${YEAR}\\مسلسل قديم`]);
+  });
+
+  it('Jellyfin\'s own delay is asked for and kept; when it does not say, its default is assumed', async () => {
+    monitorDelay = 300;
+    catalog.realDelayS = 300;
+    const slow = await finished((await ops.syncFolder(1, NEW, 'fares')).opId);
+    expect(slow.result).toMatchObject({ delayS: 300, waitedS: 300 + FOLDER_WAIT.pollMs / 1000, complete: true });
+    expect(catalog.runs, 'no quick sync before Jellyfin can have read anything').toBe(1);
+    monitorDelay = null;
+    catalog.realDelayS = 60;
+    const other = await finished((await ops.syncFolder(1, `${YEAR}\\مسلسل آخر جديد`, 'fares')).opId);
+    expect(other.result).toMatchObject({ delayS: 60, complete: true });
+  });
+
+  it('Jellyfin refuses the request: failed at once, nothing is waited for', async () => {
+    reportFails = new Error('HTTP 401');
+    const op = await finished((await ops.syncFolder(1, NEW, 'fares')).opId);
+    expect(op).toMatchObject({ status: 'failed', message: 'Jellyfin لم يقبل طلب قراءة المجلد: HTTP 401', result: null });
+    expect(catalog.runs).toBe(0);
+    expect(clock).toBe(NOW);
+  });
+
+  it('a sync already running is not started twice; a quick sync that fails is said, and what arrived is still counted', async () => {
+    let rounds = 0;
+    Object.defineProperty(catalog, 'running', { get: () => (rounds++ === 0 ? { runId: 1 } : null), configurable: true });
+    const op = await finished((await ops.syncFolder(1, NEW, 'fares')).opId);
+    expect(op.status).toBe('ok');
+    expect(op.result).toMatchObject({ waitedS: 60 + (2 * FOLDER_WAIT.pollMs) / 1000 });
+    catalog.status = 'failed';
+    const bad = await finished((await ops.syncFolder(1, `${YEAR}\\مسلسل آخر جديد`, 'fares')).opId);
+    expect(bad.status).toBe('failed');
+    expect(bad.message).toContain('مزامنة الفهرس لم تكتمل (Jellyfin is down).');
+  });
+
+  it('browse: the library\'s folders first, then what is inside one, by the NAS\'s names; never outside the library', async () => {
+    libs[0]?.Locations?.push(`${HINDI}\\2027`);
+    const top = await ops.browse(1, null);
+    expect(top).toEqual({ sectionId: 1, library: 'المسلسلات الهندية', path: null, parent: null, atTop: true, folders: [
+      { name: 'المسلسلات الهندية / 2020', path: YEAR },
+      { name: 'المسلسلات الهندية / 2027', path: `${HINDI}\\2027` },
+    ] });
+    (hindi()['2020'] as Tree)['@Recycle'] = { 'x.mkv': 1 };
+    const year = await ops.browse(1, YEAR);
+    expect(year).toMatchObject({ path: YEAR, parent: null, atTop: false });
+    expect(year.folders).toEqual([
+      { name: 'مسلسل آخر جديد', path: `${YEAR}\\مسلسل آخر جديد` },
+      { name: 'مسلسل قديم', path: `${YEAR}\\مسلسل قديم` },
+      { name: 'مسلسل وصل', path: NEW },
+    ]);
+    const series = await ops.browse(1, NEW);
+    expect(series).toMatchObject({ path: NEW, parent: YEAR });
+    expect(series.folders.map((f) => f.name)).toEqual(['S1', 'S2']);
+    expect((await ops.browse(1, `${NEW}\\S1`)).folders).toEqual([]);
+    expect((await refusal(ops.browse(1, `${HOST}\\sa7-02`))).code).toBe('CONFLICT');
+    expect((await refusal(ops.browse(1, `${YEAR}\\..`))).code).toBe('CONFLICT');
+    expect((await refusal(ops.browse(99, null))).code).toBe('NOT_FOUND');
+    jfDown = true;
+    expect((await refusal(ops.browse(1, null))).code).toBe('JELLYFIN_DOWN');
+  });
+
+  it('a backend without the quick sync refuses plainly', async () => {
+    const bare = new NasOps({ db, jf, scanner, lock: new LibrariesLock(lockFile), nasRoot: HOST, list, hintFor: () => ({ kind: 'plan' }) });
+    expect((await refusal(bare.syncFolder(1, NEW, 'fares'))).message).toBe('مزامنة مجلد وحده غير مفعّلة في هذا التشغيل.');
   });
 });
 

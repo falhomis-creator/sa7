@@ -11,6 +11,8 @@
 //                                           library that exists, that library is scanned and synced
 //   POST /api/admin/nas-folders/sync        { sectionId? } -> 202 { opId }: one library, or all
 //   GET  /api/admin/nas-folders/ops/{id}    one operation, with its proof once it ended
+//   GET  /api/admin/nas-folders/browse      ?sectionId=&path=: the folders of a library to pick from (ق-05.14)
+//   POST /api/admin/nas-folders/sync-folder { sectionId, path } -> 202 { opId }: that folder alone
 // The work and its guards are nas/ops.ts. Creating a library stays with the guarded script.
 //
 // The count of folders that wait ('new', still there) goes in GET /api/admin/me (alerts.newFolders).
@@ -269,6 +271,21 @@ export function adminNasFolderRoutes(app: FastifyInstance, d: NasFoldersDeps): v
     const b = syncBody.safeParse(req.body ?? {});
     if (!b.success) throw new AppError('VALIDATION', { details: { sectionId: 'a section id, or nothing for every library' } });
     const r = await ops().sync(b.data.sectionId ?? null, req.admin?.username ?? null);
+    return reply.code(202).send(r);
+  });
+
+  // ق-05.14: one folder inside a library, without scanning the library
+  const browseQuery = z.object({ sectionId: z.coerce.number().int().positive(), path: z.string().min(1).max(1000).optional() }).strict();
+  app.get('/api/admin/nas-folders/browse', async (req) => {
+    const q = browseQuery.safeParse(req.query ?? {});
+    if (!q.success) throw new AppError('VALIDATION', { details: { sectionId: 'a section id', path: 'a folder inside the library, or nothing' } });
+    return ops().browse(q.data.sectionId, q.data.path ?? null);
+  });
+  const folderBody = z.object({ sectionId: z.number().int().positive(), path: z.string().trim().min(1).max(1000) }).strict();
+  app.post('/api/admin/nas-folders/sync-folder', async (req, reply) => {
+    const b = folderBody.safeParse(req.body ?? {});
+    if (!b.success) throw new AppError('VALIDATION', { message: 'اختر المكتبة والمجلد.', details: { sectionId: 'a section id', path: 'a folder inside the library' } });
+    const r = await ops().syncFolder(b.data.sectionId, b.data.path, req.admin?.username ?? null);
     return reply.code(202).send(r);
   });
 

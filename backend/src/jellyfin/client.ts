@@ -399,6 +399,25 @@ export class JellyfinClient {
     return this.noBody('POST', '/Library/VirtualFolders/Paths', { admin: true, query: { refreshLibrary: false }, body: { Name: libraryName, PathInfo: { Path: folder } }, timeoutMs: 120_000 });
   }
 
+  /**
+   * Tells Jellyfin that a folder changed on disk (decision ق-05.14): POST /Library/Media/Updated,
+   * the call made for tools that put media in place. Jellyfin answers 204 at once and does the
+   * work later: after System/Configuration.LibraryMonitorDelay seconds it refreshes the nearest
+   * folder it knows at or above the path, with what is inside it (LibraryMonitor ->
+   * FileRefresher -> BaseItem.ChangedExternally, read in the source of 10.11.11). A path above
+   * which it knows nothing changes nothing, and nothing is ever said back about the end.
+   */
+  reportPathChanged(folder: string): Promise<void> {
+    return this.noBody('POST', '/Library/Media/Updated', { admin: true, body: { Updates: [{ Path: folder, UpdateType: 'Created' }] }, timeoutMs: 30_000 });
+  }
+
+  /** Seconds Jellyfin waits after a reported change before it reads the folder (default 60); null when it does not say. */
+  async libraryMonitorDelay(): Promise<number | null> {
+    const c = await this.json<{ LibraryMonitorDelay?: unknown } | null>('GET', '/System/Configuration', { admin: true, timeoutMs: 20_000 });
+    const n = Number(c?.LibraryMonitorDelay);
+    return Number.isFinite(n) && n >= 0 && n <= 3600 ? n : null;
+  }
+
   /** Can Jellyfin's own account see this folder? (POST /Environment/ValidatePath: 204 yes, 404 no.) Jellyfin not answering, or refusing the key, is thrown. */
   async canReadFolder(folder: string): Promise<boolean> {
     try {
