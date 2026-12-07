@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { EmptyState, ErrorState, PosterRowSkeleton } from '../app/states';
 import { AddToHomeCard } from '../components/AddToHome';
 import { ContinueRow } from '../components/ContinueRow';
+import { LuckyHourCard } from '../components/LuckyHour';
 import { MatchesCard } from '../components/MatchesCard';
 import { PosterRow } from '../components/PosterRow';
 import { SuggestButton } from '../components/SuggestSheet';
@@ -51,6 +52,8 @@ export default function Home() {
       <AddToHomeCard />
       {/* T113: the tabs, the way into the three levels of browsing */}
       <TabsStrip tabs={home.data.tabs ?? []} />
+      {/* T129.3: the lucky hour's free cards, from their own route; nothing when the owner has not turned it on */}
+      <LuckyHourCard />
       {/* T102: today's matches, from their own route (x8); nothing when hidden or none today */}
       <MatchesCard />
       {/* this phone's own row, above the sections (T085) */}

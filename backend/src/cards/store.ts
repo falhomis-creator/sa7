@@ -12,6 +12,7 @@ import { AppError } from '../lib/errors.js';
 import { yemenDay } from '../matches/time.js';
 import type { WinMethod } from './claim.js';
 import { isCode, parseCodes, SAMPLES_MAX, UPLOAD_MAX_CARDS } from './codes.js';
+import { luckyAdmin, type LuckyAdmin } from './lucky.js';
 import { readCardSettings, type CardSettings } from './settings.js';
 
 export const POOL_NAME_MAX = 60;
@@ -138,6 +139,8 @@ export interface Overview {
   };
   pools: Pool[];
   settings: CardSettings;
+  /** T129.3: the lucky hour, its settings and how it stands now. */
+  lucky: LuckyAdmin;
 }
 
 export function overview(db: Db, nowS: number): Overview {
@@ -154,6 +157,7 @@ export function overview(db: Db, nowS: number): Overview {
     },
     pools,
     settings: readCardSettings(db),
+    lucky: luckyAdmin(db, nowS),
   };
 }
 

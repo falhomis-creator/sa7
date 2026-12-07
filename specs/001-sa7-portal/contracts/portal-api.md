@@ -637,6 +637,34 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 | س6 | أُزيل السطر «مركز التحميل · قريباً» من صفحة «المزيد» (`frontend/src/pages/More.tsx`) مع بقية ما بقي من المركز الملغى، ومعه حالة «قريباً» التي لم يعد لها سطر. |
 | س7 | `deploy/verify/us10.mjs` يحمّل فعلاً قطعة قصيرة من فيديو واحد مسموح (نحو 8 ثوانٍ بالسرعة المسموحة، 48 ميجابايت على الأكثر، تُقرأ وتُرمى) لأن السرعة لا تُقاس بغير ذلك، ويُجري محاولتين مرفوضتين عمداً (رابط معطوب، ورابط من عنوان آخر) تظهران في «المحاولات المرفوضة» بعنوان السيرفر. لا يغيّر إذناً ولا إعداداً. |
 
+#### الكروت المجانية: ساعة الحظ — T129.3 · FR-1612 (القرار ق-11)
+
+| المسار | الطلب | الرد |
+|---|---|---|
+| `GET /api/cards/lucky` | الرأس `X-Sa7-Device: <معرّف المتصفح>` (اختياري) | `LuckyState` |
+| `POST /api/cards/lucky/draw` | `{ "deviceId": "<22 حرفاً>" \| null }` | `201 { "result": { "ok": true, "card": { "code", "wonAt" } }, "state": LuckyState }`، أو `200 { "result": { "ok": false, "reason", "earlier", "againAt" }, "state" }` |
+
+`LuckyState` حين لا تُعرض الساعة (الزر العام أو ساعة الحظ موقوفان، أو لا فئة، أو فئتها محذوفة أو مؤرشفة): `{ "status": "hidden", "now" }` لا غير. وإلا:
+
+```json
+{
+  "status": "waiting",
+  "now": "2026-12-07T15:00:00Z",
+  "startAt": "2026-12-07T18:00:00Z", "endAt": "2026-12-07T19:00:00Z", "start": "21:00",
+  "count": 20, "given": 0, "remaining": 0, "endedBy": null,
+  "previous": null,
+  "mine": null, "againAt": null
+}
+```
+
+- `status`: `waiting` (العدّاد إلى `startAt`)، `open` (يُسحب الآن؛ `remaining` ما بقي)، `ended` (الساعة جارية ولم يبق ما يُسحب؛ `endedBy` = `sold_out` أو `daily_cap`).
+- `now` وقت السيرفر: العدّاد يُحسب منه لا من ساعة الجوال (ق-11.37). `startAt` و`endAt` للساعة الجارية أو التالية. `start` الموعد كما وضعه المالك (`HH:MM` بتوقيت اليمن).
+- `previous`: في `waiting`، ساعة اليوم التي انتهت اليوم وكم صرفت.
+- `mine`: `{ "code", "method", "wonAt" }` كرت هذا الشخص إن كان له كرت يمنعه من غيره (`code: null`: صُرف كرت لهذا العنوان لا لهذا الجوال، ق-11.12). `againAt` متى يحق له كرت جديد حين يسري منع التكرار.
+- `reason` عند الرفض: `not_open`، `repeat` (ومعه `earlier` بشكل `mine` و`againAt`)، `quota`، `empty`، `daily_cap`، `closed` (ق-11.38).
+- **الأخطاء:** `422 VALIDATION` لجسم خاطئ، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 سحباً في الدقيقة للعنوان. معرّف لا يطابق الصيغة في الرأس يُهمل ولا يُفشل القراءة.
+- رقم الكرت لا يمرّ في عنوان ولا يُكتب في سجل (ق-11.24).
+
 ---
 
 ## 4. الأذونات الموقّعة (FR-203، T039)
@@ -1471,6 +1499,8 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 }
 ```
 
+**`lucky`** *(T129.3)*: `{ "settings": { "enabled", "start", "count", "minutes", "poolId" }, "pool": { "id", "name", "available", "archived" } | null, "problem": "system_off" | "off" | "no_pool" | "pool_gone" | "pool_archived" | null, "state": LuckyState (§3.12، بلا كرت أحد), "window": { "startAt", "endAt", "open" } }`. `problem` سبب إخفاء الساعة عن المشتركين؛ `window` الساعة كما ستجري لو عُرضت.
+
 `today` يوم اليمن. `available` ما في الفئات غير المؤرشفة؛ `reserved` ما حُجز لمباريات من فئة مع الكروت الخاصة التي لم تُصرف؛ `wonToday` و`wonTotal` من كل الطرق (ق-11.29). الفئات بترتيب المدير، والمؤرشفة آخراً.
 
 #### الفئات
@@ -1592,3 +1622,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `/api/admin/nas-folders`، `/api/admin/nas-folders/scan`، `/api/admin/nas-folders/{id}` | T121 (القرار ق-02) | FR-1606 |
 | `/api/admin/nas-folders/{id}/link`، `/api/admin/nas-folders/sync`، `/api/admin/nas-folders/sync-folder`، `/api/admin/nas-folders/browse`، `/api/admin/nas-folders/ops/{id}` | T124 (القرار ق-05) | FR-1607 |
 | `/api/admin/cards`، `/api/admin/cards/pools`، `/api/admin/cards/upload`، `/api/admin/cards/batches`، `/api/admin/cards/wins`، `/api/admin/cards/find` | T129.1 (القرار ق-11) | FR-1612 |
+| `GET /api/cards/lucky`، `POST /api/cards/lucky/draw`، و`lucky` في `GET /api/admin/cards` | T129.3 (القرار ق-11) | FR-1612 |

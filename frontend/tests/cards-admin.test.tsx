@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BODY_MAX_BYTES, bodyBytes, decodeCards, everyDays, FILE_READ_MAX, rulesText, sendable, type Batch, type CardInfo, type CardSettings, type Pool, type UploadResult, type WinRow } from '../src/admin/Cards';
+import { BODY_MAX_BYTES, bodyBytes, decodeCards, everyDays, FILE_READ_MAX, luckyNowText, luckyProblemText, luckyRule, luckyStockText, rulesText, sendable, type Batch, type CardInfo, type CardSettings, type LuckyAdmin, type LuckySettings, type Pool, type UploadResult, type WinRow } from '../src/admin/Cards';
 import { ADMIN_PAGES } from '../src/admin/nav';
 import { routes } from '../src/app/router';
 import { makeQueryClient } from '../src/lib/queryClient';
@@ -32,6 +32,9 @@ let settings: CardSettings;
 let totals: { available: number; reserved: number; wonToday: number; wonTotal: number };
 let batches: Batch[];
 let wins: { items: WinRow[]; total: number };
+let luckySettings: LuckySettings;
+/** The hour's state as the backend computes it: the tests that care set it. */
+let luckyExtra: Partial<LuckyAdmin>;
 /** Answers for one route, for the tests that want something other than the fake backend's own. */
 let override: (c: Call) => Response | null;
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
@@ -41,11 +44,24 @@ function backend(c: Call): Response {
   const path = c.url.split('?')[0] as string;
   const body = (c.body ?? {}) as Record<string, unknown>;
   if (path === '/api/admin/me') return json({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 0 } });
-  if (path === '/api/admin/cards') return json({ today: '2026-12-07', totals, pools, settings });
+  if (path === '/api/admin/cards') {
+    const p = pools.find((x) => x.id === luckySettings.poolId);
+    const lucky: LuckyAdmin = {
+      settings: luckySettings,
+      pool: p ? { id: p.id, name: p.name, available: p.available, archived: p.archived } : null,
+      problem: !settings.enabled ? 'system_off' : !luckySettings.enabled ? 'off' : luckySettings.poolId === null ? 'no_pool' : !p ? 'pool_gone' : p.archived ? 'pool_archived' : null,
+      state: { status: 'hidden', now: '2026-12-07T15:00:00Z' },
+      window: { startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', open: false },
+      ...luckyExtra,
+    };
+    return json({ today: '2026-12-07', totals, pools, settings, lucky });
+  }
   if (path === '/api/admin/settings' && c.method === 'PUT') {
     const ch = body.changes as Record<string, unknown>;
     const map: Record<string, keyof CardSettings> = { 'cards.enabled': 'enabled', 'cards.daily_cap': 'dailyCap', 'cards.repeat_block': 'repeatBlock', 'cards.repeat_days': 'repeatDays', 'cards.repeat_by': 'repeatBy' };
-    settings = { ...settings, ...Object.fromEntries(Object.entries(ch).map(([k, v]) => [map[k], v])) };
+    const lucky: Record<string, keyof LuckySettings> = { 'cards.lucky.enabled': 'enabled', 'cards.lucky.start': 'start', 'cards.lucky.count': 'count', 'cards.lucky.minutes': 'minutes', 'cards.lucky.pool': 'poolId' };
+    settings = { ...settings, ...Object.fromEntries(Object.entries(ch).filter(([k]) => map[k]).map(([k, v]) => [map[k], v])) };
+    luckySettings = { ...luckySettings, ...Object.fromEntries(Object.entries(ch).filter(([k]) => lucky[k]).map(([k, v]) => [lucky[k], v])) };
     return json({ applied: Object.keys(ch), reloaded: false, values: {} });
   }
   if (path === '/api/admin/cards/pools' && c.method === 'POST') {
@@ -102,6 +118,8 @@ beforeEach(() => {
   totals = { available: 0, reserved: 0, wonToday: 0, wonTotal: 0 };
   batches = [];
   wins = { items: [], total: 0 };
+  luckySettings = { enabled: false, start: '21:00', count: 20, minutes: 60, poolId: null };
+  luckyExtra = {};
   override = () => null;
   vi.stubGlobal(
     'fetch',
@@ -157,7 +175,7 @@ describe('the page and its place in /admin', () => {
     expect(ADMIN_PAGES.find((p) => p.path === 'cards')).toMatchObject({ label: 'الكروت المجانية', task: 'T129' });
     const router = await open();
     expect(within(tabs()).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([
-      ['نظرة عامة', 'true'], ['الفئات والرفع', 'false'], ['الإعدادات', 'false'], ['سجل الفائزين', 'false'],
+      ['نظرة عامة', 'true'], ['الفئات والرفع', 'false'], ['طرق التوزيع', 'false'], ['الإعدادات', 'false'], ['سجل الفائزين', 'false'],
     ]);
     goTo('الإعدادات');
     expect(router.state.location.search).toBe('?tab=settings');
@@ -191,10 +209,11 @@ describe('the one switch', () => {
     expect(sw.getAttribute('aria-checked')).toBe('false');
     expect(screen.getByRole('heading', { name: 'نظام الكروت المجانية: موقوف' })).toBeTruthy();
     expect(screen.getByText(/وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت/)).toBeTruthy();
-    expect(screen.getByText(/لا يُصرف كرت ولو كان الزر مفتوحاً/)).toBeTruthy();
+    expect(screen.getByText(/ساعة الحظ جاهزة؛ الكنز المخفي وتوقّع المباراة يُضافان في الأجزاء التالية/)).toBeTruthy();
     fireEvent.click(sw);
     await screen.findByRole('heading', { name: 'نظام الكروت المجانية: يعمل' });
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(/الزر العام مفتوح: تعمل كل طريقة توزيع شغّلتها في «طرق التوزيع»/)).toBeTruthy();
     expect(sent('PUT', '/api/admin/settings').map((c) => c.body)).toEqual([{ changes: { 'cards.enabled': true } }]);
     fireEvent.click(screen.getByRole('switch'));
     await screen.findByRole('heading', { name: 'نظام الكروت المجانية: موقوف' });
@@ -531,6 +550,158 @@ describe('سجل الدفعات', () => {
     fireEvent.click(within(rows[0] as HTMLElement).getByRole('button', { name: 'نعم، استردّها' }));
     await waitFor(() => expect(within(log).getAllByRole('row')[1]?.textContent).toContain('استُردّ 3'));
     expect(sent('DELETE', '/api/admin/cards/batches/2/available')).toHaveLength(1);
+  });
+});
+
+describe('طرق التوزيع: ساعة الحظ', () => {
+  const lucky = (more: Partial<LuckyAdmin> = {}): LuckyAdmin => ({
+    settings: { enabled: true, start: '21:00', count: 20, minutes: 60, poolId: 1 },
+    pool: { id: 1, name: 'عادي 200', available: 300, archived: false },
+    problem: null,
+    state: { status: 'waiting', now: '2026-12-07T15:00:00Z', startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', given: 0, remaining: 0, count: 20, endedBy: null, previous: null },
+    window: { startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', open: false },
+    ...more,
+  });
+
+  it('the words: why subscribers do not see it, what is wrong with its pool, how it stands now, its line in the overview', () => {
+    expect(luckyProblemText(lucky())).toBeNull();
+    expect(luckyProblemText(lucky({ problem: 'system_off' }))).toBe('الزر العام موقوف: لا يرى المشتركون ساعة الحظ حتى تشغّله من أعلى الصفحة.');
+    expect(luckyProblemText(lucky({ problem: 'off' }))).toBe('ساعة الحظ موقوفة: لا يراها المشتركون.');
+    expect(luckyProblemText(lucky({ problem: 'no_pool', pool: null }))).toBe('اختر الفئة التي تُسحب منها الكروت: بلا فئة لا يراها المشتركون.');
+    expect(luckyProblemText(lucky({ problem: 'pool_gone', pool: null }))).toBe('الفئة المختارة حُذفت: اختر غيرها.');
+    expect(luckyProblemText(lucky({ problem: 'pool_archived', pool: { id: 1, name: 'قديمة', available: 3, archived: true } }))).toBe('الفئة «قديمة» مؤرشفة: أعدها من الأرشيف أو اختر غيرها.');
+
+    expect(luckyStockText(lucky())).toBeNull();
+    expect(luckyStockText(lucky({ pool: { id: 1, name: 'عادي 200', available: 0, archived: false } }))).toBe('الفئة «عادي 200» فارغة: ستظهر الساعة للمشتركين ثم «نفدت الكروت». ارفع إليها كروتاً.');
+    expect(luckyStockText(lucky({ pool: { id: 1, name: 'عادي 200', available: 7, archived: false } }))).toBe('في الفئة «عادي 200» 7 كروت فقط، أقل من عدد الساعة (20).');
+    expect(luckyStockText(lucky({ pool: { id: 1, name: 'عادي 200', available: 20, archived: false } }))).toBeNull();
+    // a hidden hour is not also told about its pool
+    expect(luckyStockText(lucky({ problem: 'off', pool: { id: 1, name: 'عادي 200', available: 0, archived: false } }))).toBeNull();
+
+    expect(luckyNowText(lucky())).toBe('تفتح اليوم 9:00 م.');
+    expect(luckyNowText(lucky({ state: { status: 'open', now: '2026-12-07T18:10:00Z', startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', given: 7, remaining: 13, count: 20, endedBy: null, previous: null } }))).toBe('مفتوحة الآن: صُرف 7 من 20، وتنتهي اليوم 10:00 م.');
+    expect(luckyNowText(lucky({ state: { status: 'ended', now: '2026-12-07T18:10:00Z', startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', given: 20, remaining: 0, count: 20, endedBy: 'sold_out', previous: null } }))).toBe('انتهت كروت هذه الساعة (نفدت): صُرف 20 من 20.');
+    expect(luckyNowText(lucky({ state: { status: 'ended', now: '2026-12-07T18:10:00Z', startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', given: 4, remaining: 0, count: 20, endedBy: 'daily_cap', previous: null } }))).toBe('انتهت كروت هذه الساعة (بلغ السقف اليومي): صُرف 4 من 20.');
+    expect(luckyNowText(lucky({ state: { status: 'waiting', now: '2026-12-07T20:00:00Z', startAt: '2026-12-08T18:00:00Z', endAt: '2026-12-08T19:00:00Z', given: 0, remaining: 0, count: 20, endedBy: null, previous: { startAt: '2026-12-07T18:00:00Z', given: 20 } } }))).toBe('ساعة اليوم انتهت وصُرف فيها 20. تفتح غداً 9:00 م.');
+    expect(luckyNowText(lucky({ problem: 'off', state: { status: 'hidden', now: '2026-12-07T15:00:00Z' } }))).toBe('لو كانت تعمل: تفتح اليوم 9:00 م.');
+    expect(luckyNowText(lucky({ problem: 'off', state: { status: 'hidden', now: '2026-12-07T18:10:00Z' }, window: { startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', open: true } }))).toBe('لو كانت تعمل: مفتوحة الآن حتى اليوم 10:00 م.');
+
+    expect(luckyRule(lucky())).toBe('ساعة الحظ: كل يوم 9:00 م لمدة 60 دقيقة، 20 كرتاً من «عادي 200».');
+    expect(luckyRule(lucky({ settings: { enabled: true, start: '08:30', count: 3, minutes: 5, poolId: null }, pool: null }))).toBe('ساعة الحظ: كل يوم 8:30 ص لمدة 5 دقائق، 3 كروت، بلا فئة.');
+    expect(luckyRule(lucky({ settings: { enabled: false, start: '21:00', count: 20, minutes: 60, poolId: 1 } }))).toBe('ساعة الحظ: موقوفة.');
+  });
+
+  it('the overview says the hour\'s rule first', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 })];
+    luckySettings = { enabled: true, start: '21:00', count: 20, minutes: 60, poolId: 1 };
+    await open();
+    const rules = screen.getByRole('region', { name: 'القواعد العامة' });
+    expect(within(rules).getAllByRole('paragraph').map((p) => p.textContent)[0]).toBe('ساعة الحظ: كل يوم 9:00 م لمدة 60 دقيقة، 20 كرتاً من «عادي 200».');
+  });
+
+  it('a new server: off, no pool, the warnings, and nothing to save until something changes', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 }), pool(2, 'قديمة', { archived: true })];
+    await open('/admin/cards?tab=methods');
+    const form = screen.getByRole('form', { name: 'ساعة الحظ' });
+    expect((within(form).getByRole('checkbox', { name: 'تشغيل ساعة الحظ' }) as HTMLInputElement).checked).toBe(false);
+    expect((within(form).getByLabelText('موعد البدء (بتوقيت اليمن)') as HTMLInputElement).value).toBe('21:00');
+    expect((within(form).getByLabelText('المدة بالدقائق') as HTMLInputElement).value).toBe('60');
+    expect((within(form).getByLabelText('عدد الكروت في الساعة') as HTMLInputElement).value).toBe('20');
+    // the archived pool is not offered; "choose" is, while nothing is chosen
+    expect(within(within(form).getByLabelText('الفئة التي تُسحب منها')).getAllByRole('option').map((o) => o.textContent)).toEqual(['اختر الفئة', 'عادي 200 (300 متاح)']);
+    expect(within(form).getByText('الزر العام موقوف: لا يرى المشتركون ساعة الحظ حتى تشغّله من أعلى الصفحة.')).toBeTruthy();
+    expect(within(form).getByRole('status', { name: 'حال ساعة الحظ' }).textContent).toBe('لو كانت تعمل: تفتح اليوم 9:00 م.');
+    expect((within(form).getByRole('button', { name: 'حفظ ساعة الحظ' }) as HTMLButtonElement).disabled).toBe(true);
+    // the other two ways say they come later
+    expect(within(screen.getByRole('region', { name: 'الكنز المخفي' })).getByText(/يُضاف في الجزء التالي/)).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'توقّع المباراة' })).getByText(/يُضاف في جزء لاحق/)).toBeTruthy();
+  });
+
+  it('turned on with a time, minutes, count and pool: only what changed is sent; the form then starts from what is saved', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 }), pool(2, 'مميز 500', { available: 40 })];
+    settings = { ...DEFAULTS, enabled: true };
+    await open('/admin/cards?tab=methods');
+    const form = () => screen.getByRole('form', { name: 'ساعة الحظ' });
+    fireEvent.click(within(form()).getByRole('checkbox', { name: 'تشغيل ساعة الحظ' }));
+    fireEvent.change(within(form()).getByLabelText('موعد البدء (بتوقيت اليمن)'), { target: { value: '22:30' } });
+    fireEvent.change(within(form()).getByLabelText('عدد الكروت في الساعة'), { target: { value: '10' } });
+    fireEvent.change(within(form()).getByLabelText('الفئة التي تُسحب منها'), { target: { value: '2' } });
+    fireEvent.click(within(form()).getByRole('button', { name: 'حفظ ساعة الحظ' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/settings')).toHaveLength(1));
+    expect(sent('PUT', '/api/admin/settings')[0]?.body).toEqual({ changes: { 'cards.lucky.enabled': true, 'cards.lucky.start': '22:30', 'cards.lucky.count': 10, 'cards.lucky.pool': 2 } });
+    await waitFor(() => expect((within(form()).getByLabelText('الفئة التي تُسحب منها') as HTMLSelectElement).value).toBe('2'));
+    // saved: nothing more to send, and no "choose" any more
+    expect((within(form()).getByRole('button', { name: 'حفظ ساعة الحظ' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(within(form()).getByLabelText('الفئة التي تُسحب منها')).queryByRole('option', { name: 'اختر الفئة' })).toBeNull();
+    goTo('نظرة عامة');
+    await screen.findByText('ساعة الحظ: كل يوم 10:30 م لمدة 60 دقيقة، 10 كروت من «مميز 500».');
+  });
+
+  it('settings saved elsewhere (another window of the panel) reach the form when the page reads again', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 })];
+    await open('/admin/cards?tab=methods');
+    expect((screen.getByLabelText('عدد الكروت في الساعة') as HTMLInputElement).value).toBe('20');
+    luckySettings = { ...luckySettings, count: 7, start: '22:15' };
+    // the switch above the tabs reads the page again after its save
+    fireEvent.click(screen.getByRole('switch'));
+    await waitFor(() => expect((screen.getByLabelText('عدد الكروت في الساعة') as HTMLInputElement).value).toBe('7'));
+    expect((screen.getByLabelText('موعد البدء (بتوقيت اليمن)') as HTMLInputElement).value).toBe('22:15');
+  });
+
+  it('wrong numbers are said beside the form and nothing is sent', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 })];
+    await open('/admin/cards?tab=methods');
+    const form = screen.getByRole('form', { name: 'ساعة الحظ' });
+    for (const [label, value, words] of [
+      ['المدة بالدقائق', '4', 'المدة عدد صحيح من 5 إلى 720 دقيقة.'], ['المدة بالدقائق', '721', 'المدة عدد صحيح من 5 إلى 720 دقيقة.'],
+      ['عدد الكروت في الساعة', '0', 'العدد صحيح من 1 إلى 10,000.'], ['عدد الكروت في الساعة', '10001', 'العدد صحيح من 1 إلى 10,000.'], ['عدد الكروت في الساعة', '2.5', 'العدد صحيح من 1 إلى 10,000.'],
+      ['موعد البدء (بتوقيت اليمن)', '', 'اكتب الموعد ساعةً ودقيقة.'],
+    ] as const) {
+      const box = within(form).getByLabelText(label) as HTMLInputElement;
+      const before = box.value;
+      fireEvent.change(box, { target: { value } });
+      expect(within(form).getByText(words), `${label} = ${value}`).toBeTruthy();
+      expect((within(form).getByRole('button', { name: 'حفظ ساعة الحظ' }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.change(box, { target: { value: before } });
+    }
+    for (const [label, value] of [['المدة بالدقائق', '5'], ['المدة بالدقائق', '720'], ['عدد الكروت في الساعة', '1'], ['عدد الكروت في الساعة', '10000']] as const) {
+      fireEvent.change(within(form).getByLabelText(label), { target: { value } });
+      expect(within(form).queryAllByRole('alert'), `${label} = ${value}`).toEqual([]);
+    }
+    expect(sent('PUT', '/api/admin/settings')).toEqual([]);
+  });
+
+  it('its pool archived since: still offered as it is, with the warning; another one can be chosen', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 }), pool(2, 'قديمة', { archived: true, available: 4 })];
+    settings = { ...DEFAULTS, enabled: true };
+    luckySettings = { enabled: true, start: '21:00', count: 20, minutes: 60, poolId: 2 };
+    await open('/admin/cards?tab=methods');
+    const form = screen.getByRole('form', { name: 'ساعة الحظ' });
+    expect(within(form).getByText('الفئة «قديمة» مؤرشفة: أعدها من الأرشيف أو اختر غيرها.')).toBeTruthy();
+    expect(within(within(form).getByLabelText('الفئة التي تُسحب منها')).getAllByRole('option').map((o) => o.textContent)).toEqual(['عادي 200 (300 متاح)', 'قديمة (4 متاح) · مؤرشفة']);
+    fireEvent.change(within(form).getByLabelText('الفئة التي تُسحب منها'), { target: { value: '1' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ ساعة الحظ' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/settings').at(-1)?.body).toEqual({ changes: { 'cards.lucky.pool': 1 } }));
+  });
+
+  it('its pool deleted since: said, and "choose" stands where it was', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 })];
+    settings = { ...DEFAULTS, enabled: true };
+    luckySettings = { enabled: true, start: '21:00', count: 20, minutes: 60, poolId: 9 };
+    await open('/admin/cards?tab=methods');
+    const form = screen.getByRole('form', { name: 'ساعة الحظ' });
+    expect(within(form).getByText('الفئة المختارة حُذفت: اختر غيرها.')).toBeTruthy();
+    expect((within(form).getByLabelText('الفئة التي تُسحب منها') as HTMLSelectElement).value).toBe('');
+  });
+
+  it('a value the backend refuses is said, with its key', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 })];
+    override = (c) => (c.method === 'PUT' && c.url === '/api/admin/settings' ? refuse(422, 'VALIDATION', 'تحقق من القيم المدخلة.', { 'cards.lucky.count': 'a whole number from 1 to 10000' }) : null);
+    await open('/admin/cards?tab=methods');
+    const form = screen.getByRole('form', { name: 'ساعة الحظ' });
+    fireEvent.change(within(form).getByLabelText('عدد الكروت في الساعة'), { target: { value: '30' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ ساعة الحظ' }));
+    expect((await within(form).findByRole('alert')).textContent).toBe('القيمة مرفوضة (cards.lucky.count): a whole number from 1 to 10000');
   });
 });
 

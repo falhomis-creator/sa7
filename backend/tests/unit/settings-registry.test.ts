@@ -13,6 +13,7 @@ import { SyncScheduler } from '../../src/jellyfin/schedule.js';
 import { readDownloadSettings } from '../../src/downloads/rate.js';
 import { readWatchSettings } from '../../src/nas/watch.js';
 import { readCardSettings } from '../../src/cards/settings.js';
+import { readLuckySettings } from '../../src/cards/lucky.js';
 import { readRateSettings } from '../../src/playback/rate.js';
 import { crossCheck, REGISTRY, SETTINGS } from '../../src/settings/registry.js';
 import { readStreamPolicy } from '../../src/stream/authorize.js';
@@ -103,6 +104,12 @@ describe('the readers take what the registry lets through, and nothing else', ()
     'cards.repeat_block': (db) => readCardSettings(db).repeatBlock,
     'cards.repeat_days': (db) => readCardSettings(db).repeatDays,
     'cards.repeat_by': (db) => readCardSettings(db).repeatBy,
+    // T129.3: the lucky hour
+    'cards.lucky.enabled': (db) => readLuckySettings(db).enabled,
+    'cards.lucky.start': (db) => readLuckySettings(db).start,
+    'cards.lucky.count': (db) => readLuckySettings(db).count,
+    'cards.lucky.minutes': (db) => readLuckySettings(db).minutes,
+    'cards.lucky.pool': (db) => readLuckySettings(db).poolId,
   };
   const candidates = (key: string): unknown[] => {
     const d = REGISTRY.get(key);
@@ -111,6 +118,8 @@ describe('the readers take what the registry lets through, and nothing else', ()
     if (key === 'dl.rate_mode') base.push('fixed', 'ratio', 'inherit', 'Fixed', '');
     if (key === 'cards.repeat_by') base.push('either', 'device', 'ip', 'Device', '');
     if (key === 'cards.daily_cap') base.push(100000, 100001, 99999.5);
+    if (key === 'cards.lucky.start') base.push('21:00', '00:00', '23:59', '9:00', '21:60', ' 21:00', '21:00:00');
+    if (key === 'cards.lucky.pool') base.push(3, 999_999_999, 1_000_000_000, 2.5, '3');
     if (key === 'dl.rate_mbps' || key === 'dl.ratio_max_mbps') base.push(0.1, 0.05, 0.3, 99.9, 99.95, 12.34);
     if (key === 'maintenance.message') base.push('نعود قريباً', 'سطر\nثانٍ', 'م'.repeat(300), 'م'.repeat(301), '  ', 'tab\tx');
     if (key === 'stream.blocked_agents') base.push(['wget', 'aria2'], ['x'], ['a'.repeat(60)], ['a'.repeat(61)], Array.from({ length: 200 }, (_, i) => `agent${i}`), Array.from({ length: 201 }, (_, i) => `agent${i}`));

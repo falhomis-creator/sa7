@@ -1,0 +1,151 @@
+// T129.3 — The subscriber's routes of the lucky hour (contract 3.12; decisions ق-11.24, ق-11.34,
+// ق-11.37, ق-11.38): through the real app, as nginx passes them on.
+
+import { Writable } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setPassword } from '../../src/admin/auth.js';
+import { buildApp } from '../../src/app.js';
+import { openDatabase, type Db } from '../../src/db/db.js';
+import { migrate } from '../../src/db/migrate.js';
+import { RATE_DEFAULTS } from '../../src/playback/rate.js';
+import { DEFAULT_BLOCKED_AGENTS, type StreamPolicy } from '../../src/stream/authorize.js';
+
+// 21:00 in Yemen on 7 December
+const OPEN_MS = Date.parse('2026-12-07T18:00:00Z');
+const PW = 'كلمة-سر-طويلة 2026';
+const ANDROID = 'Mozilla/5.0 (Linux; Android 14; SM-A546E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36';
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+const dev = (n: number) => `device${String(n).padStart(16, '0')}`;
+
+let db: Db;
+let app: ReturnType<typeof buildApp>;
+let clock: number;
+let policy: StreamPolicy;
+let logged: string;
+
+function set(key: string, value: unknown): void {
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
+}
+beforeEach(() => {
+  db = openDatabase(':memory:');
+  migrate(db);
+  setPassword(db, 'fares', PW, OPEN_MS);
+  clock = OPEN_MS + 30_000;
+  logged = '';
+  policy = { rate: { ...RATE_DEFAULTS }, blockedAgents: [...DEFAULT_BLOCKED_AGENTS], maintenance: false, remuxMax: 10 };
+  db.raw.exec(`INSERT INTO card_pools (id, name, created_at) VALUES (1, 'عادي 200', 1);
+    INSERT INTO card_batches (id, pool_id, lines, added, duplicates, invalid, created_at) VALUES (1, 1, 5, 5, 0, 0, 1);
+    INSERT INTO cards (code, pool_id, batch_id) VALUES ('SECRET-01', 1, 1), ('SECRET-02', 1, 1), ('SECRET-03', 1, 1), ('SECRET-04', 1, 1), ('SECRET-05', 1, 1);`);
+  for (const [k, v] of [['cards.enabled', true], ['cards.lucky.enabled', true], ['cards.lucky.pool', 1], ['cards.lucky.count', 3]] as const) set(k, v);
+  const stream = new Writable({ write: (chunk: Buffer, _enc, done) => ((logged += chunk.toString()), done()) });
+  app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock }, stream: { now: () => clock, policy: () => policy }, logger: { level: 'debug', stream } });
+});
+afterEach(async () => {
+  await app.close();
+  db.close();
+});
+
+/** A phone, through nginx: the connection from 127.0.0.1, its address in X-Real-IP. */
+const look = (ip: string, device?: string, ua = ANDROID) => app.inject({ method: 'GET', url: '/api/cards/lucky', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ua, ...(device === undefined ? {} : { 'x-sa7-device': device }) } });
+const draw = (ip: string, body: unknown, ua = ANDROID) => app.inject({ method: 'POST', url: '/api/cards/lucky/draw', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ua }, payload: body as object });
+
+describe('GET /api/cards/lucky', () => {
+  it('hidden while the system is off: the server\'s time and nothing else, never cached', async () => {
+    set('cards.enabled', false);
+    const r = await look('10.9.1.3');
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ status: 'hidden', now: '2026-12-07T18:00:30Z' });
+    expect(r.headers['cache-control']).toBe('no-store');
+  });
+
+  it('open: the hour as it stands; this phone\'s card when it has one, known by the id in X-Sa7-Device', async () => {
+    expect((await look('10.9.1.3', dev(1))).json()).toMatchObject({ status: 'open', count: 3, given: 0, remaining: 3, mine: null });
+    expect((await draw('10.9.1.3', { deviceId: dev(1) })).statusCode).toBe(201);
+    // the same phone on another address: its card, by its id
+    expect((await look('10.9.77.3', dev(1))).json()).toMatchObject({ given: 1, remaining: 2, mine: { code: 'SECRET-01', method: 'lucky' } });
+    // no id, another address: nothing; an id in another shape is no id, and the look does not fail for it
+    expect((await look('10.9.78.3')).json()).toMatchObject({ mine: null });
+    const odd = await look('10.9.78.3', 'not an id');
+    expect(odd.statusCode).toBe(200);
+    expect(odd.json()).toMatchObject({ mine: null });
+  });
+
+  it('a header that is not an id is no id: with "the device alone", the phone is known by its address', async () => {
+    set('cards.repeat_by', 'device');
+    expect((await draw('10.9.5.3', {})).statusCode).toBe(201);
+    expect((await look('10.9.5.3', 'not an id')).json()).toMatchObject({ mine: { code: 'SECRET-01' } });
+    expect((await look('10.9.5.3', 'x'.repeat(23))).json()).toMatchObject({ mine: { code: 'SECRET-01' } });
+    // a well-formed id is a phone of its own: not this address's card
+    expect((await look('10.9.5.3', 'x'.repeat(22))).json()).toMatchObject({ mine: null });
+  });
+});
+
+describe('POST /api/cards/lucky/draw', () => {
+  it('201 with the card and the state after it; the winner\'s address and device are written, the card\'s number is not logged', async () => {
+    const r = await draw('10.9.1.3', { deviceId: dev(1) }, IPHONE);
+    expect(r.statusCode).toBe(201);
+    expect(r.json()).toEqual({
+      result: { ok: true, card: { code: 'SECRET-01', wonAt: '2026-12-07T18:00:30Z' } },
+      state: expect.objectContaining({ status: 'open', given: 1, remaining: 2, mine: { code: 'SECRET-01', method: 'lucky', wonAt: '2026-12-07T18:00:30Z' } }),
+    });
+    expect(db.prepare('SELECT method, ip, device_id, device FROM card_wins').all()).toEqual([{ method: 'lucky', ip: '10.9.1.3', device_id: dev(1), device: 'ios' }]);
+    expect(logged).toContain('"method":"lucky","device":"ios","msg":"free card won"');
+    expect(logged).not.toContain('SECRET');
+  });
+
+  it('200 with the reason: again from the same phone, before the hour, after it, sold out', async () => {
+    await draw('10.9.1.3', { deviceId: dev(1) });
+    const again = await draw('10.9.1.3', { deviceId: dev(1) });
+    expect(again.statusCode).toBe(200);
+    expect(again.json().result).toEqual({ ok: false, reason: 'repeat', earlier: { code: 'SECRET-01', method: 'lucky', wonAt: '2026-12-07T18:00:30Z' }, againAt: '2026-12-14T18:00:30Z' });
+    clock = OPEN_MS - 1000;
+    expect((await draw('10.9.5.3', { deviceId: dev(5) })).json()).toMatchObject({ result: { ok: false, reason: 'not_open' }, state: { status: 'waiting' } });
+    clock = OPEN_MS + 3600_000;
+    expect((await draw('10.9.5.3', { deviceId: dev(5) })).json().result).toMatchObject({ ok: false, reason: 'not_open' });
+    clock = OPEN_MS + 60_000;
+    await draw('10.9.2.3', { deviceId: dev(2) });
+    await draw('10.9.3.3', { deviceId: dev(3) });
+    const late = await draw('10.9.4.3', { deviceId: dev(4) });
+    expect(late.json()).toMatchObject({ result: { ok: false, reason: 'quota' }, state: { status: 'ended', endedBy: 'sold_out', remaining: 0 } });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM card_wins').get()).toEqual({ n: 3 });
+  });
+
+  it('a phone with no id is known by its address', async () => {
+    expect((await draw('10.9.1.3', {})).statusCode).toBe(201);
+    expect((await draw('10.9.1.3', { deviceId: null })).json().result).toMatchObject({ ok: false, reason: 'repeat' });
+    expect(db.prepare('SELECT device_id FROM card_wins').all()).toEqual([{ device_id: null }]);
+  });
+
+  it('a body that is not the id: 422, and nothing given', async () => {
+    for (const body of [{ deviceId: 'short' }, { deviceId: 5 }, { deviceId: dev(1), pool: 2 }]) expect((await draw('10.9.1.3', body)).statusCode, JSON.stringify(body)).toBe(422);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM card_wins').get()).toEqual({ n: 0 });
+  });
+});
+
+describe('both', () => {
+  it('maintenance: 503 for the look and the draw', async () => {
+    policy.maintenance = true;
+    expect((await look('10.9.1.3')).statusCode).toBe(503);
+    expect((await draw('10.9.1.3', { deviceId: dev(1) })).statusCode).toBe(503);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM card_wins').get()).toEqual({ n: 0 });
+  });
+
+  it('30 draws a minute per address, 300 looks; past them 429 with Retry-After, and another address is not touched', async () => {
+    for (let i = 0; i < 30; i++) expect((await draw('10.9.1.3', { deviceId: dev(1) })).statusCode).toBeLessThan(300);
+    const over = await draw('10.9.1.3', { deviceId: dev(1) });
+    expect([over.statusCode, over.headers['retry-after']]).toEqual([429, '60']);
+    expect((await draw('10.9.2.3', { deviceId: dev(2) })).statusCode).toBe(201);
+    for (let i = 0; i < 300; i++) expect((await look('10.9.1.3')).statusCode).toBe(200);
+    expect((await look('10.9.1.3')).statusCode).toBe(429);
+    clock += 60_000;
+    expect((await look('10.9.1.3')).statusCode).toBe(200);
+  });
+
+  it('the owner\'s first tab carries the hour, with no card of anyone\'s', async () => {
+    await draw('10.9.1.3', { deviceId: dev(1) });
+    const login = await app.inject({ method: 'POST', url: '/api/admin/login', remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { username: 'fares', password: PW } });
+    const cookie = String(login.headers['set-cookie']).split(';')[0] as string;
+    const r = (await app.inject({ method: 'GET', url: '/api/admin/cards', remoteAddress: '127.0.0.1', headers: { cookie } })).json();
+    expect(r.lucky).toMatchObject({ settings: { enabled: true, start: '21:00', count: 3, minutes: 60, poolId: 1 }, pool: { name: 'عادي 200', available: 4 }, problem: null, state: { status: 'open', given: 1, remaining: 2, mine: null }, window: { open: true } });
+  });
+});

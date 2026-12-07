@@ -22,6 +22,10 @@ vi.mock('../src/components/AnnouncementBar', async (real) => ({ ...(await real<t
 // own (matches-card.test.tsx, with vi.unmock).
 vi.mock('../src/components/MatchesCard', () => ({ MatchesCard: () => null, MATCHES_KEY: ['matches', 'today'] }));
 
+// T129.3: the same for the lucky hour on the home page (/api/cards/lucky); tested on its own
+// (lucky-hour.test.tsx, with vi.unmock).
+vi.mock('../src/components/LuckyHour', () => ({ LuckyHourCard: () => null, LUCKY_KEY: ['cards', 'lucky'] }));
+
 // T105: the same for the most-watched row on the home page (/api/trending); tested on its own
 // (trending.test.tsx, with vi.unmock).
 vi.mock('../src/components/TrendingRow', () => ({ TrendingRow: () => null, TRENDING_KEY: ['trending'], TRENDING_TITLE: 'الأكثر مشاهدة في الشبكة اليوم' }));

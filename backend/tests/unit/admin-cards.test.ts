@@ -68,6 +68,14 @@ describe('the first tab', () => {
       totals: { available: 0, reserved: 0, wonToday: 0, wonTotal: 0 },
       pools: [],
       settings: { enabled: false, dailyCap: 0, repeatBlock: true, repeatDays: 7, repeatBy: 'either' },
+      // T129.3: the lucky hour, off, with no pool, as it would run at 21:00 Yemen time
+      lucky: {
+        settings: { enabled: false, start: '21:00', count: 20, minutes: 60, poolId: null },
+        pool: null,
+        problem: 'system_off',
+        state: { status: 'hidden', now: '2026-12-07T15:00:00Z' },
+        window: { startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', open: false },
+      },
     });
   });
 

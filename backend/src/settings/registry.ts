@@ -123,6 +123,12 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('cards.repeat_block', true, bool),
   def('cards.repeat_days', 7, int(1, 365), { min: 1, max: 365, unit: 'days' }),
   def('cards.repeat_by', 'either', oneOf('either', 'device')),
+  // T129.3: the lucky hour (cards/lucky.ts reads them)
+  def('cards.lucky.enabled', false, bool),
+  def('cards.lucky.start', '21:00', clock),
+  def('cards.lucky.count', 20, int(1, 10000), { min: 1, max: 10000 }),
+  def('cards.lucky.minutes', 60, int(5, 720), { min: 5, max: 720, unit: 'minutes' }),
+  def('cards.lucky.pool', null, int(1, 999_999_999), { min: 1, max: 999_999_999 }),
 ]);
 
 export const REGISTRY: ReadonlyMap<string, SettingDef> = new Map(SETTINGS.map((d) => [d.key, d]));

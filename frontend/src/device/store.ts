@@ -6,6 +6,8 @@
 // made at the first press on "تحميل" and sent with the request for a download link only
 // (deviceId()). It says nothing of what the phone watched; it tells the owner's panel that two
 // downloads are the same phone when its address changed. "امسح بياناتي" removes it with the rest.
+// Since the free cards (decision ق-11.34, T129.3) it is also made at the first look at the lucky
+// hour and sent with it (header X-Sa7-Device) and with a draw (body): one card per phone.
 //
 // T084 adds what "continue watching" and the favourites stand on (FR-501, FR-502, FR-505, FR-506):
 //   - progress: where each film or episode was left, 200 at most (the oldest go first). Less than

@@ -64,7 +64,7 @@ export type ClaimResult =
   | { ok: true; win: Win }
   | { ok: false; reason: Refusal; earlier: Earlier | null; /** When the repeat rule lets this person draw again. */ againAt: number | null };
 
-interface EarlierRow {
+export interface EarlierRow {
   method: WinMethod;
   won_at: number;
   device_id: string | null;
@@ -75,7 +75,7 @@ interface EarlierRow {
  * This person's newest draw since `sinceS`, their own device's before another one's on the same
  * address. `mode` 'device' looks at the device alone; a browser with no id is its address.
  */
-function earlierDraw(db: Db, who: Person, sinceS: number, mode: 'either' | 'device', method: DrawMethod | null): EarlierRow | undefined {
+export function earlierDraw(db: Db, who: Person, sinceS: number, mode: 'either' | 'device', method: DrawMethod | null): EarlierRow | undefined {
   const person = who.deviceId === null ? 'w.ip = ?' : mode === 'either' ? '(w.device_id = ? OR w.ip = ?)' : 'w.device_id = ?';
   const args = who.deviceId === null ? [who.ip] : mode === 'either' ? [who.deviceId, who.ip] : [who.deviceId];
   return db
@@ -92,7 +92,7 @@ function earlierDraw(db: Db, who: Person, sinceS: number, mode: 'either' | 'devi
  * the winner's address (its data was cleared). A device that has cards of its own sees that a card
  * went to this address, not its number.
  */
-function shownAgain(db: Db, who: Person, e: EarlierRow): Earlier {
+export function shownAgain(db: Db, who: Person, e: EarlierRow): Earlier {
   const others = e.device_id !== who.deviceId && db.prepare('SELECT 1 FROM card_wins WHERE device_id = ? LIMIT 1').get(who.deviceId) !== undefined;
   return { method: e.method, wonAt: e.won_at, code: others ? null : e.code };
 }

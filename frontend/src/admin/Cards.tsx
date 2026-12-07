@@ -4,13 +4,15 @@
 //   نظرة عامة        what is free, held for matches, given today and in all; each pool's stock
 //   الفئات والرفع    the pools (name, order, archive), a .txt file of cards looked at first and then
 //                    saved into a pool, and the uploads with a way to take a wrong one back
+//   طرق التوزيع      each way of giving cards out, its switch, its pool and its settings: the lucky
+//                    hour (T129.3); the hidden treasure and the match prediction come with T129.4, T129.5
 //   الإعدادات        the day's cap, and one card per person: on or off, the days, and whether a
 //                    person is the device or the address, or the device alone
 //   سجل الفائزين     who got which card, how, when and from which address; and "where is this card"
 // The one switch of the whole system is above the tabs.
 //
-// The three ways of giving cards out (lucky hour, hidden treasure, match prediction) come with
-// T129.3 to T129.5: until then the switch gives nothing, and the page says so.
+// The lucky hour gives cards since T129.3; the hidden treasure and the match prediction come with
+// T129.4 and T129.5, and the page says so.
 // A card's number is shown left to right, never sent in an address, and the tab is in the address
 // so a reload keeps it.
 
@@ -20,6 +22,7 @@ import { useSearchParams } from 'react-router';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { count, counted, type CountForms } from '../lib/format';
+import { clock12, whenText } from '../lib/cardTime';
 import { copyText } from '../player/external';
 import { ADMIN_KEY, adminApi } from './api';
 
@@ -42,11 +45,28 @@ export interface CardSettings {
   repeatDays: number;
   repeatBy: RepeatBy;
 }
+export interface LuckySettings {
+  enabled: boolean;
+  start: string;
+  count: number;
+  minutes: number;
+  poolId: number | null;
+}
+export type LuckyProblem = 'system_off' | 'off' | 'no_pool' | 'pool_gone' | 'pool_archived';
+export interface LuckyAdmin {
+  settings: LuckySettings;
+  pool: { id: number; name: string; available: number; archived: boolean } | null;
+  problem: LuckyProblem | null;
+  /** The hour as a phone sees it (contract 3.12), with nobody's card. */
+  state: { status: 'hidden'; now: string } | { status: 'waiting' | 'open' | 'ended'; now: string; startAt: string; endAt: string; given: number; remaining: number; count: number; endedBy: 'sold_out' | 'daily_cap' | null; previous: { startAt: string; given: number } | null };
+  window: { startAt: string; endAt: string; open: boolean };
+}
 export interface Overview {
   today: string;
   totals: { available: number; reserved: number; wonToday: number; wonTotal: number };
   pools: Pool[];
   settings: CardSettings;
+  lucky: LuckyAdmin;
 }
 export interface Batch {
   id: number;
@@ -112,6 +132,7 @@ const STATUS: Record<CardInfo['status'], string> = { available: 'متاح، لم
 export const TABS = [
   { value: 'overview', label: 'نظرة عامة' },
   { value: 'pools', label: 'الفئات والرفع' },
+  { value: 'methods', label: 'طرق التوزيع' },
   { value: 'settings', label: 'الإعدادات' },
   { value: 'wins', label: 'سجل الفائزين' },
 ] as const;
@@ -223,7 +244,7 @@ function MainSwitch({ settings }: { settings: CardSettings }) {
         </button>
       </div>
       <p className="text-sm text-muted">
-        {on ? 'الزر العام مفتوح.' : 'وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت.'} طرق التوزيع الثلاث (ساعة الحظ، الكنز المخفي، توقّع المباراة) تُضاف إلى هذه الصفحة في الأجزاء التالية؛ إلى ذلك الحين لا يُصرف كرت ولو كان الزر مفتوحاً. ارفع كروتك ورتّب فئاتك الآن.
+        {on ? 'الزر العام مفتوح: تعمل كل طريقة توزيع شغّلتها في «طرق التوزيع».' : 'وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت، ولو كانت طريقة توزيع مشغّلة.'} ساعة الحظ جاهزة؛ الكنز المخفي وتوقّع المباراة يُضافان في الأجزاء التالية.
       </p>
       {save.isError && <Problem>{said(save.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
     </section>
@@ -311,7 +332,7 @@ function OverviewTab({ data, go }: { data: Overview; go: (tab: Tab) => void }) {
         <h2 id="cards-rules" className="font-medium">
           القواعد العامة
         </h2>
-        {rulesText(data.settings).map((line) => (
+        {[luckyRule(data.lucky), ...rulesText(data.settings)].map((line) => (
           <p key={line} className="text-sm text-muted">
             {line}
           </p>
@@ -711,6 +732,186 @@ function Batches() {
   );
 }
 
+// ---------------------------------------------------------------- طرق التوزيع
+const MINUTES_WORDS: CountForms = { none: '', one: 'دقيقة', two: 'دقيقتين', few: 'دقائق', many: 'دقيقة', unit: 'دقيقة' };
+
+/** Why subscribers do not see the hour, in the owner's words (ق-11.36). */
+export function luckyProblemText(l: LuckyAdmin): string | null {
+  const name = l.pool ? `«${l.pool.name}»` : '';
+  switch (l.problem) {
+    case 'system_off':
+      return 'الزر العام موقوف: لا يرى المشتركون ساعة الحظ حتى تشغّله من أعلى الصفحة.';
+    case 'off':
+      return 'ساعة الحظ موقوفة: لا يراها المشتركون.';
+    case 'no_pool':
+      return 'اختر الفئة التي تُسحب منها الكروت: بلا فئة لا يراها المشتركون.';
+    case 'pool_gone':
+      return 'الفئة المختارة حُذفت: اختر غيرها.';
+    case 'pool_archived':
+      return `الفئة ${name} مؤرشفة: أعدها من الأرشيف أو اختر غيرها.`;
+    default:
+      return null;
+  }
+}
+
+/** What the owner should know of the pool even while the hour is offered. */
+export function luckyStockText(l: LuckyAdmin): string | null {
+  if (l.problem || !l.pool) return null;
+  if (l.pool.available === 0) return `الفئة «${l.pool.name}» فارغة: ستظهر الساعة للمشتركين ثم «نفدت الكروت». ارفع إليها كروتاً.`;
+  if (l.pool.available < l.settings.count) return `في الفئة «${l.pool.name}» ${counted(l.pool.available, CARDS)} فقط، أقل من عدد الساعة (${count(l.settings.count)}).`;
+  return null;
+}
+
+/** The hour as it stands now, in one line. */
+export function luckyNowText(l: LuckyAdmin, nowMs: number = Date.parse(l.state.now)): string {
+  const s = l.state;
+  if (s.status === 'open') return `مفتوحة الآن: صُرف ${count(s.given)} من ${count(s.count)}، وتنتهي ${whenText(s.endAt, nowMs)}.`;
+  if (s.status === 'ended') return `انتهت كروت هذه الساعة (${s.endedBy === 'daily_cap' ? 'بلغ السقف اليومي' : 'نفدت'}): صُرف ${count(s.given)} من ${count(s.count)}.`;
+  if (s.status === 'waiting') return `${s.previous ? `ساعة اليوم انتهت وصُرف فيها ${count(s.previous.given)}. ` : ''}تفتح ${whenText(s.startAt, nowMs)}.`;
+  return `لو كانت تعمل: ${l.window.open ? 'مفتوحة الآن حتى' : 'تفتح'} ${whenText(l.window.open ? l.window.endAt : l.window.startAt, nowMs)}.`;
+}
+
+/** The overview's line for the lucky hour. */
+export function luckyRule(l: LuckyAdmin): string {
+  const s = l.settings;
+  if (!s.enabled) return 'ساعة الحظ: موقوفة.';
+  return `ساعة الحظ: كل يوم ${clock12(s.start)} لمدة ${counted(s.minutes, MINUTES_WORDS)}، ${counted(s.count, CARDS)}${l.pool ? ` من «${l.pool.name}»` : '، بلا فئة'}.`;
+}
+
+function LuckyCard({ lucky, pools }: { lucky: LuckyAdmin; pools: Pool[] }) {
+  const qc = useQueryClient();
+  const s = lucky.settings;
+  const [on, setOn] = useState(s.enabled);
+  const [start, setStart] = useState(s.start);
+  const [minutes, setMinutes] = useState(String(s.minutes));
+  const [cnt, setCnt] = useState(String(s.count));
+  const [pool, setPool] = useState<string>(s.poolId === null ? '' : String(s.poolId));
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [ok, setOk] = useState(false);
+  const ids = { start: useId(), minutes: useId(), count: useId(), pool: useId() };
+
+  const whole = (v: string, min: number, max: number): number | null => (/^\d{1,6}$/.test(v.trim()) && Number(v) >= min && Number(v) <= max ? Number(v) : null);
+  const minutesValue = whole(minutes, 5, 720);
+  const countValue = whole(cnt, 1, 10_000);
+  const startOk = /^([01]\d|2[0-3]):[0-5]\d$/.test(start);
+  const bad = { minutes: minutesValue === null, count: countValue === null, start: !startOk };
+  const changes: Record<string, unknown> = {};
+  if (on !== s.enabled) changes['cards.lucky.enabled'] = on;
+  if (startOk && start !== s.start) changes['cards.lucky.start'] = start;
+  if (minutesValue !== null && minutesValue !== s.minutes) changes['cards.lucky.minutes'] = minutesValue;
+  if (countValue !== null && countValue !== s.count) changes['cards.lucky.count'] = countValue;
+  if (pool !== '' && Number(pool) !== s.poolId) changes['cards.lucky.pool'] = Number(pool);
+  // the pools to choose from: those in use, and the one chosen now even if it was archived since
+  const choices = pools.filter((p) => !p.archived || p.id === s.poolId);
+
+  const save = useMutation({
+    mutationFn: () => adminApi.put('/api/admin/settings', { changes }),
+    onSuccess: () => {
+      setErrors({});
+      setOk(true);
+      void qc.invalidateQueries({ queryKey: KEY });
+    },
+    onError: (e) => {
+      setOk(false);
+      setErrors(e instanceof ApiError && e.details && typeof e.details === 'object' ? (e.details as Record<string, string>) : { '': said(e, 'تعذّر الحفظ، حاول مرة أخرى.') });
+    },
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    setOk(false);
+    if (!bad.minutes && !bad.count && !bad.start && Object.keys(changes).length) save.mutate();
+  };
+  const problem = luckyProblemText(lucky);
+  const stockNote = luckyStockText(lucky);
+
+  return (
+    <form onSubmit={submit} onChange={() => setOk(false)} aria-label="ساعة الحظ" className={`${CARD} space-y-4`}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <h2 className="font-medium">ساعة الحظ</h2>
+        <label className="ms-auto flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} />
+          تشغيل ساعة الحظ
+        </label>
+      </div>
+      <p className="text-sm text-muted">كل يوم في موعدك تظهر للمشتركين في الرئيسية ساعة بعدّاد تنازلي، وعند الصفر «اسحب كرتك الآن» لأسرعهم، حتى ينفد عددها أو تنتهي مدتها.</p>
+      <p role="status" className="text-sm" aria-label="حال ساعة الحظ">
+        {luckyNowText(lucky)}
+      </p>
+      {problem && <p className="text-sm text-warn">{problem}</p>}
+      {stockNote && <p className="text-sm text-warn">{stockNote}</p>}
+
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor={ids.start} className="text-xs text-muted">
+            موعد البدء (بتوقيت اليمن)
+          </label>
+          <input id={ids.start} type="time" value={start} onChange={(e) => setStart(e.target.value)} aria-invalid={bad.start} className={`${INPUT} w-36 max-w-full`} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor={ids.minutes} className="text-xs text-muted">
+            المدة بالدقائق
+          </label>
+          <input id={ids.minutes} inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} aria-invalid={bad.minutes} className={`${INPUT} w-24 max-w-full`} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor={ids.count} className="text-xs text-muted">
+            عدد الكروت في الساعة
+          </label>
+          <input id={ids.count} inputMode="numeric" value={cnt} onChange={(e) => setCnt(e.target.value)} aria-invalid={bad.count} className={`${INPUT} w-24 max-w-full`} />
+        </div>
+        <div className="flex min-w-0 max-w-full flex-col gap-1">
+          <label htmlFor={ids.pool} className="text-xs text-muted">
+            الفئة التي تُسحب منها
+          </label>
+          <select id={ids.pool} value={pool} onChange={(e) => setPool(e.target.value)} className={`${INPUT} max-w-full`}>
+            {s.poolId === null && <option value="">اختر الفئة</option>}
+            {lucky.problem === 'pool_gone' && <option value="">الفئة المختارة حُذفت</option>}
+            {choices.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({count(p.available)} متاح){p.archived ? ' · مؤرشفة' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      {bad.start && <Problem>اكتب الموعد ساعةً ودقيقة.</Problem>}
+      {bad.minutes && <Problem>المدة عدد صحيح من 5 إلى 720 دقيقة.</Problem>}
+      {bad.count && <Problem>العدد صحيح من 1 إلى 10,000.</Problem>}
+      {Object.entries(errors).map(([k, v]) => (
+        <Problem key={k}>{k === '' ? v : `القيمة مرفوضة (${k}): ${v}`}</Problem>
+      ))}
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="submit" disabled={save.isPending || bad.minutes || bad.count || bad.start || Object.keys(changes).length === 0} className={MAIN}>
+          {save.isPending ? 'يُحفظ…' : 'حفظ ساعة الحظ'}
+        </button>
+        {ok && (
+          <span role="status" className="text-sm text-ok">
+            حُفظت. الموعد الجديد يسري من الساعة التالية.
+          </span>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function MethodsTab({ data }: { data: Overview }) {
+  // keyed by what is saved: after a save the form starts again from the stored values
+  const k = JSON.stringify(data.lucky.settings);
+  return (
+    <div className="space-y-4">
+      <LuckyCard key={k} lucky={data.lucky} pools={data.pools} />
+      <section aria-label="الكنز المخفي" className={`${CARD} space-y-1 opacity-75`}>
+        <h2 className="font-medium">الكنز المخفي</h2>
+        <p className="text-sm text-muted">صندوق هدية يظهر للمشترك أثناء التصفح. يُضاف في الجزء التالي.</p>
+      </section>
+      <section aria-label="توقّع المباراة" className={`${CARD} space-y-1 opacity-75`}>
+        <h2 className="font-medium">توقّع المباراة واربح</h2>
+        <p className="text-sm text-muted">التوقع قبل الصافرة والكروت لأصحاب التوقع الصحيح. يُضاف في جزء لاحق.</p>
+      </section>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- الإعدادات
 function SettingsForm({ initial }: { initial: CardSettings }) {
   const qc = useQueryClient();
@@ -1086,6 +1287,7 @@ export default function Cards() {
               <Batches />
             </div>
           )}
+          {tab === 'methods' && <MethodsTab data={q.data} />}
           {tab === 'settings' && <SettingsForm initial={q.data.settings} />}
           {tab === 'wins' && <WinsTab pools={q.data.pools} params={params} change={change} />}
         </>

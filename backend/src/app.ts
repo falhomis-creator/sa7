@@ -48,6 +48,7 @@ import { matchRoutes } from './matches/routes.js';
 import { matchAdminRoutes } from './matches/admin.js';
 import type { RunResult } from './matches/scheduler.js';
 import { cardAdminRoutes } from './cards/admin.js';
+import { cardRoutes } from './cards/routes.js';
 
 export interface AppDeps {
   db: Db;
@@ -191,6 +192,8 @@ export function buildApp(d: AppDeps): FastifyInstance {
   matchAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, ...(d.matches?.refresh ? { refresh: d.matches.refresh } : {}) });
   // ق-11 (T129.1): the owner's side of the free cards: pools, uploads, the winners' log. Nothing for subscribers yet.
   cardAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
+  // T129.3: what a subscriber sees of the free cards (the lucky hour)
+  cardRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
   if (d.nasWatch) adminNasFolderRoutes(app, { now: d.admin?.now ?? d.stream?.now, ...d.nasWatch, db: d.db });
