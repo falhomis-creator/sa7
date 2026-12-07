@@ -45,8 +45,8 @@ describe('layout', () => {
     renderAt('/more');
     const list = (await screen.findByRole('heading', { level: 1, name: 'المزيد' })).nextElementSibling as HTMLElement;
     const lines = [...list.querySelectorAll('li')];
-    // ق-04: the watch history is the second line
-    expect(lines.map((li) => li.querySelector('a')?.getAttribute('href'))).toEqual(['/browse', '/history', '/request', '/get-vlc', '/help']);
+    // ق-04: the watch history is the second line; T129.6: «كروتي» after it
+    expect(lines.map((li) => li.querySelector('a')?.getAttribute('href'))).toEqual(['/browse', '/history', '/my-cards', '/request', '/get-vlc', '/help']);
     expect(list.textContent).not.toMatch(/مركز التحميل|قريباً/);
   });
 

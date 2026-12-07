@@ -278,3 +278,39 @@ describe('the match prediction', () => {
     expect((await send('10.9.2.3', { deviceId: dev(2), roundId: 1, home: 1, away: 0 })).statusCode).toBe(201);
   });
 });
+
+describe('«كروتي» and seen', () => {
+  const mine = (ip: string, device?: string) => app.inject({ method: 'GET', url: '/api/cards/mine', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ANDROID, ...(device === undefined ? {} : { 'x-sa7-device': device }) } });
+  const seen = (ip: string, body: unknown) => app.inject({ method: 'POST', url: '/api/cards/seen', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ANDROID }, payload: body as object });
+
+  it('this phone\'s cards by its id, never cached; shown with the system off; no card number in the log', async () => {
+    expect((await draw('10.9.1.3', { deviceId: dev(1) })).statusCode).toBe(201);
+    set('cards.enabled', false);
+    const r = await mine('10.9.77.3', dev(1));
+    expect(r.statusCode).toBe(200);
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.json()).toEqual({ keepDays: 30, items: [{ id: 1, code: 'SECRET-01', method: 'lucky', match: null, wonAt: '2026-12-07T18:00:30Z', seen: true }] });
+    expect((await mine('10.9.78.3', dev(2))).json().items).toEqual([]);
+    // an id in another shape is no id: no cards, not the address's (ق-11.57)
+    expect((await mine('10.9.1.3', 'not an id')).json().items).toEqual([]);
+    expect(logged).not.toContain('SECRET-01');
+  });
+
+  it('seen: 200 with what was marked; 422 for a body that does not fit; maintenance 503; 30 a minute', async () => {
+    await draw('10.9.1.3', { deviceId: dev(1) });
+    db.prepare('UPDATE card_wins SET seen_at = NULL').run();
+    const r = await seen('10.9.1.3', { deviceId: dev(1), ids: [1] });
+    expect([r.statusCode, r.json()]).toEqual([200, { marked: 1 }]);
+    expect(logged).toContain('free cards seen');
+    expect((await seen('10.9.2.3', { deviceId: dev(2), ids: [1] })).json()).toEqual({ marked: 0 });
+    for (const bad of [{ deviceId: 'x', ids: [1] }, { deviceId: dev(1) }, { deviceId: dev(1), ids: [] }, [1]]) expect((await seen('10.9.3.3', bad)).statusCode, JSON.stringify(bad)).toBe(422);
+    policy.maintenance = true;
+    expect((await mine('10.9.1.3', dev(1))).statusCode).toBe(503);
+    expect((await seen('10.9.1.3', { deviceId: dev(1), ids: [1] })).statusCode).toBe(503);
+    policy.maintenance = false;
+    // on 10.9.1.3: the first one and the one refused for maintenance counted (the others came from other addresses): 28 more
+    for (let i = 0; i < 28; i++) expect((await seen('10.9.1.3', { deviceId: dev(1), ids: [1] })).statusCode).toBe(200);
+    const over = await seen('10.9.1.3', { deviceId: dev(1), ids: [1] });
+    expect([over.statusCode, over.headers['retry-after']]).toEqual([429, '60']);
+  });
+});

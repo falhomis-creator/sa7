@@ -14,6 +14,8 @@
 //   POST /api/cards/predict       { deviceId, roundId, home, away } or { deviceId, roundId, outcome }
 //                                 -> 201 { ok: true, created: true, round } (200 for a change),
 //                                 or 200 { ok: false, reason: closed | locked | gone, round }
+//   GET  /api/cards/mine          T129.6: «كروتي»: this phone's cards and how long they stay
+//   POST /api/cards/seen          { deviceId, ids } -> { marked }: the congratulations panel was shown
 //
 // Who asks: the address nginx saw (lib/clientKey.ts) and the random id the browser keeps
 // (device/store.ts deviceId(), ق-01.1). The id goes in the body of the draw, and in the header
@@ -33,6 +35,7 @@ import { RateLimiter } from '../lib/rateLimit.js';
 import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
 import type { Person } from './claim.js';
 import { luckyDraw, luckyState } from './lucky.js';
+import { markSeen, myCards } from './mine.js';
 import { predict, predictLook } from './predict.js';
 import { TreasureDesk, treasureLook } from './treasure.js';
 
@@ -138,5 +141,24 @@ export function cardRoutes(app: FastifyInstance, d: CardRouteDeps): void {
     const r = predict(d.db, who, pick, nowS());
     if (r.ok) req.log.info({ round: r.round.id, created: r.created, device: who.device }, 'prediction sent');
     return reply.code(r.ok && r.created ? 201 : 200).send(r);
+  });
+
+  // ---------------------------------------------------------------- «كروتي»
+  const seens = new RateLimiter(30, { now });
+
+  app.get('/api/cards/mine', async (req, reply) => {
+    guard(reads, req, reply);
+    return myCards(d.db, person(req, headerId(req)), nowS());
+  });
+
+  app.post('/api/cards/seen', async (req, reply) => {
+    guard(seens, req, reply);
+    const raw = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw new AppError('VALIDATION', { details: { body: '{ deviceId, ids }' } });
+    const { deviceId = null, ...rest } = raw;
+    if (deviceId !== null && (typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId))) throw new AppError('VALIDATION', { details: { deviceId: 'the id this browser keeps, or null' } });
+    const r = markSeen(d.db, person(req, deviceId), rest, nowS());
+    if (r.marked) req.log.info({ marked: r.marked }, 'free cards seen');
+    return r;
   });
 }

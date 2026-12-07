@@ -252,13 +252,15 @@ describe('the line after the kickoff', () => {
   });
 
   it('won: the card in the sheet, with the result and "نسخ الكرت"', async () => {
-    const l = await after(round({ state: 'settled', locksInS: 0, mine, result: { home: 2, away: 1 }, verdict: 'won', card: { code: '48217731', wonAt: '2026-12-07T20:10:00Z' } }));
+    const l = await after(round({ state: 'settled', locksInS: 0, mine, result: { home: 2, away: 1 }, verdict: 'won', card: { id: 12, code: '48217731', wonAt: '2026-12-07T20:10:00Z' } }));
     fireEvent.click(await l.findByRole('button', { name: 'مبروك! أصبت التوقع: اعرض كرتك' }));
     const sheet = within(await screen.findByRole('dialog', { name: 'مبروك! أصبت التوقع' }));
     expect(sheet.getByText('النتيجة: الهلال 2، النصر 1.')).toBeTruthy();
     expect(sheet.getByText('48217731').getAttribute('dir')).toBe('ltr');
     expect(sheet.getByRole('button', { name: 'نسخ الكرت' })).toBeTruthy();
     expect(sheet.queryByRole('button', { name: /أرسل|عدّل/ })).toBeNull();
+    // shown here: seen, so no congratulations panel for it later (T129.6)
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/cards/seen').map((c) => c.body)).toEqual([{ deviceId: readDevice().id, ids: [12] }]));
   });
 });
 

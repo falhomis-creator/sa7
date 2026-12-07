@@ -1,0 +1,331 @@
+// T129.6 — "الكروت المجانية" on the server (decision ق-11; run by verify-cards.ps1).
+//   node deploy\verify\cards.mjs [--port 80]
+//
+// It reads and asks only: it draws no card, opens no box, sends no prediction, changes no setting.
+// What it leaves behind:
+//   - its own admin session (15 minutes), removed at the end
+//   - a few answers that write nothing: a made-up treasure ticket (refused: bad_ticket), a
+//     prediction with a wrong body (422), "seen" for a card that is not the phone's (0 marked), an
+//     upload LOOK (commit: false) of about 1 MB to a pool that does not exist (422), to see nginx
+//     let a whole cards file through
+//
+//   1. the database: migrations 013_free_cards and 014_predictions and the copy before them; the
+//      switches as set; the pools (free, held, given); the matches opened for predictions; the
+//      winners by way, today and in all; and the books balance: every card given has one winner
+//      and every winner a given card; no card held for a match that is closed; a match's own cards
+//      left after it closed (to move or delete)
+//   2. as the owner (127.0.0.1): the cards page's answer, its totals against the database; the
+//      list of predictions; the owner's card routes refused from a phone and without a session;
+//      an upload of a whole file passes nginx
+//   3. as a phone through nginx: the lucky hour, the treasure, the predictions and «كروتي»
+//      answer, never cached; the refusals above
+//   4. no card number in the logs of nginx or of the backend (ق-11.24): the cards given and up to
+//      2000 others, looked for in the last 32 MB of each log; only how many are found is said,
+//      never a number
+// The phones' side is the checklist: deploy/verify/checklist-cards.md.
+// Results also in C:\Sa7Portal\logs\verify\cards.txt and .json.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { NGINX_DIR, ROOT, fail, finish, heading, info, pass, readEnv, warn } from './lib/common.mjs';
+
+function arg(name, def) {
+  const eq = process.argv.find((a) => a.startsWith(`--${name}=`));
+  if (eq) return eq.slice(name.length + 3);
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : def;
+}
+const env = readEnv();
+const port = Number(arg('port', env.SA7_PUBLIC_PORT || 8088));
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  console.error('--port must be a port number');
+  process.exit(2);
+}
+const OUT = path.join(ROOT, 'logs', 'verify');
+const DB = path.join(ROOT, 'data', 'sa7.db');
+const BACKUPS = path.join(ROOT, 'data', 'backups');
+const LOG_DIRS = [path.join(NGINX_DIR, 'logs'), path.join(ROOT, 'logs', 'services')];
+const LOG_TAIL = 32 * 1_048_576;
+const SAMPLE_OTHERS = 2000;
+const CHROME = 'Mozilla/5.0 (Linux; Android 14; SM-A546E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+/** A device id of this script: never one of a subscriber (it is not 22 random characters of a phone). */
+const MY_DEVICE = 'sa7verifycards00000000';
+const DEFAULTS = {
+  'cards.enabled': false,
+  'cards.daily_cap': 0,
+  'cards.repeat_block': true,
+  'cards.repeat_days': 7,
+  'cards.repeat_by': 'either',
+  'cards.lucky.enabled': false,
+  'cards.lucky.start': '21:00',
+  'cards.lucky.count': 20,
+  'cards.lucky.minutes': 60,
+  'cards.lucky.pool': null,
+  'cards.treasure.enabled': false,
+  'cards.treasure.pages': 5,
+  'cards.treasure.seconds': 120,
+  'cards.treasure.chance': 20,
+  'cards.treasure.daily': 0,
+  'cards.treasure.pool': null,
+  'cards.predict.enabled': false,
+};
+const lans = Object.values(os.networkInterfaces())
+  .flat()
+  .filter((a) => a && a.family === 'IPv4' && !a.internal)
+  .map((a) => a.address);
+const lan = lans.find((a) => a.startsWith('192.168.76.')) ?? lans[0] ?? null;
+/** As a phone (the server's LAN address) and as the owner on the server (127.0.0.1). */
+const phone = lan ? `http://${lan}${port === 80 ? '' : `:${port}`}` : null;
+const owner = `http://127.0.0.1:${port}`;
+
+async function req(url, { method = 'GET', body, headers = {}, timeoutMs = 20000 } = {}) {
+  const res = await fetch(url, {
+    method,
+    headers: { 'User-Agent': CHROME, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const buf = Buffer.from(await res.arrayBuffer());
+  let json = null;
+  try {
+    json = buf.length ? JSON.parse(buf.toString('utf8')) : null;
+  } catch {
+    // not JSON
+  }
+  return { status: res.status, headers: res.headers, json };
+}
+const nowS = () => Math.floor(Date.now() / 1000);
+const yemenDay = (s) => new Date((s + 3 * 3600) * 1000).toISOString().slice(0, 10);
+
+// ---------------------------------------------------------------- the session of this script
+let db = null;
+let token = null;
+let cookie = '';
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+function openSession() {
+  const u = db.prepare('SELECT id, username FROM admin_users ORDER BY id LIMIT 1').get();
+  if (!u) return null;
+  token = crypto.randomBytes(32).toString('base64url');
+  const now = nowS();
+  db.prepare("INSERT INTO admin_sessions (id_hash, user_id, created_at, last_seen_at, expires_at, ip, user_agent) VALUES (?, ?, ?, ?, ?, '127.0.0.1', 'deploy/verify/cards.mjs')").run(sha256(token), u.id, now, now, now + 900);
+  cookie = `sa7_admin=${token}`;
+  return u.username;
+}
+function closeSession() {
+  try {
+    if (db && token) db.prepare('DELETE FROM admin_sessions WHERE id_hash = ?').run(sha256(token));
+  } finally {
+    db?.close();
+  }
+}
+const admin = (p, o = {}) => req(`${owner}${p}`, { ...o, headers: { Cookie: cookie, ...(o.method && o.method !== 'GET' ? { 'X-Sa7-Admin': '1' } : {}), ...(o.headers ?? {}) } });
+const setting = (key) => {
+  const v = db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value;
+  if (v === undefined) return DEFAULTS[key];
+  try {
+    return JSON.parse(v);
+  } catch {
+    return DEFAULTS[key];
+  }
+};
+const n = (sql, ...args) => Number(db.prepare(sql).get(...args)?.n ?? 0);
+
+// ---------------------------------------------------------------- 1. the database
+function database() {
+  heading('1. The database (migrations 013_free_cards and 014_predictions)');
+  if (!fs.existsSync(DB)) {
+    fail('data\\sa7.db', `${DB} not found`);
+    return false;
+  }
+  db = new DatabaseSync(DB);
+  db.exec('PRAGMA busy_timeout = 5000');
+  const done = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get()
+    ? db.prepare('SELECT version, name, applied_at FROM schema_migrations ORDER BY version').all()
+    : [];
+  const at = (v) => {
+    const m = done.find((x) => Number(x.version) === v);
+    return m ? new Date(Number(m.applied_at) * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : null;
+  };
+  if (!at(13) || !at(14)) {
+    fail('Migrations 013 and 014', `not applied (found: ${done.map((m) => m.version).join(', ') || 'none'}): git pull, then deploy.ps1, then run this again`);
+    return false;
+  }
+  pass('Migrations 013_free_cards and 014_predictions', `applied ${at(13)} and ${at(14)}`);
+  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[34]\.db$/.test(f)).sort() : [];
+  if (copies.length) pass('The copy before migrating', `data\\backups\\${copies.at(-1)}`);
+  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db or -014.db: was the database new?');
+
+  // the switches as set
+  const on = (k) => (setting(k) === true ? 'on' : 'off');
+  const pool = (k) => {
+    const id = setting(k);
+    if (id === null) return 'no pool';
+    const p = db.prepare('SELECT name, archived FROM card_pools WHERE id = ?').get(id);
+    return p ? `«${p.name}»${p.archived ? ' (archived)' : ''}` : `pool ${id} (gone)`;
+  };
+  info('The general switch', `${on('cards.enabled')}; daily cap ${setting('cards.daily_cap') || 'open'}; one card per ${setting('cards.repeat_by') === 'device' ? 'device' : 'device or address'} every ${setting('cards.repeat_days')} day(s) ${setting('cards.repeat_block') ? '' : '(repeat rule off)'}`.trim());
+  info('The lucky hour', `${on('cards.lucky.enabled')}; ${setting('cards.lucky.start')} Yemen time, ${setting('cards.lucky.count')} card(s) in ${setting('cards.lucky.minutes')} min, from ${pool('cards.lucky.pool')}`);
+  info('The hidden treasure', `${on('cards.treasure.enabled')}; after ${setting('cards.treasure.pages')} page(s) or ${setting('cards.treasure.seconds')} s, chance ${setting('cards.treasure.chance')}%, ${setting('cards.treasure.daily') || 'no'} share a day, from ${pool('cards.treasure.pool')}`);
+  info('The match prediction', on('cards.predict.enabled'));
+  if (setting('cards.enabled') !== true) info('Nothing shows to subscribers', 'the general switch is off (the state after deploy): the checklist says when to turn it on');
+  if (!env.SA7_GRANT_SECRET) warn('SA7_GRANT_SECRET', 'not in .env: a treasure box showing when the backend restarts cannot be opened after it');
+  else pass('SA7_GRANT_SECRET', 'in .env: a treasure box survives a restart of the backend');
+
+  // the pools and the matches
+  const pools = db
+    .prepare(
+      `SELECT p.name, p.archived, sum(c.status = 'available') AS free, sum(c.status = 'reserved') AS held, sum(c.status = 'won') AS won
+         FROM card_pools p LEFT JOIN cards c ON c.pool_id = p.id GROUP BY p.id ORDER BY p.archived, p.sort_order, p.id`,
+    )
+    .all();
+  if (!pools.length) info('The pools', 'none yet: the checklist starts with one');
+  else info('The pools', pools.map((p) => `«${p.name}»${p.archived ? ' (archived)' : ''}: ${Number(p.free ?? 0)} free, ${Number(p.held ?? 0)} held, ${Number(p.won ?? 0)} given`).join('; '));
+  const now = nowS();
+  info('Matches opened for predictions', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at > ?", now)} open, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at <= ?", now)} waiting for a result, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'settled'")} given out, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'cancelled'")} cancelled`);
+  const today = yemenDay(now);
+  const by = (m, day) => n(`SELECT count(*) AS n FROM card_wins WHERE method = ?${day ? ' AND day = ?' : ''}`, ...(day ? [m, day] : [m]));
+  info('Cards given', ['lucky', 'treasure', 'prediction'].map((m) => `${m} ${by(m, today)} today / ${by(m)} in all`).join('; '));
+
+  // the books balance
+  const wonNoWinner = n("SELECT count(*) AS n FROM cards c WHERE c.status = 'won' AND NOT EXISTS (SELECT 1 FROM card_wins w WHERE w.card_id = c.id)");
+  const winnerNotWon = n("SELECT count(*) AS n FROM card_wins w JOIN cards c ON c.id = w.card_id WHERE c.status <> 'won'");
+  if (wonNoWinner || winnerNotWon) fail('Every card given has one winner', `${wonNoWinner} card(s) given with no winner, ${winnerNotWon} winner(s) of a card not given: send me logs\\verify\\cards.json`);
+  else pass('Every card given has one winner', `${n('SELECT count(*) AS n FROM card_wins')} winner(s), each of one card given`);
+  const heldClosed = n("SELECT count(*) AS n FROM cards c JOIN prediction_rounds r ON r.id = c.round_id WHERE c.status = 'reserved' AND r.status <> 'open'");
+  const heldLost = n("SELECT count(*) AS n FROM cards c WHERE c.status = 'reserved' AND NOT EXISTS (SELECT 1 FROM prediction_rounds r WHERE r.id = c.round_id)");
+  if (heldClosed || heldLost) fail('No card held for a match that is over', `${heldClosed} held for a closed match, ${heldLost} for no match: they would never come back to their pool`);
+  else pass('No card held for a match that is over', `${n("SELECT count(*) AS n FROM cards WHERE status = 'reserved'")} held, each for an open match`);
+  const left = n("SELECT count(*) AS n FROM cards c JOIN prediction_rounds r ON r.id = c.round_id WHERE c.pool_id IS NULL AND c.status = 'available' AND r.status <> 'open'");
+  if (left) info('A match\'s own cards left', `${left}: «التوقعات» in the cards page, move them to a pool or delete them`);
+  return true;
+}
+
+// ---------------------------------------------------------------- 2. as the owner
+async function asOwner() {
+  heading('2. What the owner gets on the server (127.0.0.1)');
+  const who = openSession();
+  if (!who) {
+    fail('An admin account', 'none in admin_users: run deploy\\install.ps1');
+    return;
+  }
+  let r = await admin('/api/admin/cards');
+  if (r.status !== 200) fail('GET /api/admin/cards', `HTTP ${r.status}`);
+  else {
+    const o = r.json;
+    const missing = ['lucky', 'treasure', 'predict'].filter((k) => !o?.[k]);
+    if (missing.length) fail('The cards page', `no ${missing.join(', ')} in the answer: this backend is older than T129.5`);
+    else pass('The cards page', `the lucky hour, the treasure and the prediction are in it (as ${who})`);
+    const free = n("SELECT count(*) AS n FROM cards c JOIN card_pools p ON p.id = c.pool_id WHERE c.status = 'available' AND p.archived = 0");
+    const held = n("SELECT count(*) AS n FROM cards WHERE status = 'reserved' OR (status = 'available' AND pool_id IS NULL)");
+    if (o?.totals?.available === free && o?.totals?.reserved === held) pass('Its numbers', `${free} free, ${held} held for matches: as in the database`);
+    else fail('Its numbers', `the page says ${o?.totals?.available} free and ${o?.totals?.reserved} held, the database ${free} and ${held}`);
+  }
+  r = await admin('/api/admin/cards/rounds');
+  if (r.status === 200 && Array.isArray(r.json?.rounds) && Array.isArray(r.json?.upcoming)) pass('The predictions tab', `${r.json.rounds.length} round(s) listed, ${r.json.upcoming.filter((m) => m.roundId === null).length} coming match(es) that can be opened`);
+  else fail('GET /api/admin/cards/rounds', `HTTP ${r.status}`);
+
+  // refused from a phone and without a session
+  for (const p of ['/api/admin/cards', '/api/admin/cards/rounds', '/api/admin/cards/wins']) {
+    const fromPhone = phone ? await req(`${phone}${p}`, { headers: { Cookie: cookie } }) : null;
+    const noSession = await req(`${owner}${p}`);
+    if ((fromPhone === null || fromPhone.status === 403) && noSession.status === 401) pass(`${p} from a phone / without a session`, `${fromPhone?.status ?? 'no LAN address'} / 401`);
+    else fail(`${p} from a phone / without a session`, `${fromPhone?.status ?? '-'} / ${noSession.status}`);
+  }
+
+  // a whole cards file through nginx: a LOOK (commit false) to a pool that does not exist
+  const text = Array.from({ length: 20_000 }, (_, i) => `VERIFY${String(i).padStart(43, '0')}`).join('\n');
+  r = await admin('/api/admin/cards/upload', { method: 'POST', body: { poolId: 999_999_999, text, commit: false }, timeoutMs: 60_000 });
+  const size = Buffer.byteLength(JSON.stringify({ poolId: 999_999_999, text, commit: false }));
+  if (r.status === 422 && r.json?.error?.details?.poolId) pass('A whole cards file passes nginx', `${(size / 1_048_576).toFixed(2)} MB reached the backend (a look to no pool: nothing saved)`);
+  else if (r.status === 413) fail('A whole cards file passes nginx', `nginx refused ${(size / 1_048_576).toFixed(2)} MB (413): client_max_body_size in nginx.conf`);
+  else fail('A whole cards file passes nginx', `HTTP ${r.status}`);
+}
+
+// ---------------------------------------------------------------- 3. as a phone
+async function asPhone() {
+  heading(`3. What a phone gets through nginx (${phone ?? 'no LAN address'})`);
+  if (!phone) {
+    warn('As a phone', 'the server has no LAN address: only the checklist can check this');
+    return;
+  }
+  const h = { 'X-Sa7-Device': MY_DEVICE };
+  for (const [p, shape] of [
+    ['/api/cards/lucky', (j) => typeof j?.status === 'string' && typeof j?.now === 'string'],
+    ['/api/cards/treasure', (j) => j?.status === 'hidden' || j?.status === 'active'],
+    ['/api/cards/predict', (j) => j?.status === 'hidden' || Array.isArray(j?.rounds)],
+    ['/api/cards/mine', (j) => Array.isArray(j?.items) && typeof j?.keepDays === 'number'],
+  ]) {
+    const r = await req(`${phone}${p}`, { headers: h });
+    const cache = r.headers.get('cache-control') ?? '';
+    if (r.status === 200 && shape(r.json) && /no-store/.test(cache)) pass(`GET ${p}`, `${r.json.status ?? `${r.json.items.length} card(s) of this script`}; ${cache}`);
+    else if (r.status === 503) warn(`GET ${p}`, '503: the portal is in maintenance');
+    else fail(`GET ${p}`, `HTTP ${r.status}, Cache-Control "${cache}"`);
+  }
+  let r = await req(`${phone}/api/cards/treasure/open`, { method: 'POST', body: { deviceId: MY_DEVICE, ticket: `${nowS() + 60}.${'A'.repeat(22)}.${'B'.repeat(43)}` } });
+  if (r.status === 200 && r.json?.result?.reason === 'bad_ticket') pass('A made-up treasure ticket', 'refused: bad_ticket');
+  else fail('A made-up treasure ticket', `HTTP ${r.status} ${JSON.stringify(r.json?.result ?? r.json)?.slice(0, 120)}`);
+  // round 0: wrong whatever rounds there are (a missing round is answered "gone" before the body's kind is looked at)
+  r = await req(`${phone}/api/cards/predict`, { method: 'POST', body: { deviceId: MY_DEVICE, roundId: 0, home: 1, away: 0 } });
+  if (r.status === 422) pass('A prediction with a wrong body', '422: nothing written');
+  else fail('A prediction with a wrong body', `HTTP ${r.status}`);
+  r = await req(`${phone}/api/cards/seen`, { method: 'POST', body: { deviceId: MY_DEVICE, ids: [1] } });
+  if (r.status === 200 && r.json?.marked === 0) pass('"seen" for a card that is not the phone\'s', 'nothing marked');
+  else fail('"seen" for a card that is not the phone\'s', `HTTP ${r.status} ${JSON.stringify(r.json)}`);
+}
+
+// ---------------------------------------------------------------- 4. the logs
+function logs() {
+  heading('4. No card number in the logs (ق-11.24)');
+  const codes = [
+    ...db.prepare("SELECT code FROM cards WHERE status = 'won'").all(),
+    ...db.prepare("SELECT code FROM cards WHERE status <> 'won' ORDER BY random() LIMIT ?").all(SAMPLE_OTHERS),
+  ]
+    .map((r) => r.code)
+    // a number too short could be anything in a log (a port, a size): looked for from 6 characters
+    .filter((c) => c.length >= 6);
+  if (!codes.length) {
+    info('Cards to look for', 'none of 6 characters or more yet: run this again after the first upload');
+    return;
+  }
+  const files = LOG_DIRS.filter((d) => fs.existsSync(d)).flatMap((d) => fs.readdirSync(d).filter((f) => /\.log$/i.test(f)).map((f) => path.join(d, f)));
+  if (!files.length) {
+    warn('The logs', `no .log file in ${LOG_DIRS.join(' or ')}`);
+    return;
+  }
+  let found = 0;
+  const where = new Set();
+  for (const f of files) {
+    const size = fs.statSync(f).size;
+    const fd = fs.openSync(f, 'r');
+    const len = Math.min(size, LOG_TAIL);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    fs.closeSync(fd);
+    const text = buf.toString('utf8');
+    for (const c of codes)
+      if (text.includes(c)) {
+        found++;
+        where.add(path.basename(f));
+      }
+  }
+  if (found) fail('No card number in the logs', `${found} card number(s) found in ${[...where].join(', ')} (the numbers are not shown here): send me the file names, not the files`);
+  else pass('No card number in the logs', `${codes.length} card number(s) looked for in ${files.length} log file(s) (the last 32 MB of each): none`);
+}
+
+// ---------------------------------------------------------------- run
+try {
+  if (database()) {
+    await asOwner();
+    await asPhone();
+    logs();
+  }
+} catch (e) {
+  fail('The check stopped', e instanceof Error ? e.message : String(e));
+} finally {
+  closeSession();
+}
+const ok = finish('cards', { port, lan }, OUT);
+process.exit(ok ? 0 : 1);

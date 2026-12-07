@@ -387,8 +387,8 @@ describe('approving the result and giving the cards', () => {
     });
     // what each one sees
     const v = (n: number) => look(who(n), KICK + 7300)[0] as SubRound;
-    expect(v(2)).toMatchObject({ state: 'settled', result: { home: 2, away: 1 }, verdict: 'won', card: { code: 'K-1', wonAt: iso(KICK + 7200) } });
-    expect(v(6)).toMatchObject({ verdict: 'won', card: { code: 'K-3' } });
+    expect(v(2)).toMatchObject({ state: 'settled', result: { home: 2, away: 1 }, verdict: 'won', card: { id: 1, code: 'K-1', wonAt: iso(KICK + 7200) } });
+    expect(v(6)).toMatchObject({ verdict: 'won', card: { id: 3, code: 'K-3' } });
     expect(v(4)).toMatchObject({ verdict: 'right', card: null });
     expect(v(1)).toMatchObject({ verdict: 'wrong', card: null });
     expect(v(7)).toMatchObject({ verdict: 'wrong', card: null });

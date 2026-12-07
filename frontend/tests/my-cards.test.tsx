@@ -1,0 +1,216 @@
+// T129.6 — «كروتي», the copy on the phone, and the congratulations panel (decisions ق-11.1, ق-11.23,
+// from ق-11.57).
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, Outlet, RouterProvider } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { routes } from '../src/app/router';
+import { winLine, WinNotice } from '../src/components/WinNotice';
+import { clearDevice, keepCards, keptCards, KEPT_CARDS_MAX, readDevice, updateDevice } from '../src/device/store';
+import { makeQueryClient } from '../src/lib/queryClient';
+import type { MyCard } from '../src/lib/myCards';
+import type { HomeResponse } from '../src/lib/types';
+
+vi.unmock('../src/components/WinNotice');
+
+const NOW = Date.parse('2026-12-07T15:00:00Z');
+const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
+const card = (id: number, more: Partial<MyCard> = {}): MyCard => ({ id, code: `4821773${id}`, method: 'lucky', match: null, wonAt: '2026-12-06T18:10:00Z', seen: true, ...more });
+const HOME = { announcements: [], matches: null, trending: null, suggestEnabled: false, tabs: [], rows: [] } as unknown as HomeResponse;
+
+interface Call {
+  method: string;
+  url: string;
+  body: Record<string, unknown> | undefined;
+  device: string | null;
+}
+let calls: Call[];
+let mine: () => Response;
+
+beforeEach(() => {
+  clearDevice();
+  localStorage.clear();
+  calls = [];
+  mine = () => json({ keepDays: 30, items: [card(2, { method: 'prediction', match: 'الهلال × النصر', wonAt: '2026-12-07T14:00:00Z' }), card(1)] });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const u = new URL(url, 'http://x');
+      calls.push({ method: init?.method ?? 'GET', url: u.pathname, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined, device: new Headers(init?.headers).get('X-Sa7-Device') });
+      if (u.pathname === '/api/cards/mine') return mine();
+      if (u.pathname === '/api/cards/seen') return json({ marked: 1 });
+      if (u.pathname === '/api/home') return json(HOME);
+      return json({});
+    }),
+  );
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const looks = () => calls.filter((c) => c.url === '/api/cards/mine');
+const seens = () => calls.filter((c) => c.url === '/api/cards/seen');
+
+describe('the copy on the phone', () => {
+  it('the server\'s cards kept until their days are over; newer answers replace, the rest stay; junk passed over', () => {
+    keepCards([card(1), card(2, { wonAt: '2026-11-10T10:00:00Z' })], 30, NOW);
+    expect(keptCards(NOW).map((c) => [c.id, c.until])).toEqual([
+      [1, '2027-01-05T18:10:00.000Z'],
+      [2, '2026-12-10T10:00:00.000Z'],
+    ]);
+    // an answer without card 2 (fewer days now): card 2 stays on the phone until its own day
+    keepCards([card(3, { wonAt: '2026-12-07T10:00:00Z' })], 30, NOW);
+    expect(keptCards(NOW).map((c) => c.id)).toEqual([3, 1, 2]);
+    expect(keptCards(Date.parse('2026-12-11T00:00:00Z')).map((c) => c.id)).toEqual([3, 1]);
+    // kept with another number of days
+    keepCards([card(4, { wonAt: '2026-12-07T10:00:00Z' })], 45, NOW);
+    expect(keptCards(NOW).find((c) => c.id === 4)?.until).toBe('2027-01-21T10:00:00.000Z');
+    clearDevice();
+    keepCards([card(3, { wonAt: '2026-12-07T10:00:00Z' }), card(1), card(2, { wonAt: '2026-11-10T10:00:00Z' })], 30, NOW);
+    // stored out of order by another build or a hand: read the newest first
+    updateDevice((d) => ({ ...d, cards: [...(d.cards as unknown[])].reverse() }));
+    expect(keptCards(NOW).map((c) => c.id)).toEqual([3, 1, 2]);
+    // something odd in the storage is passed over
+    updateDevice((d) => ({ ...d, cards: [...(d.cards as unknown[]), { id: 'x' }, null, { ...keptCards(NOW)[0], code: '' }] }));
+    expect(keptCards(NOW).map((c) => c.id)).toEqual([3, 1, 2]);
+    // "امسح بياناتي": gone
+    clearDevice();
+    expect(keptCards(NOW)).toEqual([]);
+  });
+
+  it(`at most ${KEPT_CARDS_MAX}, the newest; nothing written when nothing changed`, () => {
+    const many = Array.from({ length: KEPT_CARDS_MAX + 5 }, (_, i) => card(i + 1, { wonAt: new Date(NOW - (i + 1) * 60_000).toISOString() }));
+    keepCards(many, 30, NOW);
+    expect(keptCards(NOW)).toHaveLength(KEPT_CARDS_MAX);
+    expect(keptCards(NOW)[0]?.id).toBe(1);
+    const set = vi.spyOn(Storage.prototype, 'setItem');
+    keepCards(many, 30, NOW);
+    expect(set).not.toHaveBeenCalled();
+    set.mockRestore();
+  });
+});
+
+function openAt(path: string) {
+  render(
+    <QueryClientProvider client={makeQueryClient()}>
+      <RouterProvider router={createMemoryRouter(routes, { initialEntries: [path] })} />
+    </QueryClientProvider>,
+  );
+}
+
+describe('«كروتي»', () => {
+  it('from «المزيد»; the cards the newest first, with the way, the match, when, and "نسخ الكرت"; asked with this phone\'s id; kept on the phone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    openAt('/more');
+    fireEvent.click(await screen.findByRole('link', { name: /كروتي/ }));
+    expect(await screen.findByRole('heading', { name: 'كروتي' })).toBeTruthy();
+    const list = await screen.findByRole('list', { name: 'كروتي' });
+    const items = within(list).getAllByRole('listitem');
+    expect(items.map((i) => i.querySelector('p')?.textContent)).toEqual(['توقّع المباراة · الهلال × النصر · اليوم 5:00 م', 'ساعة الحظ · 6 ديسمبر 9:10 م']);
+    expect(within(items[0] as HTMLElement).getByText('48217732').getAttribute('dir')).toBe('ltr');
+    expect(within(items[0] as HTMLElement).getByRole('button', { name: 'نسخ الكرت' })).toBeTruthy();
+    expect(screen.getByText(/يبقى كل كرت هنا 30 يوماً من يوم ربحه/)).toBeTruthy();
+    expect(looks()[0]?.device).toBe(readDevice().id);
+    await waitFor(() => expect(keptCards().map((c) => c.id)).toEqual([2, 1]));
+  });
+
+  it('none yet: said where to win one', async () => {
+    mine = () => json({ keepDays: 45, items: [] });
+    openAt('/my-cards');
+    expect(await screen.findByText(/لا كروت بعد/)).toBeTruthy();
+  });
+
+  it('the server out of reach: the copy on this phone, said so', async () => {
+    keepCards([card(1, { wonAt: new Date(Date.now() - 3600_000).toISOString() })], 30);
+    mine = () => json({ error: { code: 'MAINTENANCE', message: 'الاستراحة متوقفة مؤقتاً للصيانة.', details: null } }, 503);
+    openAt('/my-cards');
+    expect(await screen.findByText('لم نصل إلى السيرفر الآن: هذه نسخة هذا الجوال.', {}, { timeout: 4000 })).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'كروتي' })).getByText('48217731')).toBeTruthy();
+  });
+});
+
+describe('the congratulations panel', () => {
+  function frame(path = '/', client = makeQueryClient()) {
+    const Page = () => <p>page</p>;
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <>
+              <Outlet />
+              <WinNotice />
+            </>
+          ),
+          children: ['/', '/watch/:id', '/live/:id', '/more'].map((p) => ({ path: p, element: <Page /> })),
+        },
+      ],
+      { initialEntries: [path] },
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    return router;
+  }
+
+  it('the words', () => {
+    expect(winLine({ method: 'prediction', match: 'الهلال × النصر' })).toBe('أصبت توقع مباراة الهلال × النصر.');
+    expect(winLine({ method: 'prediction', match: null })).toBe('أصبت توقع المباراة.');
+    expect(winLine({ method: 'lucky', match: null })).toBe('من ساعة الحظ.');
+    expect(winLine({ method: 'treasure', match: null })).toBe('من الكنز المخفي.');
+  });
+
+  it('a card not shown yet: the panel, marked seen as it shows, the oldest first; closed: the next one', async () => {
+    mine = () => json({ keepDays: 30, items: [card(3, { method: 'prediction', match: 'الأهلي × الاتحاد', seen: false }), card(2, { method: 'prediction', match: 'الهلال × النصر', seen: false }), card(1)] });
+    const client = makeQueryClient();
+    frame('/', client);
+    let panel = await screen.findByRole('dialog', { name: 'مبروك! ربحت كرتاً مجانياً' });
+    expect(within(panel).getByText('أصبت توقع مباراة الهلال × النصر.')).toBeTruthy();
+    expect(within(panel).getByText('48217732').getAttribute('dir')).toBe('ltr');
+    expect(within(panel).getByRole('button', { name: 'نسخ الكرت' })).toBeTruthy();
+    await waitFor(() => expect(seens().map((c) => c.body)).toEqual([{ deviceId: readDevice().id, ids: [2] }]));
+    // the server now says seen, and the page asks again (the subscriber came back to it): the panel stays until closed
+    mine = () => json({ keepDays: 30, items: [card(3, { method: 'prediction', match: 'الأهلي × الاتحاد', seen: false }), card(2, { method: 'prediction', match: 'الهلال × النصر', seen: true }), card(1)] });
+    await act(() => client.invalidateQueries({ queryKey: ['cards', 'mine'] }));
+    await waitFor(() => expect(looks().length).toBeGreaterThan(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(screen.getByRole('dialog')).getByText('أصبت توقع مباراة الهلال × النصر.')).toBeTruthy();
+    fireEvent.click(within(panel).getByRole('button', { name: 'إغلاق' }));
+    panel = await screen.findByRole('dialog');
+    expect(within(panel).getByText('أصبت توقع مباراة الأهلي × الاتحاد.')).toBeTruthy();
+    await waitFor(() => expect(seens().map((c) => c.body?.ids)).toEqual([[2], [3]]));
+    mine = () => json({ keepDays: 30, items: [card(3, { seen: true }), card(2, { seen: true }), card(1)] });
+    // a tap outside it closes it too
+    fireEvent.click(panel.parentElement as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('nothing when every card was seen', async () => {
+    frame();
+    await waitFor(() => expect(looks()).toHaveLength(1));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(seens()).toEqual([]);
+  });
+
+  it('over a player: waits', async () => {
+    mine = () => json({ keepDays: 30, items: [card(2, { method: 'prediction', match: 'الهلال × النصر', seen: false })] });
+    const router = frame('/watch/abc');
+    await waitFor(() => expect(looks()).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(seens()).toEqual([]);
+    await router.navigate('/more');
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
+  it('no answer: nothing, never an error', async () => {
+    mine = () => json({ error: { code: 'MAINTENANCE', message: 'x', details: null } }, 503);
+    frame();
+    await waitFor(() => expect(looks().length).toBeGreaterThan(0));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});

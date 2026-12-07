@@ -27,6 +27,8 @@ vi.mock('../src/components/MatchesCard', () => ({ MatchesCard: () => null, MATCH
 vi.mock('../src/components/LuckyHour', () => ({ LuckyHourCard: () => null, LUCKY_KEY: ['cards', 'lucky'] }));
 // T129.5: the prediction asks /api/cards/predict from inside the matches card; tested on its own
 // (match-predict.test.tsx, with vi.unmock).
+// T129.6: the congratulations panel is in the frame of every page (/api/cards/mine); tested on its own.
+vi.mock('../src/components/WinNotice', () => ({ WinNotice: () => null }));
 vi.mock('../src/components/MatchPredict', () => ({ usePredictions: () => new Map(), PredictBar: () => null, PREDICT_KEY: ['cards', 'predict'] }));
 
 // T129.4: the hidden treasure is in the frame of every page (/api/cards/treasure); tested on its own

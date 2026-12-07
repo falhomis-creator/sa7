@@ -205,8 +205,8 @@ export interface SubRound {
   result: { home: number; away: number } | null;
   /** After the cards were given: won, right but others were earlier, or not right. */
   verdict: 'won' | 'right' | 'wrong' | null;
-  /** The card, for its winner (ق-11.12's rule for another browser on the winner's address). */
-  card: { code: string; wonAt: string } | null;
+  /** The card, for its winner (ق-11.12's rule for another browser on the winner's address); `id` is the win's, for "seen". */
+  card: { id: number; code: string; wonAt: string } | null;
 }
 
 export type PredictLook = { status: 'hidden' } | { status: 'active'; rounds: SubRound[] };
@@ -221,7 +221,7 @@ function subRound(db: Db, r: RoundRow, who: Person, nowS: number): SubRound {
       | undefined;
     if (w) {
       const shown = shownAgain(db, who, w);
-      if (shown.code !== null) card = { code: shown.code, wonAt: iso(w.won_at) };
+      if (shown.code !== null) card = { id: p.win_id, code: shown.code, wonAt: iso(w.won_at) };
     }
   }
   const settled = r.status === 'settled';

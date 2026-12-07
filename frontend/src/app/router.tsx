@@ -8,6 +8,7 @@ import GetVlc from '../pages/GetVlc';
 import Home from '../pages/Home';
 import Live from '../pages/Live';
 import More from '../pages/More';
+import MyCards from '../pages/MyCards';
 import NotFound from '../pages/NotFound';
 import Request from '../pages/Request';
 import Favorites from '../pages/Favorites';
@@ -39,6 +40,7 @@ export const routes = [
       { path: 'favorites', element: <Favorites /> },
       { path: 'history', element: <History /> },
       { path: 'more', element: <More /> },
+      { path: 'my-cards', element: <MyCards /> },
       { path: 'browse', element: <Browse /> },
       { path: 'tab/:id', element: <Tab /> },
       { path: 'section/:id', element: <Section /> },

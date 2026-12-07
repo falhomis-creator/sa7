@@ -25,6 +25,9 @@
 //     places before this decision starts with them as its history.
 //   - removeFromHistory and clearHistory forget the places with the entries: what leaves the
 //     history leaves "أكمل المشاهدة" too.
+// T129.6 (decision ق-11.23) adds `cards`: a copy of the free cards this phone won, as «كروتي» last
+// had them from the server (50 at most), each until its days are over. Shown when the server cannot
+// be reached; like the rest, sent nowhere, and gone with "امسح بياناتي".
 // What is read from storage is checked piece by piece: something odd there (an older build, a
 // hand, another program) is passed over, never an error on the screen.
 //
@@ -656,4 +659,50 @@ export function markNoticed(kind: NoticeKind, ids: number[]): void {
     const noticed = isRecord(d.noticed) ? d.noticed : {};
     return { ...d, noticed: { ...noticed, [kind]: [...noticedList(d, kind), ...fresh].slice(-NOTICED_MAX) } };
   });
+}
+
+// ---------------------------------------------------------------- «كروتي» (T129.6, ق-11.23)
+export const KEPT_CARDS_MAX = 50;
+export interface KeptCard {
+  id: number;
+  code: string;
+  method: 'lucky' | 'treasure' | 'prediction';
+  match: string | null;
+  wonAt: string;
+  /** Until when it stays on this phone (ISO). */
+  until: string;
+}
+const METHODS = ['lucky', 'treasure', 'prediction'];
+const isKept = (x: unknown): x is KeptCard =>
+  isRecord(x) &&
+  typeof x.id === 'number' &&
+  Number.isInteger(x.id) &&
+  x.id > 0 &&
+  typeof x.code === 'string' &&
+  x.code.length > 0 &&
+  x.code.length <= 64 &&
+  METHODS.includes(x.method as string) &&
+  (x.match === null || typeof x.match === 'string') &&
+  typeof x.wonAt === 'string' &&
+  !Number.isNaN(Date.parse(x.wonAt)) &&
+  typeof x.until === 'string' &&
+  !Number.isNaN(Date.parse(x.until));
+
+/** The cards kept on this phone whose days are not over, the newest first. */
+export function keptCards(now: number = Date.now()): KeptCard[] {
+  const c = readDevice().cards;
+  if (!Array.isArray(c)) return [];
+  return c.filter(isKept).filter((x) => Date.parse(x.until) > now).sort((a, b) => Date.parse(b.wonAt) - Date.parse(a.wonAt));
+}
+
+/**
+ * The server's answer kept: its cards replace the copies of the same number, the others stay
+ * until their days are over. Nothing written when nothing changed.
+ */
+export function keepCards(items: Omit<KeptCard, 'until'>[], keepDays: number, now: number = Date.now()): void {
+  const fresh = items.map((i) => ({ id: i.id, code: i.code, method: i.method, match: i.match, wonAt: i.wonAt, until: new Date(Date.parse(i.wonAt) + keepDays * 86_400_000).toISOString() })).filter(isKept);
+  const ids = new Set(fresh.map((x) => x.id));
+  const next = [...fresh, ...keptCards(now).filter((x) => !ids.has(x.id))].filter((x) => Date.parse(x.until) > now).sort((a, b) => Date.parse(b.wonAt) - Date.parse(a.wonAt)).slice(0, KEPT_CARDS_MAX);
+  if (JSON.stringify(next) === JSON.stringify(keptCards(now))) return;
+  updateDevice((d) => ({ ...d, cards: next }));
 }

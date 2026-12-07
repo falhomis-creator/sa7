@@ -697,6 +697,18 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 - `mine` توقع هذا الشخص (بقاعدة `cards.repeat_by`، ق-11.50)، و`at` وقت آخر تعديل. `verdict` بعد التوزيع: `won`، `right` (أصاب وسبقه غيره)، `wrong`؛ و`card` `{ "code", "wonAt" }` لصاحب الكرت (ق-11.52).
 - `home` و`away` في الطلب 0 إلى 20 (ق-11.54). `reason`: `closed` (الزر العام أو زر التوقع موقوف)، `locked` (بعد الصافرة)، `gone` (أُلغي التوقع أو لا جولة بهذا الرقم).
 - **الأخطاء:** `422 VALIDATION` لجسم لا يناسب نوع التوقع، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 إرسالاً في الدقيقة للعنوان. ردود هذه المسارات `no-store`، ولا يُكتب التوقع ولا الكرت في سجل.
+- *(T129.6)* `card` فيه `id` أيضاً (رقم الفوز): الجوال يرسله إلى `POST /api/cards/seen` حين يُظهر الكرت.
+
+#### الكروت المجانية: «كروتي» ولوحة التهنئة — T129.6 · FR-1612 (القرار ق-11)
+
+| المسار | الطلب | الرد |
+|---|---|---|
+| `GET /api/cards/mine` | الرأس `X-Sa7-Device` | `{ "keepDays": 30, "items": [{ "id", "code", "method", "match", "wonAt", "seen" }] }` |
+| `POST /api/cards/seen` | `{ "deviceId", "ids": [1…50 رقماً] }` | `200 { "marked" }` |
+
+- `items`: كروت **هذا المعرّف وحده** (لا عنوانه، ق-11.57)، الأحدث أولاً، 50 على الأكثر، ما رُبح في آخر `keepDays` يوماً (مدة منع التكرار أو 30، أيهما أطول). متصفح بلا معرّف: لا كروت. تُرد **ولو كان الزر العام موقوفاً** (ق-11.1). `match` «الهلال × النصر» لكرت توقع، وإلا `null`. `seen`: كرت السحب يُعدّ مرئياً فوراً، وكرت التوقع حين يُعرض لصاحبه (ق-11.60).
+- `seen` يعلّم ما يراه هذا الجوال في `items` وحده، ويتجاهل غيره؛ `marked` عدد ما عُلّم الآن.
+- **الأخطاء:** `422 VALIDATION` لجسم خاطئ، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 «seen» في الدقيقة للعنوان. `no-store`، ولا رقم كرت في سجل.
 
 ---
 
@@ -1684,3 +1696,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `GET /api/cards/lucky`، `POST /api/cards/lucky/draw`، و`lucky` في `GET /api/admin/cards` | T129.3 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/treasure`، `POST /api/cards/treasure/roll`، `POST /api/cards/treasure/open`، و`treasure` في `GET /api/admin/cards` | T129.4 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/predict`، `POST /api/cards/predict`، `/api/admin/cards/rounds` وما تحتها، و`predict` في `GET /api/admin/cards` | T129.5 (القرار ق-11) | FR-1612 |
+| `GET /api/cards/mine`، `POST /api/cards/seen` | T129.6 (القرار ق-11) | FR-1612 |

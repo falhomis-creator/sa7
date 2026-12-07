@@ -5,14 +5,15 @@
 // how it ended. A press opens a sheet: the score with a minus and a plus for each team, or three
 // buttons (who wins), then "أرسل توقعي". Until the kickoff by the server's clock; the card asks
 // again when a round closes, and the server refuses a late one anyway. After the owner approved
-// the result: the card with "نسخ الكرت" for its winner, or why not. The congratulations panel on
-// entering the portal and "كروتي" come with T129.6.
+// the result: the card with "نسخ الكرت" for its winner, or why not; shown here, it counts as seen
+// for the congratulations panel (WinNotice.tsx, T129.6).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { deviceId } from '../device/store';
 import { api, ApiError } from '../lib/api';
 import { counted, type CountForms } from '../lib/format';
+import { MY_CARDS_KEY } from '../lib/myCards';
 import { CardCode } from './CardCode';
 
 export type PredictKind = 'score' | 'outcome';
@@ -37,7 +38,7 @@ export interface SubRound {
   mine: PickView | null;
   result: { home: number; away: number } | null;
   verdict: 'won' | 'right' | 'wrong' | null;
-  card: { code: string; wonAt: string } | null;
+  card: { id: number; code: string; wonAt: string } | null;
 }
 export type PredictLook = { status: 'hidden' } | { status: 'active'; rounds: SubRound[] };
 export type PredictAnswer = { ok: true; created: boolean; round: SubRound } | { ok: false; reason: 'closed' | 'locked' | 'gone'; round: SubRound | null };
@@ -155,6 +156,15 @@ export function PredictSheet({ round, close }: { round: SubRound; close: () => v
   const answer = send.data;
   const r = answer?.round ?? round;
   const won = round.state === 'settled' && round.card;
+  // the card shown here counts as seen: no congratulations panel for it later (ق-11.57)
+  const wonId = won && round.card ? round.card.id : null;
+  useEffect(() => {
+    if (wonId === null) return;
+    void api
+      .post('/api/cards/seen', { deviceId: deviceId(), ids: [wonId] })
+      .then(() => qc.invalidateQueries({ queryKey: MY_CARDS_KEY }))
+      .catch(() => undefined);
+  }, [wonId, qc]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center" onClick={close}>
