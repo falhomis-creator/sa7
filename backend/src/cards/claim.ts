@@ -1,0 +1,139 @@
+// T129.1 — Giving one card to one person (decision ق-11.7; data-model.md "013_free_cards").
+//
+// One closed transaction (BEGIN IMMEDIATE, through Db.tx): the switch, the person's last card, the
+// pool, the day's cap and the method's own count are read, the oldest free card of the pool is
+// taken and the winner is written, all of it or none of it. The write lock is held from the first
+// read, so no other draw, in this process or another, can read the same stock in between. And the
+// database itself refuses a second winner for a card (card_wins.card_id is UNIQUE).
+//
+// Only the draws come here (the lucky hour and the hidden treasure). The cards of a match
+// prediction are handed out by the owner's settling of the match (T129.5), outside the day's cap
+// and the repeat rule (ق-11.21).
+//
+// Nothing here trusts the phone: the time is the server's, and who asks is the address nginx saw
+// with the random id the browser keeps.
+
+import type { Db } from '../db/db.js';
+import type { DeviceKind } from '../downloads/clients.js';
+import { yemenDay } from '../matches/time.js';
+import { readCardSettings } from './settings.js';
+
+export type DrawMethod = 'lucky' | 'treasure';
+export type WinMethod = DrawMethod | 'prediction';
+const DRAWS = "('lucky', 'treasure')";
+const DAY_S = 86_400;
+
+export interface Person {
+  ip: string;
+  /** The browser's random id (22 characters); null: a browser that keeps nothing, known by its address. */
+  deviceId: string | null;
+  device: DeviceKind;
+}
+
+export interface ClaimInput {
+  method: DrawMethod;
+  /** The pool the owner chose for this method; null: none chosen yet. */
+  poolId: number | null;
+  who: Person;
+  nowS: number;
+  /** The method's own count: at most `max` cards of this method since `sinceS` (the lucky hour's cards). */
+  quota?: { max: number; sinceS: number };
+  /** One card of this method per person since this moment, whatever the repeat rule says (ق-11.11). */
+  oncePerPersonSince?: number;
+}
+
+export interface Win {
+  id: number;
+  cardId: number;
+  code: string;
+  method: WinMethod;
+  wonAt: number;
+}
+
+/** Why nothing was given, the first reason that holds, in the order they are checked. */
+export type Refusal = 'disabled' | 'repeat' | 'no_pool' | 'daily_cap' | 'quota' | 'empty';
+
+export interface Earlier {
+  method: WinMethod;
+  wonAt: number;
+  /** null: somebody else's card on the same address (ق-11.12). */
+  code: string | null;
+}
+
+export type ClaimResult =
+  | { ok: true; win: Win }
+  | { ok: false; reason: Refusal; earlier: Earlier | null; /** When the repeat rule lets this person draw again. */ againAt: number | null };
+
+interface EarlierRow {
+  method: WinMethod;
+  won_at: number;
+  device_id: string | null;
+  code: string;
+}
+
+/**
+ * This person's newest draw since `sinceS`, their own device's before another one's on the same
+ * address. `mode` 'device' looks at the device alone; a browser with no id is its address.
+ */
+function earlierDraw(db: Db, who: Person, sinceS: number, mode: 'either' | 'device', method: DrawMethod | null): EarlierRow | undefined {
+  const person = who.deviceId === null ? 'w.ip = ?' : mode === 'either' ? '(w.device_id = ? OR w.ip = ?)' : 'w.device_id = ?';
+  const args = who.deviceId === null ? [who.ip] : mode === 'either' ? [who.deviceId, who.ip] : [who.deviceId];
+  return db
+    .prepare(
+      `SELECT w.method, w.won_at, w.device_id, c.code FROM card_wins w JOIN cards c ON c.id = w.card_id
+        WHERE ${person} AND w.won_at >= ? AND ${method ? 'w.method = ?' : `w.method IN ${DRAWS}`}
+        ORDER BY (w.device_id IS ?) DESC, w.won_at DESC, w.id DESC LIMIT 1`,
+    )
+    .get(...args, sinceS, ...(method ? [method] : []), who.deviceId) as EarlierRow | undefined;
+}
+
+/**
+ * ق-11.12: the card is shown again to the device that won it, and to a browser not seen before on
+ * the winner's address (its data was cleared). A device that has cards of its own sees that a card
+ * went to this address, not its number.
+ */
+function shownAgain(db: Db, who: Person, e: EarlierRow): Earlier {
+  const others = e.device_id !== who.deviceId && db.prepare('SELECT 1 FROM card_wins WHERE device_id = ? LIMIT 1').get(who.deviceId) !== undefined;
+  return { method: e.method, wonAt: e.won_at, code: others ? null : e.code };
+}
+
+export function claimCard(db: Db, i: ClaimInput): ClaimResult {
+  return db.tx((): ClaimResult => {
+    const no = (reason: Refusal, earlier: Earlier | null = null, againAt: number | null = null): ClaimResult => ({ ok: false, reason, earlier, againAt });
+    const s = readCardSettings(db);
+    if (!s.enabled) return no('disabled');
+
+    // the person first: whoever comes back sees the card they have, even when nothing is left
+    if (s.repeatBlock) {
+      const e = earlierDraw(db, i.who, i.nowS - s.repeatDays * DAY_S + 1, s.repeatBy, null);
+      if (e) return no('repeat', shownAgain(db, i.who, e), e.won_at + s.repeatDays * DAY_S);
+    }
+    if (i.oncePerPersonSince !== undefined) {
+      const e = earlierDraw(db, i.who, i.oncePerPersonSince, s.repeatBy, i.method);
+      if (e) return no('repeat', shownAgain(db, i.who, e));
+    }
+
+    const pool = i.poolId === null ? undefined : (db.prepare('SELECT archived FROM card_pools WHERE id = ?').get(i.poolId) as { archived: number } | undefined);
+    if (!pool || pool.archived === 1) return no('no_pool');
+
+    const day = yemenDay(i.nowS);
+    if (s.dailyCap > 0) {
+      const today = (db.prepare(`SELECT COUNT(*) AS n FROM card_wins WHERE day = ? AND method IN ${DRAWS}`).get(day) as { n: number }).n;
+      if (today >= s.dailyCap) return no('daily_cap');
+    }
+    if (i.quota) {
+      const given = (db.prepare('SELECT COUNT(*) AS n FROM card_wins WHERE method = ? AND won_at >= ?').get(i.method, i.quota.sinceS) as { n: number }).n;
+      if (given >= i.quota.max) return no('quota');
+    }
+
+    // the oldest free card of the pool, in the order it was uploaded
+    const card = db
+      .prepare(`UPDATE cards SET status = 'won' WHERE id = (SELECT id FROM cards WHERE pool_id = ? AND status = 'available' ORDER BY id LIMIT 1) RETURNING id, code`)
+      .get(i.poolId) as { id: number; code: string } | undefined;
+    if (!card) return no('empty');
+    const w = db
+      .prepare('INSERT INTO card_wins (card_id, method, ip, device_id, device, day, won_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+      .get(card.id, i.method, i.who.ip, i.who.deviceId, i.who.device, day, i.nowS, i.nowS) as { id: number };
+    return { ok: true, win: { id: w.id, cardId: card.id, code: card.code, method: i.method, wonAt: i.nowS } };
+  });
+}

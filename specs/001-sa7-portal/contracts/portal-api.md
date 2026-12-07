@@ -1452,6 +1452,85 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 `GET` ← `Sizes`. `POST` بجسم فارغ `{}` («تحديث الأحجام») ← `202 { "runId": 5 }` ويجري القياس في الخلفية؛ `409 CONFLICT` وقياس آخر يجري أو والقياس غير مفعّل؛ `422` لأي حقل في الجسم. يُسجَّل باسم المدير.
 
+### 6.11 الكروت المجانية — القرار ق-11 · FR-1612 · T129.1
+
+**ما بُني حتى الآن جانب المدير وحده** (T129.1): الفئات، والرفع، والأرقام، وسجل الفائزين. مسارات المشترك (ساعة الحظ، الكنز المخفي، توقّع المباراة، «كروتي») تأتي مع T129.3 إلى T129.6 وتُكتب هنا حينها. القرارات ق-11.1 إلى ق-11.29 في `data-model.md` (قسم `013_free_cards`).
+
+**رقم الكرت لا يمرّ في عنوان ولا يُكتب في سجل** (ق-11.24): يخرج في أجسام ردود هذه المسارات وحدها، ويدخل في جسم الطلب.
+
+**المفاتيح والإعدادات** تُحفظ بـ `PUT /api/admin/settings` (§6.4) ككل إعداد، وتُكتب في `settings_audit`: `cards.enabled`، `cards.daily_cap`، `cards.repeat_block`، `cards.repeat_days`، `cards.repeat_by`.
+
+#### `GET /api/admin/cards` — التبويب الأول
+
+```json
+{
+  "today": "2026-12-07",
+  "totals": { "available": 480, "reserved": 5, "wonToday": 12, "wonTotal": 96 },
+  "pools": [{ "id": 1, "name": "عادي 200", "sortOrder": 1, "archived": false, "available": 380, "reserved": 5, "won": 90, "createdAt": 1796600000 }],
+  "settings": { "enabled": false, "dailyCap": 0, "repeatBlock": true, "repeatDays": 7, "repeatBy": "either" }
+}
+```
+
+`today` يوم اليمن. `available` ما في الفئات غير المؤرشفة؛ `reserved` ما حُجز لمباريات من فئة مع الكروت الخاصة التي لم تُصرف؛ `wonToday` و`wonTotal` من كل الطرق (ق-11.29). الفئات بترتيب المدير، والمؤرشفة آخراً.
+
+#### الفئات
+
+| المسار | الجسم | الرد |
+|---|---|---|
+| `POST /api/admin/cards/pools` | `{ name }` | `201` الفئة |
+| `PUT /api/admin/cards/pools/{id}` | `{ name?, archived? }` | الفئة |
+| `PUT /api/admin/cards/pools/order` | `{ ids }`: كل الفئات، كل واحدة مرة | `{ items }` |
+| `DELETE /api/admin/cards/pools/{id}` | — | `204` |
+
+الاسم 1 إلى 60 حرفاً في سطر واحد، ولا يحمله غيرها (بلا حساسية لحالة الأحرف) ← وإلا `422`. فئة مؤرشفة لا يُرفع إليها ولا يُسحب منها (ق-11.27). الحذف لفئة لم يُرفع إليها شيء قط؛ غيرها ← `409 CONFLICT` برسالة «أرشفها بدل حذفها». فئة غير موجودة ← `404`.
+
+#### `POST /api/admin/cards/upload` — معاينة ثم حفظ (ق-11.4 إلى ق-11.6)
+
+الجسم: `{ poolId, text, label?, fileName?, commit }`. `text` نص الملف كما هو (حتى مليون حرف؛ الجسم كله حتى 1 ميجابايت تقريباً، وهذا المسار وحده يتجاوز حد 64 كيلوبايت العام). `commit: false` يعدّ ولا يحفظ (`200`)؛ `commit: true` يحفظ الجديد (`201`)، والعدّ يُعاد عند الحفظ.
+
+```json
+{
+  "committed": true,
+  "lines": 500, "fresh": 480,
+  "duplicates": { "inFile": 3, "existing": 12, "samples": ["48217730", "…حتى عشرة"] },
+  "invalid": { "count": 5, "samples": [{ "line": 17, "text": "user pass" }] },
+  "batch": { "id": 4, "pool": { "id": 1, "name": "عادي 200" }, "roundId": null, "label": "كرت 200 ريال", "fileName": "cards.txt",
+             "lines": 500, "added": 480, "duplicates": 15, "invalid": 5, "createdAt": 1796600000, "createdBy": "fares",
+             "available": 480, "reserved": 0, "won": 0, "removed": 0 }
+}
+```
+
+`422 VALIDATION` (ولا يُحفظ شيء): لا سطر فيه كرت؛ أكثر من 20,000 كرت؛ فئة غير موجودة أو مؤرشفة؛ وصف فوق 120 حرفاً أو اسم ملف فوق 200؛ وعند الحفظ: لا كرت جديداً (`details.text = "no new card"`). جسم أكبر من الحد ← `413`.
+
+#### الدفعات
+
+- `GET /api/admin/cards/batches?pool=` ← `{ items: [Batch], pools: [Pool] }`: آخر 200 رفع، الأحدث أولاً، ولكل دفعة أين كروتها الآن (`available`، `reserved`، `won`، و`removed` ما استردّه المدير).
+- `DELETE /api/admin/cards/batches/{id}/available` ← `{ removed, batch }`: يحذف كروت الدفعة **المتاحة** وحدها (رفع خاطئ)، فتُرفع أرقامها من جديد. المصروف والمحجوز يبقيان. دفعة كروت خاصة بمباراة ← `409`.
+
+#### `GET /api/admin/cards/wins` — سجل الفائزين
+
+| المعامل | القيم | الافتراضي |
+|---|---|---|
+| `day` | يوم اليمن `YYYY-MM-DD` | — |
+| `method` | `lucky` \| `treasure` \| `prediction` | — |
+| `pool` | رقم فئة | — |
+| `ip` | عنوان | — |
+| `offset`، `limit` | `limit` فوق 200 يُقص إلى 200 | 0، 50 |
+
+معامل غير معروف (ومنه رقم الكرت) أو قيمة ليست من نوعها ← `422`.
+
+```json
+{ "total": 96, "offset": 0, "limit": 50,
+  "items": [{ "id": 96, "code": "48217730", "pool": { "id": 1, "name": "عادي 200" }, "method": "lucky", "roundId": null,
+              "ip": "10.9.67.3", "device": "android", "deviceTag": "Qk3xZ_", "wonAt": 1796655000 }] }
+```
+
+`pool: null` لكرت خاص بمباراة. `deviceTag` أول ستة أحرف من معرّف المتصفح (يفرّق بين جوالين على عنوان واحد)، و`null` لمتصفح بلا معرّف.
+
+#### `POST /api/admin/cards/find` — «أين هذا الكرت؟» (ق-11.28)
+
+الجسم `{ code }`. الرد: `{ code, status, pool, roundId, batch: { id, label, fileName, createdAt }, win }`، و`win` بشكل عنصر السجل أو `null`. كرت لم يُرفع ← `404`؛ نص ليس كرتاً ← `422`.
+
 ## 7. رموز الأخطاء
 
 | الرمز | HTTP | المعنى | الرسالة للمشترك |
@@ -1512,3 +1591,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `/api/admin/downloads`، `/api/admin/downloads/clients/{id}/limit`، و`deviceId` في `POST /api/download/{id}` | T122 (القرار ق-01) | FR-1506، FR-1507 |
 | `/api/admin/nas-folders`، `/api/admin/nas-folders/scan`، `/api/admin/nas-folders/{id}` | T121 (القرار ق-02) | FR-1606 |
 | `/api/admin/nas-folders/{id}/link`، `/api/admin/nas-folders/sync`، `/api/admin/nas-folders/sync-folder`، `/api/admin/nas-folders/browse`، `/api/admin/nas-folders/ops/{id}` | T124 (القرار ق-05) | FR-1607 |
+| `/api/admin/cards`، `/api/admin/cards/pools`، `/api/admin/cards/upload`، `/api/admin/cards/batches`، `/api/admin/cards/wins`، `/api/admin/cards/find` | T129.1 (القرار ق-11) | FR-1612 |

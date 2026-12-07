@@ -117,6 +117,12 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('nas.watch_enabled', true, bool),
   def('nas.watch_shares', [...DEFAULT_SHARES], shares, { min: 1, max: SHARES_MAX }),
   def('nas.watch_ignore', [...DEFAULT_IGNORE], folderNames, { min: 0, max: IGNORE_MAX }),
+  // decision ق-11 (T129.1): the free cards. Off until the owner turns them on (cards/settings.ts reads them).
+  def('cards.enabled', false, bool),
+  def('cards.daily_cap', 0, int(0, 100000), { min: 0, max: 100000, unit: 'per day' }),
+  def('cards.repeat_block', true, bool),
+  def('cards.repeat_days', 7, int(1, 365), { min: 1, max: 365, unit: 'days' }),
+  def('cards.repeat_by', 'either', oneOf('either', 'device')),
 ]);
 
 export const REGISTRY: ReadonlyMap<string, SettingDef> = new Map(SETTINGS.map((d) => [d.key, d]));

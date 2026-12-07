@@ -1,0 +1,89 @@
+// T129.1 — The owner's routes of "الكروت المجانية" (FR-1612; contract 6.11; decision ق-11).
+//
+//   GET    /api/admin/cards                          the first tab: totals, the pools with their stock, the settings
+//   POST   /api/admin/cards/pools                    { name } 201
+//   PUT    /api/admin/cards/pools/order              { ids }: every pool, in the order wanted
+//   PUT    /api/admin/cards/pools/{id}               { name?, archived? }
+//   DELETE /api/admin/cards/pools/{id}               a pool nothing was ever uploaded to  204
+//   POST   /api/admin/cards/upload                   { poolId, text, label?, fileName?, commit }:
+//                                                    commit false counts only; true saves  201
+//   GET    /api/admin/cards/batches?pool=            the uploads, the newest first
+//   DELETE /api/admin/cards/batches/{id}/available   takes back the cards of an upload that are still free
+//   GET    /api/admin/cards/wins?day=&method=&pool=&ip=&offset=&limit=   the winners' log
+//   POST   /api/admin/cards/find                     { code }: where one card stands
+// The switches (cards.enabled, cards.daily_cap, cards.repeat_block, cards.repeat_days,
+// cards.repeat_by) are settings: PUT /api/admin/settings, written in settings_audit.
+// The guard of /api/admin/* (admin/auth.ts) holds for all of them: from the server only, a session,
+// X-Sa7-Admin on changes. A card's number never travels in a URL and is never logged (ق-11.24).
+
+import type { FastifyInstance } from 'fastify';
+import type { Db } from '../db/db.js';
+import { AppError } from '../lib/errors.js';
+import { createPool, deletePool, findCard, listBatches, listPools, listWins, orderPools, overview, removeAvailable, TEXT_MAX, updatePool, upload, type WinsQuery } from './store.js';
+
+export interface CardAdminDeps {
+  db: Db;
+  now?: () => number;
+}
+
+/** The whole body of an upload: its text, with room for JSON's escapes and the other fields. */
+export const UPLOAD_BODY_MAX = TEXT_MAX + 48 * 1024;
+
+const idParam = (v: string, what: string): number => {
+  if (!/^\d{1,9}$/.test(v)) throw new AppError('NOT_FOUND', { message: `${what} غير موجودة.` });
+  return Number(v);
+};
+
+export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
+  const now = d.now ?? Date.now;
+  const nowS = () => Math.floor(now() / 1000);
+  const { db } = d;
+  const who = (req: { admin?: { username: string } | undefined }) => req.admin?.username ?? null;
+
+  app.get('/api/admin/cards', async () => overview(db, nowS()));
+
+  app.post('/api/admin/cards/pools', async (req, reply) => {
+    const p = createPool(db, req.body, nowS());
+    req.log.info({ admin: who(req), pool: p.id }, 'card pool created');
+    return reply.code(201).send(p);
+  });
+  app.put('/api/admin/cards/pools/order', async (req) => ({ items: orderPools(db, req.body) }));
+  app.put<{ Params: { id: string } }>('/api/admin/cards/pools/:id', async (req) => {
+    const p = updatePool(db, idParam(req.params.id, 'هذه الفئة'), req.body);
+    req.log.info({ admin: who(req), pool: p.id, archived: p.archived }, 'card pool changed');
+    return p;
+  });
+  app.delete<{ Params: { id: string } }>('/api/admin/cards/pools/:id', async (req, reply) => {
+    const id = idParam(req.params.id, 'هذه الفئة');
+    deletePool(db, id);
+    req.log.info({ admin: who(req), pool: id }, 'card pool deleted');
+    return reply.code(204).send();
+  });
+
+  app.post('/api/admin/cards/upload', { bodyLimit: UPLOAD_BODY_MAX }, async (req, reply) => {
+    const r = upload(db, req.body, nowS(), who(req));
+    if (!r.committed) return r;
+    req.log.info({ admin: who(req), batch: r.batch?.id, pool: r.batch?.pool?.id, added: r.fresh, duplicates: r.duplicates.inFile + r.duplicates.existing, invalid: r.invalid.count }, 'cards uploaded');
+    return reply.code(201).send(r);
+  });
+
+  app.get<{ Querystring: { pool?: string } }>('/api/admin/cards/batches', async (req) => {
+    const raw = req.query.pool;
+    if (raw !== undefined && !/^\d{1,9}$/.test(raw)) throw new AppError('VALIDATION', { details: { pool: 'a pool id' } });
+    return { items: listBatches(db, raw === undefined ? null : Number(raw)), pools: listPools(db) };
+  });
+  app.delete<{ Params: { id: string } }>('/api/admin/cards/batches/:id/available', async (req) => {
+    const r = removeAvailable(db, idParam(req.params.id, 'هذه الدفعة'));
+    req.log.info({ admin: who(req), batch: r.batch.id, removed: r.removed }, 'free cards of an upload removed');
+    return r;
+  });
+
+  app.get<{ Querystring: WinsQuery }>('/api/admin/cards/wins', async (req) => {
+    const { day, method, pool, ip, offset, limit, ...rest } = req.query as WinsQuery & Record<string, string>;
+    const unknown = Object.keys(rest);
+    if (unknown.length) throw new AppError('VALIDATION', { details: Object.fromEntries(unknown.map((k) => [k, 'not a filter of this list'])) });
+    return listWins(db, { day, method, pool, ip, offset, limit });
+  });
+
+  app.post('/api/admin/cards/find', async (req) => findCard(db, req.body));
+}

@@ -26,16 +26,16 @@ const tables = (db: Db): string[] =>
   (db.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'titles_fts_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
 
 /** The migrations that ship: add the new number here with its tables below. */
-const SHIPPED = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const SHIPPED = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
 describe('001_init', () => {
-  it('creates the foundation tables listed in data-model.md, 002_live the live channels, 003_community the announcements, requests and reports, 004_matches the matches, 005_stats the viewing events and picks, 006_downloads the episodes that differ from their series, 007_nas_watch the NAS folders no library holds, 008_download_clients who downloads and the speed of one subscriber, 009_nas_ops the links and syncs asked from the panel, 010_latest_year the years a title is listed under, 011_stale the room and the viewings of each title, 012_match_names the long name of each team', () => {
+  it('creates the foundation tables listed in data-model.md, 002_live the live channels, 003_community the announcements, requests and reports, 004_matches the matches, 005_stats the viewing events and picks, 006_downloads the episodes that differ from their series, 007_nas_watch the NAS folders no library holds, 008_download_clients who downloads and the speed of one subscriber, 009_nas_ops the links and syncs asked from the panel, 010_latest_year the years a title is listed under, 011_stale the room and the viewings of each title, 012_match_names the long name of each team, 013_free_cards the pools, the uploads, the cards and their winners', () => {
     const db = newDb();
     const r = migrate(db);
     expect(r.applied.map((m) => m.version)).toEqual(SHIPPED);
-    expect(r.current).toBe(12);
+    expect(r.current).toBe(13);
     expect(tables(db)).toEqual([
-      'admin_sessions', 'admin_users', 'announcements', 'blocked_log', 'channel_groups', 'channel_health', 'channels', 'competitions', 'download_clients', 'download_limits', 'download_links', 'download_log_position', 'download_usage', 'episode_overrides', 'episodes', 'genres', 'live_views', 'match_rules', 'matches',
+      'admin_sessions', 'admin_users', 'announcements', 'blocked_log', 'card_batches', 'card_pools', 'card_wins', 'cards', 'channel_groups', 'channel_health', 'channels', 'competitions', 'download_clients', 'download_limits', 'download_links', 'download_log_position', 'download_usage', 'episode_overrides', 'episodes', 'genres', 'live_views', 'match_rules', 'matches',
       'media_files', 'name_map', 'nas_folders', 'nas_ops', 'nas_scans', 'nas_shares', 'picks', 'provider_state', 'reports', 'request_votes', 'requests', 'schema_migrations', 'seasons', 'sections', 'settings', 'settings_audit', 'size_runs', 'sync_runs', 'tabs', 'title_genres', 'title_overrides', 'title_sizes', 'title_views', 'title_years', 'titles', 'titles_fts', 'view_events',
     ]);
     expect(db.prepare('SELECT name FROM tabs ORDER BY sort_order').all()).toEqual([
@@ -77,7 +77,7 @@ describe('migrate', () => {
     migrate(db);
     const again = migrate(db);
     expect(again.applied).toEqual([]);
-    expect(again.current).toBe(12);
+    expect(again.current).toBe(13);
   });
 
   it('applies new files in number order and records each', () => {
@@ -176,12 +176,12 @@ describe('migrate', () => {
     db.prepare("INSERT INTO settings (key, value) VALUES ('stream.conn_per_client', '4')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-02T12:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261202-120000-before-002[.]db$/);
     expect(db.prepare('SELECT jf_name, status FROM sections').all()).toEqual([{ jf_name: 'الأفلام العربية', status: 'active' }]);
     expect(db.prepare("SELECT value FROM settings WHERE key = 'stream.conn_per_client'").get()).toEqual({ value: '4' });
     expect(db.prepare('SELECT name FROM channel_groups ORDER BY sort_order').all()).toEqual([{ name: 'رياضة' }, { name: 'أخبار' }, { name: 'أطفال' }, { name: 'منوعات' }]);
-    expect(db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1, name: 'init' }, { version: 2, name: 'live' }, { version: 3, name: 'community' }, { version: 4, name: 'matches' }, { version: 5, name: 'stats' }, { version: 6, name: 'downloads' }, { version: 7, name: 'nas_watch' }, { version: 8, name: 'download_clients' }, { version: 9, name: 'nas_ops' }, { version: 10, name: 'latest_year' }, { version: 11, name: 'stale' }, { version: 12, name: 'match_names' }]);
+    expect(db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1, name: 'init' }, { version: 2, name: 'live' }, { version: 3, name: 'community' }, { version: 4, name: 'matches' }, { version: 5, name: 'stats' }, { version: 6, name: 'downloads' }, { version: 7, name: 'nas_watch' }, { version: 8, name: 'download_clients' }, { version: 9, name: 'nas_ops' }, { version: 10, name: 'latest_year' }, { version: 11, name: 'stale' }, { version: 12, name: 'match_names' }, { version: 13, name: 'free_cards' }]);
   });
 
   it('the server as it is after the live channels (version 2, with channels) gets 003_community: a copy first, every row kept', () => {
@@ -192,7 +192,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO channels (name, group_id, source_type, source) VALUES ('beIN 1', 1, 'local', 'live1.m3u8')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T12:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261203-120000-before-003[.]db$/);
     expect(db.prepare('SELECT name, source FROM channels').all()).toEqual([{ name: 'beIN 1', source: 'live1.m3u8' }]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM announcements').get()).toEqual({ n: 0 });
@@ -207,7 +207,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO requests (title_text, title_key, kind) VALUES ('فيلم', 'فيلم', 'movie')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T14:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261203-140000-before-004[.]db$/);
     expect(db.prepare('SELECT title_text FROM requests').all()).toEqual([{ title_text: 'فيلم' }]);
     expect(db.prepare('SELECT provider, provider_code, enabled FROM competitions ORDER BY sort_order').all()).toEqual([
@@ -234,7 +234,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO requests (title_text, title_key, kind) VALUES ('فيلم', 'فيلم', 'movie')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T16:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261203-160000-before-005[.]db$/);
     expect(db.prepare('SELECT title_text FROM requests').all()).toEqual([{ title_text: 'فيلم' }]);
     for (const t of ['view_events', 'live_views', 'picks']) expect(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()).toEqual({ n: 0 });
@@ -259,7 +259,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO view_events (title_jf_id, client_hash, device, route) VALUES ('t1', 'h', 'android', 'a')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-03T20:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([6, 7, 8, 9, 10, 11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([6, 7, 8, 9, 10, 11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261203-200000-before-006[.]db$/);
     // every row kept, and every level at its default: off, or following the level above (ش2)
     expect(db.prepare('SELECT name, download, download_rate_mode, download_rate_value FROM tabs ORDER BY sort_order').all()).toEqual(
@@ -304,7 +304,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO settings (key, value) VALUES ('dl.rate_mbps', '2')").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-05T02:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([7, 8, 9, 10, 11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([7, 8, 9, 10, 11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261205-020000-before-007[.]db$/);
     expect(db.prepare('SELECT jf_name, download FROM sections').all()).toEqual([{ jf_name: 'الأفلام العربية', download: 'on' }]);
     expect(db.prepare("SELECT value FROM settings WHERE key = 'dl.rate_mbps'").get()).toEqual({ value: '2' });
@@ -339,7 +339,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO nas_folders (path_key, path, name, share, status, origin, first_seen_at, last_seen_at) VALUES ('s/a', 'p', 'a', 's', 'new', 'scan', 1, 1)").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-05T03:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([8, 9, 10, 11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([8, 9, 10, 11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261205-030000-before-008[.]db$/);
     expect(db.prepare("SELECT value FROM settings WHERE key = 'dl.rate_mbps'").get()).toEqual({ value: '2' });
     expect(db.prepare('SELECT name, status FROM nas_folders').all()).toEqual([{ name: 'a', status: 'new' }]);
@@ -391,7 +391,7 @@ describe('migrate', () => {
     db.prepare("INSERT INTO nas_folders (path_key, path, name, share, status, origin, first_seen_at, last_seen_at) VALUES ('s/a', 'p', 'a', 's', 'new', 'scan', 1, 1)").run();
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-06T03:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([9, 10, 11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([9, 10, 11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261206-030000-before-009[.]db$/);
     expect(db.prepare('SELECT name, status FROM nas_folders').all()).toEqual([{ name: 'a', status: 'new' }]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM nas_ops').get()).toEqual({ n: 0 });
@@ -424,7 +424,7 @@ describe('migrate', () => {
     t.run('t3', 'series', 'بلا سنة', null, 'بلا سنه');
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-06T16:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([10, 11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([10, 11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261206-160000-before-010[.]db$/);
     expect(db.prepare('SELECT jf_id, year, latest_year FROM titles ORDER BY id').all()).toEqual([
       { jf_id: 't1', year: 2024, latest_year: 2024 }, { jf_id: 't2', year: 1999, latest_year: 1999 }, { jf_id: 't3', year: null, latest_year: null },
@@ -457,7 +457,7 @@ describe('migrate', () => {
       INSERT INTO view_events (title_jf_id, client_hash, device, route, started_at) VALUES ('t1', 'a', 'android', 'a', 100), ('t1', 'b', 'ios', 'b', 300), ('t1', 'a', 'android', 'a', 200), ('gone', 'c', 'other', 'c', 50);`);
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-06T18:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([11, 12]);
+    expect(r.applied.map((m) => m.version)).toEqual([11, 12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261206-180000-before-011[.]db$/);
     expect(db.prepare('SELECT jf_id, year, latest_year, folder, tmdb_id FROM titles ORDER BY id').all()).toEqual([
       { jf_id: 't1', year: 2020, latest_year: 2020, folder: null, tmdb_id: null }, { jf_id: 't2', year: null, latest_year: null, folder: null, tmdb_id: null },
@@ -513,7 +513,7 @@ describe('migrate', () => {
       INSERT INTO name_map (kind, source, name_ar) VALUES ('team', 'Inter', 'الإنتر');`);
     const backups = tmp('sa7-bk-');
     const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-07T02:00:00Z') });
-    expect(r.applied.map((m) => m.version)).toEqual([12]);
+    expect(r.applied.map((m) => m.version)).toEqual([12, 13]);
     expect(r.backupFile).toMatch(/sa7-20261207-020000-before-012[.]db$/);
     expect(db.prepare('SELECT home, away, home_full, away_full, manual FROM matches ORDER BY id').all()).toEqual([
       { home: 'Man City', away: 'Inter', home_full: null, away_full: null, manual: 0 },
@@ -523,6 +523,64 @@ describe('migrate', () => {
     expect(db.prepare("SELECT source, name_ar FROM name_map WHERE kind = 'team'").all()).toEqual([{ source: 'Inter', name_ar: 'الإنتر' }]);
     db.prepare("UPDATE matches SET home_full = 'Manchester City FC', away_full = 'FC Internazionale Milano' WHERE id = 1").run();
     expect(db.prepare('SELECT home_full, away_full FROM matches WHERE id = 1').get()).toEqual({ home_full: 'Manchester City FC', away_full: 'FC Internazionale Milano' });
+  });
+
+  it('a server at 012_match_names gets 013_free_cards: a copy first, nothing given out, and a card can stand only as the data model says', () => {
+    const db = newDb();
+    const all = loadMigrations(MIGRATIONS_DIR);
+    const upTo12 = dirWith(Object.fromEntries(all.filter((m) => m.version <= 12).map((m) => [`${String(m.version).padStart(3, '0')}_${m.name}.sql`, m.sql])));
+    expect(migrate(db, { dir: upTo12 }).current).toBe(12);
+    db.raw.exec("INSERT INTO settings (key, value) VALUES ('matches.enabled', 'true')");
+    const backups = tmp('sa7-bk-');
+    const r = migrate(db, { backupDir: backups, now: () => new Date('2026-12-07T04:00:00Z') });
+    expect(r.applied.map((m) => m.version)).toEqual([13]);
+    expect(r.backupFile).toMatch(/sa7-20261207-040000-before-013[.]db$/);
+    // nothing is given out by the migration: no pool, no card, and no setting written (cards.enabled stays at its default, off)
+    for (const t of ['card_pools', 'card_batches', 'cards', 'card_wins']) expect(db.prepare(`SELECT count(*) AS n FROM ${t}`).get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT key FROM settings WHERE key LIKE 'cards.%'").all()).toEqual([]);
+    expect(db.prepare("SELECT value FROM settings WHERE key = 'matches.enabled'").get()).toEqual({ value: 'true' });
+
+    db.raw.exec(`INSERT INTO card_pools (id, name, created_at) VALUES (1, 'عادي 200', 1);
+      INSERT INTO card_batches (id, pool_id, lines, added, duplicates, invalid, created_at) VALUES (1, 1, 2, 2, 0, 0, 1);
+      INSERT INTO card_batches (id, round_id, lines, added, duplicates, invalid, created_at) VALUES (2, 7, 1, 1, 0, 0, 1);
+      INSERT INTO cards (id, code, pool_id, batch_id) VALUES (1, 'A-1', 1, 1), (2, 'A-2', 1, 1);
+      INSERT INTO cards (id, code, round_id, batch_id) VALUES (3, 'M-1', 7, 2);`);
+    const refused = (sql: string) => expect(() => db.raw.exec(sql), sql).toThrow(/constraint/i);
+    // a pool's name once, whatever the case; a card's number once, in any pool or for any match
+    refused("INSERT INTO card_pools (name, created_at) VALUES ('عادي 200', 2)");
+    db.raw.exec("INSERT INTO card_pools (id, name, created_at) VALUES (2, 'VIP', 2)");
+    refused("INSERT INTO card_pools (name, created_at) VALUES ('vip', 2)");
+    refused("INSERT INTO cards (code, pool_id, batch_id) VALUES ('A-1', 2, 1)");
+    refused("INSERT INTO cards (code, round_id, batch_id) VALUES ('A-2', 7, 2)");
+    // a batch belongs to a pool or to a match, not both and not neither; it adds at least one card
+    refused('INSERT INTO card_batches (lines, added, duplicates, invalid, created_at) VALUES (1, 1, 0, 0, 1)');
+    refused('INSERT INTO card_batches (pool_id, round_id, lines, added, duplicates, invalid, created_at) VALUES (1, 7, 1, 1, 0, 0, 1)');
+    refused('INSERT INTO card_batches (pool_id, lines, added, duplicates, invalid, created_at) VALUES (1, 1, 0, 1, 0, 1)');
+    refused('INSERT INTO card_batches (pool_id, lines, added, duplicates, invalid, created_at) VALUES (99, 1, 1, 0, 0, 1)');
+    // a card: in a pool or of a match; reserved only from a pool for a match; free in a pool means held for no match
+    refused("INSERT INTO cards (code, batch_id) VALUES ('X-1', 1)");
+    refused("INSERT INTO cards (code, pool_id, batch_id, status) VALUES ('X-2', 1, 1, 'reserved')");
+    refused("INSERT INTO cards (code, round_id, batch_id, status) VALUES ('X-3', 7, 2, 'reserved')");
+    refused("INSERT INTO cards (code, pool_id, round_id, batch_id, status) VALUES ('X-4', 1, 7, 1, 'available')");
+    refused("INSERT INTO cards (code, pool_id, batch_id, status) VALUES ('X-5', 1, 1, 'gone')");
+    refused("INSERT INTO cards (code, pool_id, batch_id) VALUES ('X-6', 99, 1)");
+    refused("INSERT INTO cards (code, pool_id, batch_id) VALUES ('X-7', 1, 99)");
+    db.raw.exec("INSERT INTO cards (id, code, pool_id, round_id, batch_id, status) VALUES (4, 'R-1', 1, 7, 1, 'reserved'), (5, 'W-1', 1, 7, 1, 'won')");
+    // a winner: one per card; a prediction's win names its match and a draw's names none
+    db.raw.exec("INSERT INTO card_wins (card_id, method, ip, device, day, won_at) VALUES (1, 'lucky', '10.0.0.3', 'android', '2026-12-07', 5)");
+    refused("INSERT INTO card_wins (card_id, method, ip, device, day, won_at) VALUES (1, 'treasure', '10.0.0.4', 'ios', '2026-12-07', 6)");
+    refused("INSERT INTO card_wins (card_id, method, ip, device, day, won_at) VALUES (99, 'lucky', '10.0.0.4', 'ios', '2026-12-07', 6)");
+    refused("INSERT INTO card_wins (card_id, method, ip, device, day, won_at) VALUES (2, 'raffle', '10.0.0.4', 'ios', '2026-12-07', 6)");
+    refused("INSERT INTO card_wins (card_id, method, ip, device, day, won_at) VALUES (2, 'lucky', '10.0.0.4', 'tv', '2026-12-07', 6)");
+    refused("INSERT INTO card_wins (card_id, method, ip, device, day, won_at) VALUES (2, 'prediction', '10.0.0.4', 'ios', '2026-12-07', 6)");
+    refused("INSERT INTO card_wins (card_id, method, round_id, ip, device, day, won_at) VALUES (2, 'lucky', 7, '10.0.0.4', 'ios', '2026-12-07', 6)");
+    db.raw.exec("INSERT INTO card_wins (card_id, method, round_id, ip, device_id, device, day, won_at) VALUES (5, 'prediction', 7, '10.0.0.4', 'd', 'ios', '2026-12-07', 6)");
+    // a card that was given out cannot be deleted from under its winner, nor a pool from under its cards
+    refused('DELETE FROM cards WHERE id = 1');
+    refused('DELETE FROM card_pools WHERE id = 1');
+    refused('DELETE FROM card_batches WHERE id = 1');
+    const indexes = (db.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'card%' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map((x) => x.name);
+    expect(indexes).toEqual(['card_batches_pool', 'card_wins_at', 'card_wins_day', 'card_wins_device', 'card_wins_ip', 'cards_batch', 'cards_pool', 'cards_round']);
   });
 
   it('ships the real migrations with LF line endings and stable checksums', () => {
