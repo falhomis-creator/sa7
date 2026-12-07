@@ -65,11 +65,17 @@ export interface LuckyAdmin {
 }
 export interface TreasureSettings {
   enabled: boolean;
-  pages: number;
+  /** «مدة المشاهدة» (T130, ق-11.62). */
   seconds: number;
   chance: number;
   daily: number;
   poolId: number | null;
+  /** T130: downloaders left out (ق-11.66), and the owner's two texts (ق-11.70). */
+  dlBlock: boolean;
+  dlGb: number;
+  dlHours: number;
+  note: string;
+  dlNote: string;
 }
 export interface TreasureAdmin {
   settings: TreasureSettings;
@@ -77,6 +83,8 @@ export interface TreasureAdmin {
   problem: LuckyProblem | null;
   givenToday: number;
   stopped: 'stock' | 'daily_cap' | 'share' | null;
+  /** T130 (ق-11.77): left out now for downloading. */
+  excluded: { devices: number; addresses: number };
 }
 export interface Overview {
   today: string;
@@ -876,12 +884,21 @@ function LuckyCard({ lucky, pools }: { lucky: LuckyAdmin; pools: Pool[] }) {
   );
 }
 
-// ---- the hidden treasure (T129.4)
-const PAGES_GEN: CountForms = { none: '', one: 'صفحة واحدة', two: 'صفحتين', few: 'صفحات', many: 'صفحة', unit: 'صفحة' };
+// ---- the hidden treasure (T129.4; for watchers only, downloaders left out, the owner's texts: T130)
 const SECONDS_GEN: CountForms = { none: '', one: 'ثانية واحدة', two: 'ثانيتين', few: 'ثوانٍ', many: 'ثانية', unit: 'ثانية' };
+const HOURS_GEN: CountForms = { none: '', one: 'ساعة واحدة', two: 'ساعتين', few: 'ساعات', many: 'ساعة', unit: 'ساعة' };
+const ADDRESSES: CountForms = { none: 'لا عناوين', one: 'عنوان واحد', two: 'عنوانان', few: 'عناوين', many: 'عنواناً', unit: 'عنوان' };
+const DEVICES_N: CountForms = { none: 'لا أجهزة', one: 'جهاز واحد', two: 'جهازان', few: 'أجهزة', many: 'جهازاً', unit: 'جهاز' };
+/** The owner's texts: up to this many characters (ق-11.70). */
+export const NOTE_MAX = 300;
+const chars = (t: string): number => [...t.trim()].length;
 
 /** "دقيقتين" when the seconds are whole minutes, else "90 ثانية". */
-export const browseTime = (seconds: number): string => (seconds % 60 === 0 ? counted(seconds / 60, MINUTES_WORDS) : counted(seconds, SECONDS_GEN));
+export const watchTime = (seconds: number): string => (seconds % 60 === 0 ? counted(seconds / 60, MINUTES_WORDS) : counted(seconds, SECONDS_GEN));
+/** "2 جيجابايت", "1.5 جيجابايت". */
+const gb = (n: number): string => `${String(n)} جيجابايت`;
+/** The downloaders' rule in one phrase. */
+export const downloadRuleText = (s: TreasureSettings): string => `من حمّل أكثر من ${gb(s.dlGb)} في 24 ساعة يُستثنى ${counted(s.dlHours, HOURS_GEN)}`;
 
 /** Why subscribers get no box, in the owner's words (ق-11.42). */
 export function treasureProblemText(t: TreasureAdmin): string | null {
@@ -916,34 +933,54 @@ export function treasureRule(t: TreasureAdmin): string {
   const s = t.settings;
   if (!s.enabled) return 'الكنز المخفي: موقوف.';
   const share = s.daily > 0 ? `، حتى ${counted(s.daily, CARDS)} في اليوم` : '';
-  return `الكنز المخفي: بعد ${counted(s.pages, PAGES_GEN)} أو ${browseTime(s.seconds)} من التصفح، احتمال ${count(s.chance)}%${share}${t.pool ? ` من «${t.pool.name}»` : '، بلا فئة'}.`;
+  const dl = s.dlBlock ? `؛ ${downloadRuleText(s)}` : '';
+  return `الكنز المخفي: بعد ${watchTime(s.seconds)} من المشاهدة، احتمال ${count(s.chance)}%${share}${t.pool ? ` من «${t.pool.name}»` : '، بلا فئة'}${dl}.`;
 }
 
 function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Pool[] }) {
   const qc = useQueryClient();
   const s = treasure.settings;
   const [on, setOn] = useState(s.enabled);
-  const [pages, setPages] = useState(String(s.pages));
   const [secs, setSecs] = useState(String(s.seconds));
   const [chance, setChance] = useState(String(s.chance));
   const [daily, setDaily] = useState(String(s.daily));
   const [pool, setPool] = useState<string>(s.poolId === null ? '' : String(s.poolId));
+  const [dlOn, setDlOn] = useState(s.dlBlock);
+  const [dlGb, setDlGb] = useState(String(s.dlGb));
+  const [dlHours, setDlHours] = useState(String(s.dlHours));
+  const [note, setNote] = useState(s.note);
+  const [dlNote, setDlNote] = useState(s.dlNote);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [ok, setOk] = useState(false);
-  const ids = { pages: useId(), secs: useId(), chance: useId(), daily: useId(), pool: useId() };
+  const ids = { secs: useId(), chance: useId(), daily: useId(), pool: useId(), dlGb: useId(), dlHours: useId(), note: useId(), dlNote: useId() };
 
   const whole = (v: string, min: number, max: number): number | null => (/^\d{1,6}$/.test(v.trim()) && Number(v) >= min && Number(v) <= max ? Number(v) : null);
-  const values = { pages: whole(pages, 1, 100), secs: whole(secs, 10, 3600), chance: whole(chance, 1, 100), daily: whole(daily, 0, 100_000) };
-  const bad = { pages: values.pages === null, secs: values.secs === null, chance: values.chance === null, daily: values.daily === null };
+  /** 0.5 to 1000 in steps of 0.5 (ق-11.66). */
+  const halves = (v: string): number | null => (/^\d{1,4}(\.\d{1,2})?$/.test(v.trim()) && Number.isInteger(Number(v) * 2) && Number(v) >= 0.5 && Number(v) <= 1000 ? Number(v) : null);
+  const values = { secs: whole(secs, 10, 3600), chance: whole(chance, 1, 100), daily: whole(daily, 0, 100_000), dlGb: halves(dlGb), dlHours: whole(dlHours, 1, 168) };
+  const bad = {
+    secs: values.secs === null,
+    chance: values.chance === null,
+    daily: values.daily === null,
+    dlGb: values.dlGb === null,
+    dlHours: values.dlHours === null,
+    note: chars(note) > NOTE_MAX,
+    dlNote: chars(dlNote) > NOTE_MAX,
+  };
   const changes: Record<string, unknown> = {};
   if (on !== s.enabled) changes['cards.treasure.enabled'] = on;
-  if (values.pages !== null && values.pages !== s.pages) changes['cards.treasure.pages'] = values.pages;
   if (values.secs !== null && values.secs !== s.seconds) changes['cards.treasure.seconds'] = values.secs;
   if (values.chance !== null && values.chance !== s.chance) changes['cards.treasure.chance'] = values.chance;
   if (values.daily !== null && values.daily !== s.daily) changes['cards.treasure.daily'] = values.daily;
   if (pool !== '' && Number(pool) !== s.poolId) changes['cards.treasure.pool'] = Number(pool);
+  if (dlOn !== s.dlBlock) changes['cards.treasure.dl_block'] = dlOn;
+  if (values.dlGb !== null && values.dlGb !== s.dlGb) changes['cards.treasure.dl_gb'] = values.dlGb;
+  if (values.dlHours !== null && values.dlHours !== s.dlHours) changes['cards.treasure.dl_hours'] = values.dlHours;
+  // the server keeps a text trimmed: spaces around it are no change
+  if (note.trim() !== s.note) changes['cards.treasure.note'] = note;
+  if (dlNote.trim() !== s.dlNote) changes['cards.treasure.dl_note'] = dlNote;
   const choices = pools.filter((p) => !p.archived || p.id === s.poolId);
-  const anyBad = bad.pages || bad.secs || bad.chance || bad.daily;
+  const anyBad = Object.values(bad).some(Boolean);
 
   const save = useMutation({
     mutationFn: () => adminApi.put('/api/admin/settings', { changes }),
@@ -964,17 +1001,29 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
   };
   const problem = treasureProblemText(treasure);
   const stopped = treasureStoppedText(treasure);
-  const field = (id: string, label: string, value: string, set: (v: string) => void, wrong: boolean, unit?: string) => (
+  const field = (id: string, label: string, value: string, set: (v: string) => void, wrong: boolean, unit?: string, mode: 'numeric' | 'decimal' = 'numeric') => (
     <div className="flex min-w-0 flex-col gap-1">
       <label htmlFor={id} className="text-xs text-muted">
         {label}
       </label>
       <span className="flex items-center gap-1.5">
-        <input id={id} inputMode="numeric" value={value} onChange={(e) => set(e.target.value)} aria-invalid={wrong} className={`${INPUT} w-24 max-w-full`} />
+        <input id={id} inputMode={mode} value={value} onChange={(e) => set(e.target.value)} aria-invalid={wrong} className={`${INPUT} w-24 max-w-full`} />
         {unit && <span className="text-sm text-muted">{unit}</span>}
       </span>
     </div>
   );
+  const text = (id: string, label: string, help: string, value: string, set: (v: string) => void, wrong: boolean) => (
+    <div className="flex min-w-0 flex-col gap-1">
+      <label htmlFor={id} className="text-xs text-muted">
+        {label}
+      </label>
+      <textarea id={id} rows={3} value={value} onChange={(e) => set(e.target.value)} aria-invalid={wrong} aria-describedby={`${id}-n`} className={`${INPUT} w-full`} />
+      <span id={`${id}-n`} className={`text-xs ${wrong ? 'text-danger' : 'text-muted'}`}>
+        {help} <span dir="ltr">{chars(value)}/{NOTE_MAX}</span>
+      </span>
+    </div>
+  );
+  const watchedNow = values.secs !== null && values.secs >= 60 ? ` (${watchTime(values.secs)})` : '';
 
   return (
     <form onSubmit={submit} onChange={() => setOk(false)} aria-label="الكنز المخفي" className={`${CARD} space-y-4`}>
@@ -985,16 +1034,18 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
           تشغيل الكنز المخفي
         </label>
       </div>
-      <p className="text-sm text-muted">بعد عدد من الصفحات أو مدة من التصفح (التبويبات والأقسام والأعمال والبحث والبث) يسأل الجوال السيرفر، والسيرفر يقرر باحتمالك: إن أصاب ظهر للمشترك صندوق هدية عائم، يفتحه خلال دقيقتين فيجد كرتاً.</p>
+      <p className="text-sm text-muted">
+        للمشاهدين فقط: من شغّل فيلماً أو حلقة أو قناة مباشرة أو أغنية «مدة المشاهدة»، يسأل جواله السيرفر حين يخرج من المشغّل. السيرفر يتحقق من المشاهدة بنفسه، ثم يقرر باحتمالك: إن أصاب ظهر للمشترك صندوق هدية عائم، يفتحه خلال دقيقتين فيجد كرتاً. التصفح وحده لا يكفي.
+      </p>
       <p role="status" aria-label="حال الكنز المخفي" className="text-sm">
         صُرف اليوم من الكنز: {count(treasure.givenToday)}.
+        {s.dlBlock && ` المستثنون الآن لتحميلهم: ${counted(treasure.excluded.devices, DEVICES_N)} و${counted(treasure.excluded.addresses, ADDRESSES)}.`}
       </p>
       {problem && <p className="text-sm text-warn">{problem}</p>}
       {stopped && <p className="text-sm text-warn">{stopped}</p>}
 
       <div className="flex flex-wrap items-end gap-3">
-        {field(ids.pages, 'بعد عدد صفحات', pages, setPages, bad.pages, 'صفحة')}
-        {field(ids.secs, 'أو بعد مدة تصفح', secs, setSecs, bad.secs, 'ثانية')}
+        {field(ids.secs, 'مدة المشاهدة', secs, setSecs, bad.secs, `ثانية${watchedNow}`)}
         {field(ids.chance, 'احتمال الصندوق', chance, setChance, bad.chance, '%')}
         {field(ids.daily, 'حصة الكنز في اليوم (0 بلا حصة)', daily, setDaily, bad.daily, 'كرت')}
         <div className="flex min-w-0 max-w-full flex-col gap-1">
@@ -1012,10 +1063,32 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
           </select>
         </div>
       </div>
-      {bad.pages && <Problem>عدد الصفحات صحيح من 1 إلى 100.</Problem>}
-      {bad.secs && <Problem>المدة صحيحة من 10 إلى 3600 ثانية.</Problem>}
+
+      <fieldset className="space-y-3 rounded-lg border border-line p-3">
+        <legend className="px-1 text-sm font-medium">المحمّلون</legend>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={dlOn} onChange={(e) => setDlOn(e.target.checked)} />
+          استثناء من يحمّل كثيراً من الكنز
+        </label>
+        <p className="text-xs text-muted">جهاز أو عنوان تجاوز تحميله عبر البوابة الحد في أي 24 ساعة متتالية لا يُعطى صندوقاً طوال المدة، ويرى رسالتك. يُحسب في السيرفر بقاعدة «الجهاز أو العنوان» أو «الجهاز فقط» من الإعدادات.</p>
+        <div className="flex flex-wrap items-end gap-3">
+          {field(ids.dlGb, 'حد التحميل في 24 ساعة', dlGb, setDlGb, bad.dlGb, 'جيجابايت', 'decimal')}
+          {field(ids.dlHours, 'مدة الاستثناء', dlHours, setDlHours, bad.dlHours, 'ساعة')}
+        </div>
+      </fieldset>
+
+      <fieldset className="space-y-3 rounded-lg border border-line p-3">
+        <legend className="px-1 text-sm font-medium">رسائل المشتركين</legend>
+        {text(ids.note, 'شرح الكنز', 'يظهر في نافذة الصندوق وفي «كروتي». اتركه فارغاً فلا يظهر.', note, setNote, bad.note)}
+        {text(ids.dlNote, 'رسالة الاستثناء', 'تظهر لمن استُثني لتحميله، عند خروجه من المشغّل وفي «كروتي»، ومعها متى يعود الكنز.', dlNote, setDlNote, bad.dlNote)}
+      </fieldset>
+
+      {bad.secs && <Problem>مدة المشاهدة صحيحة من 10 إلى 3600 ثانية.</Problem>}
       {bad.chance && <Problem>الاحتمال صحيح من 1 إلى 100.</Problem>}
       {bad.daily && <Problem>الحصة صحيحة من 0 إلى 100,000.</Problem>}
+      {bad.dlGb && <Problem>حد التحميل من 0.5 إلى 1000 جيجابايت، بخطوات نصف جيجا (2 أو 2.5).</Problem>}
+      {bad.dlHours && <Problem>مدة الاستثناء صحيحة من 1 إلى 168 ساعة.</Problem>}
+      {(bad.note || bad.dlNote) && <Problem>الرسالة حتى {count(NOTE_MAX)} حرف.</Problem>}
       {Object.entries(errors).map(([k, v]) => (
         <Problem key={k}>{k === '' ? v : `القيمة مرفوضة (${k}): ${v}`}</Problem>
       ))}

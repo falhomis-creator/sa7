@@ -706,3 +706,12 @@ export function keepCards(items: Omit<KeptCard, 'until'>[], keepDays: number, no
   if (JSON.stringify(next) === JSON.stringify(keptCards(now))) return;
   updateDevice((d) => ({ ...d, cards: next }));
 }
+
+// ---------------------------------------------------------------- the hidden treasure (T130.2, ق-11.70)
+/** The message of being left out for downloading was shown for this end already: once per leaving out. */
+export function treasureNoticeShown(until: string): boolean {
+  return readDevice().treasureNotice === until;
+}
+export function markTreasureNotice(until: string): void {
+  if (!treasureNoticeShown(until)) updateDevice((d) => ({ ...d, treasureNotice: until }));
+}

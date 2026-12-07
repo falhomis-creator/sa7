@@ -1,4 +1,6 @@
 // T129.6 — "الكروت المجانية" on the server (decision ق-11; run by verify-cards.ps1).
+// T130.2: the hidden treasure for watchers only (FR-1613): migration 015, its settings, nginx's copy
+// of the live playlists ("mirror"), and who is left out for downloading.
 //   node deploy\verify\cards.mjs [--port 80]
 //
 // It reads and asks only: it draws no card, opens no box, sends no prediction, changes no setting.
@@ -9,7 +11,7 @@
 //     upload LOOK (commit: false) of about 1 MB to a pool that does not exist (422), to see nginx
 //     let a whole cards file through
 //
-//   1. the database: migrations 013_free_cards and 014_predictions and the copy before them; the
+//   1. the database: migrations 013_free_cards, 014_predictions and 015_download_hours and the copy before them; the
 //      switches as set; the pools (free, held, given); the matches opened for predictions; the
 //      winners by way, today and in all; and the books balance: every card given has one winner
 //      and every winner a given card; no card held for a match that is closed; a match's own cards
@@ -18,7 +20,9 @@
 //      list of predictions; the owner's card routes refused from a phone and without a session;
 //      an upload of a whole file passes nginx
 //   3. as a phone through nginx: the lucky hour, the treasure, the predictions and «كروتي»
-//      answer, never cached; the refusals above
+//      answer, never cached; the refusals above. T130: the treasure's answer of a watcher (no pages),
+//      nginx's config with the copy of the live playlists, the copy's path refused from outside, a
+//      playlist of a channel asked and no error of the copy in nginx's error.log
 //   4. no card number in the logs of nginx or of the backend (ق-11.24): the cards given and up to
 //      2000 others, looked for in the last 32 MB of each log; only how many are found is said,
 //      never a number
@@ -48,6 +52,8 @@ const OUT = path.join(ROOT, 'logs', 'verify');
 const DB = path.join(ROOT, 'data', 'sa7.db');
 const BACKUPS = path.join(ROOT, 'data', 'backups');
 const LOG_DIRS = [path.join(NGINX_DIR, 'logs'), path.join(ROOT, 'logs', 'services')];
+const LIVE_CONF = path.join(NGINX_DIR, 'conf', 'sa7-dynamic-live.conf');
+const ERROR_LOG = path.join(NGINX_DIR, 'logs', 'error.log');
 const LOG_TAIL = 32 * 1_048_576;
 const SAMPLE_OTHERS = 2000;
 const CHROME = 'Mozilla/5.0 (Linux; Android 14; SM-A546E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -65,11 +71,15 @@ const DEFAULTS = {
   'cards.lucky.minutes': 60,
   'cards.lucky.pool': null,
   'cards.treasure.enabled': false,
-  'cards.treasure.pages': 5,
   'cards.treasure.seconds': 120,
   'cards.treasure.chance': 20,
   'cards.treasure.daily': 0,
   'cards.treasure.pool': null,
+  'cards.treasure.dl_block': true,
+  'cards.treasure.dl_gb': 2,
+  'cards.treasure.dl_hours': 24,
+  'cards.treasure.note': 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد يظهر لك عند خروجك من المشغّل صندوق هدية فيه كرت مجاني.',
+  'cards.treasure.dl_note': 'الكنز المخفي متوقف مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. يعود تلقائياً بعد انتهاء المدة.',
   'cards.predict.enabled': false,
 };
 const lans = Object.values(os.networkInterfaces())
@@ -135,7 +145,7 @@ const n = (sql, ...args) => Number(db.prepare(sql).get(...args)?.n ?? 0);
 
 // ---------------------------------------------------------------- 1. the database
 function database() {
-  heading('1. The database (migrations 013_free_cards and 014_predictions)');
+  heading('1. The database (migrations 013_free_cards, 014_predictions and 015_download_hours)');
   if (!fs.existsSync(DB)) {
     fail('data\\sa7.db', `${DB} not found`);
     return false;
@@ -154,9 +164,14 @@ function database() {
     return false;
   }
   pass('Migrations 013_free_cards and 014_predictions', `applied ${at(13)} and ${at(14)}`);
-  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[34]\.db$/.test(f)).sort() : [];
+  if (!at(15)) {
+    fail('Migration 015_download_hours (T130)', 'not applied: git pull, then deploy.ps1, then run this again');
+    return false;
+  }
+  pass('Migration 015_download_hours (T130)', `applied ${at(15)}`);
+  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[345]\.db$/.test(f)).sort() : [];
   if (copies.length) pass('The copy before migrating', `data\\backups\\${copies.at(-1)}`);
-  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db or -014.db: was the database new?');
+  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db, -014.db or -015.db: was the database new?');
 
   // the switches as set
   const on = (k) => (setting(k) === true ? 'on' : 'off');
@@ -168,7 +183,13 @@ function database() {
   };
   info('The general switch', `${on('cards.enabled')}; daily cap ${setting('cards.daily_cap') || 'open'}; one card per ${setting('cards.repeat_by') === 'device' ? 'device' : 'device or address'} every ${setting('cards.repeat_days')} day(s) ${setting('cards.repeat_block') ? '' : '(repeat rule off)'}`.trim());
   info('The lucky hour', `${on('cards.lucky.enabled')}; ${setting('cards.lucky.start')} Yemen time, ${setting('cards.lucky.count')} card(s) in ${setting('cards.lucky.minutes')} min, from ${pool('cards.lucky.pool')}`);
-  info('The hidden treasure', `${on('cards.treasure.enabled')}; after ${setting('cards.treasure.pages')} page(s) or ${setting('cards.treasure.seconds')} s, chance ${setting('cards.treasure.chance')}%, ${setting('cards.treasure.daily') || 'no'} share a day, from ${pool('cards.treasure.pool')}`);
+  info('The hidden treasure', `${on('cards.treasure.enabled')}; after ${setting('cards.treasure.seconds')} s of watching, chance ${setting('cards.treasure.chance')}%, ${setting('cards.treasure.daily') || 'no'} share a day, from ${pool('cards.treasure.pool')}`);
+  const chars = (k) => [...String(setting(k) ?? '')].length;
+  info('The treasure\'s downloaders and texts', `${setting('cards.treasure.dl_block') === false ? 'downloaders not left out' : `over ${setting('cards.treasure.dl_gb')} GB in 24 h left out for ${setting('cards.treasure.dl_hours')} h`}; the explanation ${chars('cards.treasure.note') ? `${chars('cards.treasure.note')} characters` : 'empty (not shown)'}, the message to downloaders ${chars('cards.treasure.dl_note') ? `${chars('cards.treasure.dl_note')} characters` : 'empty (not shown)'}`);
+  const pages = db.prepare("SELECT 1 FROM settings WHERE key = 'cards.treasure.pages'").get();
+  if (pages) info('cards.treasure.pages', 'still saved from before T130: unused now (the watching is the condition)');
+  const hourNow = Math.floor(nowS() / 3600);
+  info('Downloads per hour (015)', `${n('SELECT count(*) AS n FROM download_hours WHERE hour > ?', hourNow - 24)} row(s) in the last 24 hours, ${n('SELECT count(*) AS n FROM download_hours')} kept in all (9 days at most)`);
   info('The match prediction', on('cards.predict.enabled'));
   if (setting('cards.enabled') !== true) info('Nothing shows to subscribers', 'the general switch is off (the state after deploy): the checklist says when to turn it on');
   if (!env.SA7_GRANT_SECRET) warn('SA7_GRANT_SECRET', 'not in .env: a treasure box showing when the backend restarts cannot be opened after it');
@@ -218,6 +239,9 @@ async function asOwner() {
     const missing = ['lucky', 'treasure', 'predict'].filter((k) => !o?.[k]);
     if (missing.length) fail('The cards page', `no ${missing.join(', ')} in the answer: this backend is older than T129.5`);
     else pass('The cards page', `the lucky hour, the treasure and the prediction are in it (as ${who})`);
+    const t = o?.treasure;
+    if (t && (!t.excluded || !('dlBlock' in (t.settings ?? {})))) fail('The treasure in the cards page', 'no downloaders in the answer: this backend is older than T130');
+    else if (t) info('Left out of the treasure now for downloading', t.settings.dlBlock ? `${t.excluded.devices} device(s) and ${t.excluded.addresses} address(es)` : 'the rule is off');
     const free = n("SELECT count(*) AS n FROM cards c JOIN card_pools p ON p.id = c.pool_id WHERE c.status = 'available' AND p.archived = 0");
     const held = n("SELECT count(*) AS n FROM cards WHERE status = 'reserved' OR (status = 'available' AND pool_id IS NULL)");
     if (o?.totals?.available === free && o?.totals?.reserved === held) pass('Its numbers', `${free} free, ${held} held for matches: as in the database`);
@@ -254,7 +278,8 @@ async function asPhone() {
   const h = { 'X-Sa7-Device': MY_DEVICE };
   for (const [p, shape] of [
     ['/api/cards/lucky', (j) => typeof j?.status === 'string' && typeof j?.now === 'string'],
-    ['/api/cards/treasure', (j) => j?.status === 'hidden' || j?.status === 'active'],
+    // T130: a watcher's answer: the seconds, the owner's text, whether this phone is left out; no pages any more
+    ['/api/cards/treasure', (j) => j?.status === 'hidden' || (j?.status === 'active' && typeof j.seconds === 'number' && 'note' in j && 'excluded' in j && !('pages' in j))],
     ['/api/cards/predict', (j) => j?.status === 'hidden' || Array.isArray(j?.rounds)],
     ['/api/cards/mine', (j) => Array.isArray(j?.items) && typeof j?.keepDays === 'number'],
   ]) {
@@ -274,6 +299,45 @@ async function asPhone() {
   r = await req(`${phone}/api/cards/seen`, { method: 'POST', body: { deviceId: MY_DEVICE, ids: [1] } });
   if (r.status === 200 && r.json?.marked === 0) pass('"seen" for a card that is not the phone\'s', 'nothing marked');
   else fail('"seen" for a card that is not the phone\'s', `HTTP ${r.status} ${JSON.stringify(r.json)}`);
+  await liveCopy();
+}
+
+// ---------------------------------------------------------------- T130: nginx's copy of the live playlists
+async function liveCopy() {
+  if (!fs.existsSync(LIVE_CONF)) fail('nginx: sa7-dynamic-live.conf', `${LIVE_CONF} not found: deploy.ps1 writes it`);
+  else {
+    const conf = fs.readFileSync(LIVE_CONF, 'utf8');
+    if (/mirror\s+\/_sa7_live_seen;/.test(conf) && /location\s*=\s*\/_sa7_live_seen\s*\{[^}]*internal;/.test(conf)) pass('nginx: the copy of the live playlists', 'mirror /_sa7_live_seen, internal');
+    else fail('nginx: the copy of the live playlists', 'not in sa7-dynamic-live.conf: the file is from before T130; run deploy.ps1');
+  }
+  const outside = await req(`${phone}/_sa7_live_seen`, { headers: { 'X-Sa7-Live': '/live/x.m3u8' } });
+  if (outside.status === 404) pass('The copy\'s path from a phone', '404: only nginx itself sends it');
+  else fail('The copy\'s path from a phone', `HTTP ${outside.status} (should be 404)`);
+  // a playlist of a channel of the portal's folder, as a phone asks it; then no error of the copy in nginx's log
+  const ch = db.prepare("SELECT name, source FROM channels WHERE source_type = 'local' AND visible = 1 ORDER BY sort_order, id LIMIT 1").get();
+  if (!ch) {
+    info('A live playlist', 'no channel of the portal\'s folder shown to subscribers: nothing to ask');
+    return;
+  }
+  const before = fs.existsSync(ERROR_LOG) ? fs.statSync(ERROR_LOG).size : 0;
+  const t = Date.now();
+  const pl = await req(`${phone}/live/${encodeURIComponent(ch.source)}`);
+  const ms = Date.now() - t;
+  if (pl.status === 200) pass(`A live playlist («${ch.name}»)`, `HTTP 200 in ${ms} ms`);
+  else if (pl.status === 404) warn(`A live playlist («${ch.name}»)`, '404: the channel is not running now (Sa7Live): the copy is checked when it runs');
+  else warn(`A live playlist («${ch.name}»)`, `HTTP ${pl.status}`);
+  await new Promise((res) => setTimeout(res, 1500));
+  if (fs.existsSync(ERROR_LOG)) {
+    const size = fs.statSync(ERROR_LOG).size;
+    const fd = fs.openSync(ERROR_LOG, 'r');
+    const len = Math.min(Math.max(0, size - before), 65536);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    fs.closeSync(fd);
+    const bad = buf.toString('latin1').split('\n').filter((l) => l.includes('_sa7_live_seen'));
+    if (bad.length) fail('The copy reached the backend', `nginx error.log: ${bad.at(-1).slice(0, 200)}`);
+    else pass('The copy reached the backend', 'no error of /_sa7_live_seen in nginx\'s error.log');
+  }
 }
 
 // ---------------------------------------------------------------- 4. the logs

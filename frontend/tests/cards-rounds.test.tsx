@@ -64,7 +64,7 @@ function backend(c: Call): Response {
       pools,
       settings: SETTINGS,
       lucky: { settings: off, pool: null, problem: 'off', state: { status: 'hidden', now: iso(S) }, window: { startAt: iso(S + 3 * 3600), endAt: iso(S + 4 * 3600), open: false } },
-      treasure: { settings: { enabled: false, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: null }, pool: null, problem: 'off', givenToday: 0, stopped: null },
+      treasure: { settings: { enabled: false, seconds: 120, chance: 20, daily: 0, poolId: null, dlBlock: true, dlGb: 2, dlHours: 24, note: '', dlNote: '' }, pool: null, problem: 'off', givenToday: 0, stopped: null, excluded: { devices: 0, addresses: 0 } },
       predict: { enabled: predictOn, problem: predictOn ? null : 'off', open: list.rounds.filter((r) => r.state === 'open').length, waiting: list.rounds.filter((r) => r.state === 'waiting').length },
     });
   }
@@ -99,6 +99,9 @@ function backend(c: Call): Response {
 }
 
 beforeEach(() => {
+  // the fixtures are of 7 December: «اليوم» is said of that day, whatever day the tests run on
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Date.parse('2026-12-07T12:00:00Z'));
   calls = [];
   predictOn = false;
   list = { rounds: [], upcoming: [coming(1), coming(2, { home: 'الأهلي', away: 'الاتحاد', hidden: true })] };
@@ -112,7 +115,10 @@ beforeEach(() => {
     }),
   );
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 async function open(path = '/admin/cards?tab=predictions') {
   render(

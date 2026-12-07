@@ -1,20 +1,29 @@
-// T129.4 — "الكنز المخفي" for the subscriber (FR-1612; contract 3.12; decisions ق-11.41 to ق-11.46):
-// the pages and seconds counted only where they count, the roll when either reaches the owner's
-// number, the floating box and its end, opening it, every reason a box gives no card, nothing
-// over a player and nothing at all while the treasure is hidden.
+// T129.4 — "الكنز المخفي" for the subscriber (FR-1612; contract 3.12; decisions ق-11.42 to ق-11.46),
+// for watchers only since T130.2 (FR-1613; ق-11.62 to ق-11.71, from ق-11.78): the seconds counted
+// only while something plays (a video in a page, the audio bar), the roll when they reach the
+// owner's number and the subscriber is off a player, the floating box and its end, opening it,
+// every reason a box gives no card, the owner's text, a phone left out for downloading told once,
+// nothing over a player and nothing at all while the treasure is hidden.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../src/app/router';
-import { counts, isPlayer, TreasureBox, type OpenResult } from '../src/components/TreasureBox';
+import { isPlayer, STRIP_MS, TICK_MAX_MS, TreasureBox, type OpenResult } from '../src/components/TreasureBox';
 import { clearDevice, readDevice } from '../src/device/store';
 
 const myId = () => readDevice().id;
 import { makeQueryClient } from '../src/lib/queryClient';
+import type * as AudioModule from '../src/player/AudioPlayer';
 import type { HomeResponse } from '../src/lib/types';
 
 vi.unmock('../src/components/TreasureBox');
+// the audio bar's state, as the test sets it
+const audio = vi.hoisted(() => ({ playing: false }));
+vi.mock('../src/player/AudioPlayer', async (orig) => {
+  const real = await orig<typeof AudioModule>();
+  return { ...real, useAudioState: () => ({ ...real.useAudioState(), playing: audio.playing }) };
+});
 
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
 const TICKET = `1765130520.${'a'.repeat(22)}.${'b'.repeat(43)}`;
@@ -23,6 +32,7 @@ interface Call {
   method: string;
   url: string;
   body: Record<string, unknown> | undefined;
+  headers: Record<string, string>;
 }
 let calls: Call[];
 let look: () => Response;
@@ -33,14 +43,16 @@ beforeEach(() => {
   clearDevice();
   localStorage.clear();
   calls = [];
-  look = () => json({ status: 'active', pages: 3, seconds: 60 });
+  audio.playing = false;
+  document.querySelectorAll('video').forEach((v) => v.remove());
+  look = () => json({ status: 'active', seconds: 10, note: 'شاهد واربح', excluded: null });
   rolled = () => json({ box: true, ticket: TICKET, expiresAt: '2026-12-07T18:02:00Z', expiresInS: 120 });
   opened = () => json({ result: { ok: true, card: { code: '48217731', wonAt: '2026-12-07T18:00:31Z' } } }, 201);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
       const u = new URL(url, 'http://x');
-      calls.push({ method: init?.method ?? 'GET', url: u.pathname, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+      calls.push({ method: init?.method ?? 'GET', url: u.pathname, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined, headers: (init?.headers ?? {}) as Record<string, string> });
       if (u.pathname === '/api/cards/treasure') return look();
       if (u.pathname === '/api/cards/treasure/roll') return rolled();
       if (u.pathname === '/api/cards/treasure/open') return opened();
@@ -80,122 +92,247 @@ function mount(path = '/', client = makeQueryClient()) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { go: (to: string) => act(() => router.navigate(to)) };
+  return {
+    go: async (to: string) => {
+      await act(() => router.navigate(to));
+      // what the page change started (a roll) is sent and answered
+      await act(() => new Promise<void>((r) => setTimeout(r, 0)));
+    },
+  };
 }
 const looked = () => waitFor(() => expect(calls.some((c) => c.url === '/api/cards/treasure')).toBe(true));
 
-describe('which pages count', () => {
-  it('browsing counts; home, the phone\'s own pages and the players do not', () => {
-    for (const p of ['/tab/movies', '/section/12', '/title/abc', '/title/abc/', '/search', '/live', '/browse']) expect(counts(p), p).toBe(true);
-    for (const p of ['/', '/me', '/watch/abc', '/live/7', '/title/abc/extra', '/searching', '/tab']) expect(counts(p), p).toBe(false);
+/** A video in the page, playing (or paused, or ended). */
+function video(state: 'playing' | 'paused' | 'ended' = 'playing'): HTMLVideoElement {
+  const v = document.createElement('video');
+  // an ended video is paused too (as browsers do)
+  Object.defineProperty(v, 'paused', { get: () => state !== 'playing' });
+  Object.defineProperty(v, 'ended', { get: () => state === 'ended' });
+  document.body.appendChild(v);
+  return v;
+}
+/** The clock for the count: the interval and Date (the step between two seconds). */
+const fake = () => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+/** What was started (a look, a roll) is answered: a real turn of the event loop (setTimeout is not faked). */
+const flush = () => act(() => new Promise<void>((r) => setTimeout(r, 0)));
+const seconds = async (n: number) => {
+  act(() => vi.advanceTimersByTime(n * 1000));
+  await flush();
+};
+/** Mounted on a player with the look read, the clock fake. */
+async function onPlayer(path = '/watch/abc', client = makeQueryClient()) {
+  fake();
+  const m = mount(path, client);
+  // the answer read and the counter running (waitFor would poll on the fake interval)
+  for (let i = 0; i < 50 && client.getQueryState(['cards', 'treasure'])?.status !== 'success'; i++) await flush();
+  await flush();
+  expect(client.getQueryState(['cards', 'treasure'])?.status).toBe('success');
+  return m;
+}
+
+describe('which pages are players', () => {
+  it('the film\'s and the live channel\'s pages; not the lists', () => {
     for (const p of ['/watch/abc', '/live/7']) expect(isPlayer(p), p).toBe(true);
-    for (const p of ['/live', '/title/abc', '/']) expect(isPlayer(p), p).toBe(false);
+    for (const p of ['/live', '/title/abc', '/', '/tab/a', '/watching']) expect(isPlayer(p), p).toBe(false);
   });
 });
 
 describe('the count and the roll', () => {
-  it('rolls when the pages reach the owner\'s number, with the device id in the body, and starts again', async () => {
-    rolled = () => json({ box: false });
-    const { go } = mount('/');
+  it('asked with this phone\'s id in X-Sa7-Device', async () => {
+    mount('/');
     await looked();
-    await go('/tab/a');
-    await go('/me'); // not counted
-    await go('/title/x');
+    expect(calls.find((c) => c.url === '/api/cards/treasure')!.headers['X-Sa7-Device']).toBe(myId());
+  });
+
+  it('counts while a video plays; on the player no roll, leaving it rolls (the device id in the body), then from zero', async () => {
+    rolled = () => json({ box: false });
+    const { go } = await onPlayer();
+    const v = video();
+    await seconds(30);
     expect(rolls()).toHaveLength(0);
-    await go('/section/3');
+    v.remove();
+    await go('/title/x');
+    vi.useRealTimers(); // waitFor polls on the real clock
     await waitFor(() => expect(rolls()).toHaveLength(1));
     expect(rolls()[0]!.body).toEqual({ deviceId: myId() });
     expect(String(rolls()[0]!.body!.deviceId)).toMatch(/^[A-Za-z0-9_-]{22}$/);
-    // counted from zero again
-    await go('/title/y');
-    await go('/title/z');
+  });
+
+  it('the owner\'s seconds: one short, leaving asks nothing; back, one more second, leaving asks', async () => {
+    rolled = () => json({ box: false });
+    const { go } = await onPlayer('/live/3');
+    const v = video();
+    await seconds(9);
+    await go('/live');
+    expect(rolls()).toHaveLength(0);
+    await go('/live/3');
+    await seconds(1);
+    v.remove();
+    await go('/');
     expect(rolls()).toHaveLength(1);
-    await go('/search');
-    await waitFor(() => expect(rolls()).toHaveLength(2));
+    // counted from zero again
+    await go('/live/4');
+    video();
+    await seconds(9);
+    await go('/live');
+    expect(rolls()).toHaveLength(1);
   });
 
-  it('the page it opens on counts as the first page', async () => {
-    rolled = () => json({ box: false });
-    look = () => json({ status: 'active', pages: 2, seconds: 3600 });
-    const { go } = mount('/title/x');
-    await looked();
-    await act(async () => {});
+  it('browsing, a paused or an ended video count nothing', async () => {
+    const { go } = await onPlayer('/tab/a');
+    for (const p of ['/tab/b', '/title/c', '/search', '/live', '/browse', '/section/1']) await go(p);
+    await seconds(600);
+    video('paused');
+    video('ended');
+    await go('/watch/abc');
+    await seconds(600);
+    await go('/');
+    await seconds(5);
     expect(rolls()).toHaveLength(0);
-    // the landing page was counted before the owner's numbers arrived: one more page is two
-    await go('/title/y');
-    await waitFor(() => expect(rolls()).toHaveLength(1));
   });
 
-  it('rolls when the seconds on counting pages reach the owner\'s number, and only while the page is in view', async () => {
+  it('the audio bar playing counts on any page, and the roll comes there (not on a player)', async () => {
     rolled = () => json({ box: false });
-    look = () => json({ status: 'active', pages: 100, seconds: 10 });
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    const { go } = mount('/tab/a');
-    await looked();
-    await act(async () => {}); // the answer read, the counter running
-    act(() => vi.advanceTimersByTime(5_000));
-    // the page hidden: no seconds
-    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
-    act(() => vi.advanceTimersByTime(30_000));
+    const { go } = await onPlayer('/live/3');
+    audio.playing = true;
+    await go('/watch/abc'); // a render that reads the audio bar's state
+    await seconds(15);
     expect(rolls()).toHaveLength(0);
-    vis.mockReturnValue('visible');
-    // on a page that does not count: no seconds
-    await go('/me');
-    act(() => vi.advanceTimersByTime(30_000));
+    await go('/tab/a');
+    expect(rolls()).toHaveLength(1);
+    // browsing while it plays: the next roll after the owner's seconds, where the subscriber is
+    await seconds(9);
+    expect(rolls()).toHaveLength(1);
+    await seconds(1);
+    expect(rolls()).toHaveLength(2);
+  });
+
+  it('a phone asleep a long while counts a minute of it at most', async () => {
+    look = () => json({ status: 'active', seconds: 120, note: null, excluded: null });
+    rolled = () => json({ box: false });
+    const { go } = await onPlayer();
+    video();
+    // one tick ten minutes late: 60 seconds counted, not 600
+    vi.setSystemTime(Date.now() + 600_000);
+    await seconds(1);
+    expect(TICK_MAX_MS).toBe(60_000);
+    document.querySelectorAll('video').forEach((v) => v.remove());
+    await go('/');
     expect(rolls()).toHaveLength(0);
-    await go('/tab/b'); // a page: 2 pages, still far from 100
-    act(() => vi.advanceTimersByTime(4_000));
-    expect(rolls()).toHaveLength(0);
-    act(() => vi.advanceTimersByTime(1_000));
-    vi.useRealTimers(); // waitFor polls on the real clock
-    await waitFor(() => expect(rolls()).toHaveLength(1));
+    await go('/watch/abc');
+    video();
+    await seconds(60);
+    await go('/');
+    expect(rolls()).toHaveLength(1);
   });
 
   it('counts nothing and asks nothing while the treasure is hidden; turned on, it counts from zero', async () => {
     look = () => json({ status: 'hidden' });
     rolled = () => json({ box: false });
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const client = makeQueryClient();
-    const { go } = mount('/', client);
-    await looked();
-    await act(async () => {});
-    for (const p of ['/tab/b', '/title/c', '/search', '/live', '/browse', '/section/1']) await go(p);
-    act(() => vi.advanceTimersByTime(600_000));
+    const { go } = await onPlayer('/watch/abc', client);
+    const v = video();
+    await seconds(600);
+    await go('/');
     expect(rolls()).toHaveLength(0);
-    expect(box()).toBeNull();
-    // the owner turns it on: 3 pages or 60 seconds, from now
-    look = () => json({ status: 'active', pages: 3, seconds: 60 });
+    // the owner turns it on: 10 seconds, from now
+    look = () => json({ status: 'active', seconds: 10, note: null, excluded: null });
+    await go('/watch/abc');
     await act(() => client.invalidateQueries({ queryKey: ['cards', 'treasure'] }));
-    await go('/tab/c');
-    act(() => vi.advanceTimersByTime(59_000));
-    await go('/tab/d');
-    await act(async () => {});
+    await flush();
+    await seconds(9);
+    await go('/');
     expect(rolls()).toHaveLength(0);
-    act(() => vi.advanceTimersByTime(1_000));
-    vi.useRealTimers();
-    await waitFor(() => expect(rolls()).toHaveLength(1));
+    await go('/watch/abc');
+    await seconds(1);
+    v.remove();
+    await go('/');
+    expect(rolls()).toHaveLength(1);
+  });
+});
+
+describe('a phone left out for downloading', () => {
+  const leftOut = (note: string | null = 'تجاوزت حد التحميل') => json({ status: 'active', seconds: 10, note: 'شاهد واربح', excluded: { until: '2026-12-09T12:00:00Z', untilInS: 7200, note } });
+
+  it('asks no roll; where the box would come, the owner\'s message and when the treasure is back, once per leaving out', async () => {
+    look = () => leftOut();
+    const { go } = await onPlayer();
+    const v = video();
+    await seconds(10);
+    v.remove();
+    await go('/title/x');
+    const strip = screen.getByRole('status', { name: 'الكنز المخفي' });
+    expect(within(strip).getByText('تجاوزت حد التحميل')).toBeTruthy();
+    expect(within(strip).getByText(/^يعود الكنز لهذا الجهاز .+\.$/)).toBeTruthy();
+    expect(rolls()).toHaveLength(0);
+    // not over a player; it goes by itself, or with its ✕
+    await go('/watch/abc');
+    expect(screen.queryByRole('status', { name: 'الكنز المخفي' })).toBeNull();
+    await go('/title/x');
+    await seconds(STRIP_MS / 1000);
+    expect(screen.queryByRole('status', { name: 'الكنز المخفي' })).toBeNull();
+    // the next watching: not told again for the same leaving out, and still no roll
+    await go('/watch/abc');
+    video();
+    await seconds(10);
+    await go('/');
+    expect(screen.queryByRole('status', { name: 'الكنز المخفي' })).toBeNull();
+    expect(rolls()).toHaveLength(0);
+    expect(readDevice().treasureNotice).toBe('2026-12-09T12:00:00Z');
+  });
+
+  it('without the owner\'s message: only when it comes back; a leaving out that ended on this phone\'s clock rolls again', async () => {
+    look = () => leftOut(null);
+    rolled = () => json({ box: false });
+    const { go } = await onPlayer();
+    video();
+    await seconds(10);
+    await go('/');
+    const strip = screen.getByRole('status', { name: 'الكنز المخفي' });
+    expect(strip.querySelectorAll('p')).toHaveLength(1);
+    fireEvent.click(within(strip).getByRole('button', { name: 'إخفاء' }));
+    expect(screen.queryByRole('status', { name: 'الكنز المخفي' })).toBeNull();
+    // two hours later the answer says it is over: rolls
+    vi.setSystemTime(Date.now() + 7_200_000);
+    await go('/watch/abc');
+    await seconds(10);
+    await go('/');
+    expect(rolls()).toHaveLength(1);
   });
 });
 
 describe('the box', () => {
+  /** Ten seconds of a film, then out of the player to `path`: the box. The clock is real again. */
   async function boxUp(path = '/tab/a') {
-    look = () => json({ status: 'active', pages: 1, seconds: 3600 });
-    const m = mount('/');
-    await looked();
+    const m = await onPlayer();
+    const v = video();
+    await seconds(10);
+    v.remove();
     await m.go(path);
+    vi.useRealTimers();
     await waitFor(() => expect(box()).not.toBeNull());
     return m;
   }
 
-  it('floats with its dismiss button; counting stops while it waits', async () => {
-    const { go } = await boxUp();
+  it('floats with its dismiss button; nothing is counted while it waits', async () => {
+    const m = await onPlayer();
+    const v = video();
+    await seconds(10);
+    v.remove();
+    await m.go('/tab/a');
+    await act(async () => {});
+    expect(box()).not.toBeNull();
     expect(screen.getByRole('button', { name: 'إخفاء الصندوق' })).toBeTruthy();
-    for (const p of ['/tab/b', '/title/c', '/search']) await go(p);
+    audio.playing = true;
+    await m.go('/tab/b');
+    await seconds(60);
     expect(rolls()).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'إخفاء الصندوق' }));
     expect(box()).toBeNull();
-    await go('/tab/d');
-    await waitFor(() => expect(rolls()).toHaveLength(2));
+    await seconds(9);
+    expect(rolls()).toHaveLength(1);
+    await seconds(1);
+    expect(rolls()).toHaveLength(2);
   });
 
   it('is not shown over a player, and comes back on leaving it while its ticket lasts', async () => {
@@ -206,6 +343,26 @@ describe('the box', () => {
     expect(box()).toBeNull();
     await go('/live');
     expect(box()).not.toBeNull();
+  });
+
+  it('nothing is counted while its window is open either', async () => {
+    const m = await onPlayer();
+    const v = video();
+    await seconds(10);
+    v.remove();
+    await m.go('/tab/a');
+    fireEvent.click(box()!);
+    await flush();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    audio.playing = true;
+    await m.go('/tab/b');
+    await seconds(60);
+    expect(rolls()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'إغلاق' }));
+    await seconds(9);
+    expect(rolls()).toHaveLength(1);
+    await seconds(1);
+    expect(rolls()).toHaveLength(2);
   });
 
   it('goes when its ticket does, on the server\'s seconds', async () => {
@@ -225,6 +382,8 @@ describe('the box', () => {
     expect(within(dialog).getByText('48217731').getAttribute('dir')).toBe('ltr');
     expect(within(dialog).getByRole('button', { name: 'نسخ الكرت' })).toBeTruthy();
     expect(within(dialog).getByText(/صفحة دخول الشبكة/)).toBeTruthy();
+    // the owner's text about the treasure
+    expect(within(dialog).getByText('شاهد واربح')).toBeTruthy();
     expect(box()).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'إغلاق' }));
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -238,6 +397,7 @@ describe('the box', () => {
     [{ ok: false, reason: 'bad_ticket', earlier: null, againAt: null }, 'انتهت صلاحية هذا الصندوق.'],
     [{ ok: false, reason: 'used', earlier: null, againAt: null }, 'فُتح هذا الصندوق من قبل.'],
     [{ ok: false, reason: 'closed', earlier: null, againAt: null }, 'توقّف الكنز الآن.'],
+    [{ ok: false, reason: 'downloads', earlier: null, againAt: '2026-12-09T12:00:00Z' }, 'الكنز متوقف مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد.'],
   ];
   it.each(said)('says why there is no card: %o', async (result, text) => {
     opened = () => json({ result });
@@ -246,6 +406,18 @@ describe('the box', () => {
     const dialog = await screen.findByRole('dialog', { name: 'الكنز المخفي' });
     expect(within(dialog).getByText(text)).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: 'نسخ الكرت' })).toBeNull();
+  });
+
+  it('left out since the box came: when the treasure is back, not "a new card"', async () => {
+    opened = () => json({ result: { ok: false, reason: 'downloads', earlier: null, againAt: '2026-12-09T12:00:00Z' } });
+    look = () => json({ status: 'active', seconds: 10, note: null, excluded: null });
+    await boxUp();
+    fireEvent.click(box()!);
+    const dialog = await screen.findByRole('dialog', { name: 'الكنز المخفي' });
+    expect(within(dialog).getByText(/^يعود الكنز لهذا الجهاز /)).toBeTruthy();
+    expect(within(dialog).queryByText(/يحق لك كرت جديد/)).toBeNull();
+    // no text of the owner: nothing under it
+    expect(dialog.querySelectorAll('p')).toHaveLength(2);
   });
 
   it('a returning winner sees the earlier card again, and when the next one is due', async () => {

@@ -1,12 +1,15 @@
 // T129.6 — «كروتي» (FR-1612; decisions ق-11.1, ق-11.23, from ق-11.57): the free cards this phone won,
 // the newest first, each with "نسخ الكرت", for the repeat rule's days or 30, whichever is longer.
 // Shown whatever the switches say. When the server cannot be reached: the copy kept on this phone.
+// T130.2 (ق-11.70): while the hidden treasure is offered, a card with the owner's text about it, or,
+// for a phone left out for downloading, the owner's message and when the treasure comes back.
 
 import { useState } from 'react';
 import { CardCode } from '../components/CardCode';
 import { keptCards } from '../device/store';
 import { whenText } from '../lib/cardTime';
 import { count } from '../lib/format';
+import { excludedUntilMs, useTreasureLook } from '../lib/treasure';
 import { METHOD_NAME, useMyCards, type MyCard } from '../lib/myCards';
 
 export default function MyCards() {
@@ -22,6 +25,7 @@ export default function MyCards() {
         الكروت المجانية التي ربحتها على هذا الجوال، من ساعة الحظ والكنز المخفي وتوقّع المباراة.
         {q.data && ` يبقى كل كرت هنا ${count(q.data.keepDays)} يوماً من يوم ربحه.`}
       </p>
+      <TreasureNote now={now} />
       {fromPhone && <p className="text-sm text-warn">لم نصل إلى السيرفر الآن: هذه نسخة هذا الجوال.</p>}
       {q.isPending && <p className="text-sm text-muted">يُحمَّل…</p>}
       {!q.isPending && items.length === 0 && <p className="rounded-card border border-line bg-surface p-4 text-sm text-muted">لا كروت بعد. ساعة الحظ والكنز المخفي وتوقّع المباراة في الصفحة الرئيسية وكارت «مباريات اليوم».</p>}
@@ -38,5 +42,27 @@ export default function MyCards() {
         ))}
       </ul>
     </div>
+  );
+}
+
+/** The hidden treasure, as the owner explains it; or this phone left out, until when. Nothing while it is hidden. */
+function TreasureNote({ now }: { now: number }) {
+  const look = useTreasureLook();
+  const t = look.data?.status === 'active' ? look.data : null;
+  if (!t) return null;
+  const end = excludedUntilMs(t, look.dataUpdatedAt, now);
+  if (end === null && !t.note) return null;
+  return (
+    <section aria-label="الكنز المخفي" className="space-y-1 rounded-card border border-line bg-surface p-4 text-sm">
+      <h2 className="font-medium">الكنز المخفي</h2>
+      {end !== null && t.excluded ? (
+        <>
+          {t.excluded.note && <p className="whitespace-pre-line break-words">{t.excluded.note}</p>}
+          <p className="text-xs text-muted">يعود الكنز لهذا الجهاز {whenText(new Date(end).toISOString(), now)}.</p>
+        </>
+      ) : (
+        <p className="whitespace-pre-line break-words text-muted">{t.note}</p>
+      )}
+    </section>
   );
 }

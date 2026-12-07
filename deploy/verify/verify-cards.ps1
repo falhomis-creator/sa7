@@ -1,16 +1,17 @@
 <#
 .SYNOPSIS
-  Sa7 Portal - the free cards on the server (decision q-11, task T129.6).
+  Sa7 Portal - the free cards on the server (decision q-11, tasks T129.6 and T130).
 
 .DESCRIPTION
-  Run after git pull and deploy.ps1 (this deploy adds migrations 013_free_cards and 014_predictions:
-  the backend copies the database first, to data\backups). It reads and asks only: it draws no
+  Run after git pull and deploy.ps1 (T129 adds migrations 013_free_cards and 014_predictions, T130
+  adds 015_download_hours and the copy of the live playlists in nginx: the backend copies the
+  database first, to data\backups). It reads and asks only: it draws no
   card, opens no box, sends no prediction and changes no setting. The one thing it writes is its
   own admin session (15 minutes), removed at the end.
 
     - services Sa7Backend and Sa7Nginx running
     - deploy\verify\cards.mjs:
-        1. migrations 013 and 014 and the copy before them; the switches as set; the pools (free,
+        1. migrations 013, 014 and 015 and the copy before them; the switches as set; the pools (free,
            held, given); the matches opened for predictions; the cards given by way; and the books
            balance: every card given has one winner, no card held for a match that is over
         2. as the owner: the cards page and its numbers against the database; the predictions
@@ -18,7 +19,9 @@
            file (about 1 MB, a look to no pool: nothing saved) passes nginx
         3. as a phone through nginx: the lucky hour, the treasure, the predictions and "my cards"
            answer, never cached; a made-up treasure ticket, a wrong prediction and "seen" for a
-           card that is not the phone's, all refused without writing anything
+           card that is not the phone's, all refused without writing anything; T130: the treasure
+           answers a watcher's way, nginx copies the live playlists to the backend (mirror), the
+           copy's path is refused from outside, and no error of it in nginx's error.log
         4. no card number in the logs of nginx and of the backend (the numbers are never shown)
 
   With the general switch off (the state after deploy) it only says so: nothing shows to a
