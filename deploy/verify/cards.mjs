@@ -78,8 +78,8 @@ const DEFAULTS = {
   'cards.treasure.dl_block': true,
   'cards.treasure.dl_gb': 2,
   'cards.treasure.dl_hours': 24,
-  'cards.treasure.note': 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد يظهر لك عند خروجك من المشغّل صندوق هدية فيه كرت مجاني.',
-  'cards.treasure.dl_note': 'الكنز المخفي متوقف مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. يعود تلقائياً بعد انتهاء المدة.',
+  'cards.treasure.note': 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.',
+  'cards.treasure.dl_note': 'هدية المشاهدة متوقفة مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. تعود تلقائياً بعد انتهاء المدة.',
   'cards.predict.enabled': false,
 };
 const lans = Object.values(os.networkInterfaces())

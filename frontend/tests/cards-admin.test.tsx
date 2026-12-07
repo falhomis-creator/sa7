@@ -37,8 +37,8 @@ let luckySettings: LuckySettings;
 let luckyExtra: Partial<LuckyAdmin>;
 const TREASURE_DEFAULTS: TreasureSettings = {
   enabled: false, seconds: 120, chance: 20, daily: 0, poolId: null, dlBlock: true, dlGb: 2, dlHours: 24,
-  note: 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد يظهر لك عند خروجك من المشغّل صندوق هدية فيه كرت مجاني.',
-  dlNote: 'الكنز المخفي متوقف مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. يعود تلقائياً بعد انتهاء المدة.',
+  note: 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.',
+  dlNote: 'هدية المشاهدة متوقفة مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. تعود تلقائياً بعد انتهاء المدة.',
 };
 let treasureSettings: TreasureSettings;
 let treasureExtra: Partial<TreasureAdmin>;
@@ -279,7 +279,7 @@ describe('نظرة عامة', () => {
       ['منتهيةمؤرشفة', '0', '0', '9'],
     ]);
     expect(screen.queryByText('كل الفئات مؤرشفة: لا فئة يُسحب منها.')).toBeNull();
-    expect(screen.getByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ والكنز معاً.')).toBeTruthy();
+    expect(screen.getByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ وهدية المشاهدة معاً.')).toBeTruthy();
     expect(screen.getByText('منع التكرار: كرت واحد كل 3 أيام للجهاز فقط.')).toBeTruthy();
   });
 
@@ -301,9 +301,9 @@ describe('نظرة عامة', () => {
 describe('the words', () => {
   it('the rules in one line each', () => {
     expect(rulesText(DEFAULTS)).toEqual(['السقف اليومي: مفتوح، بلا حد.', 'منع التكرار: كرت واحد كل 7 أيام للجهاز أو العنوان، أيهما طابق.']);
-    expect(rulesText({ ...DEFAULTS, dailyCap: 1, repeatBlock: false })).toEqual(['السقف اليومي: كرت واحد في اليوم من ساعة الحظ والكنز معاً.', 'منع التكرار: معطَّل (يبقى كرت واحد للشخص في ساعة الحظ الواحدة).']);
-    expect(rulesText({ ...DEFAULTS, dailyCap: 2 })[0]).toBe('السقف اليومي: كرتان في اليوم من ساعة الحظ والكنز معاً.');
-    expect(rulesText({ ...DEFAULTS, dailyCap: 100 })[0]).toBe('السقف اليومي: 100 كرت في اليوم من ساعة الحظ والكنز معاً.');
+    expect(rulesText({ ...DEFAULTS, dailyCap: 1, repeatBlock: false })).toEqual(['السقف اليومي: كرت واحد في اليوم من ساعة الحظ وهدية المشاهدة معاً.', 'منع التكرار: معطَّل (يبقى كرت واحد للشخص في ساعة الحظ الواحدة).']);
+    expect(rulesText({ ...DEFAULTS, dailyCap: 2 })[0]).toBe('السقف اليومي: كرتان في اليوم من ساعة الحظ وهدية المشاهدة معاً.');
+    expect(rulesText({ ...DEFAULTS, dailyCap: 100 })[0]).toBe('السقف اليومي: 100 كرت في اليوم من ساعة الحظ وهدية المشاهدة معاً.');
   });
 
   it('"every N days" as Arabic counts them', () => {
@@ -739,7 +739,7 @@ describe('طرق التوزيع: ساعة الحظ', () => {
   });
 });
 
-describe('طرق التوزيع: الكنز المخفي', () => {
+describe('طرق التوزيع: هدية المشاهدة', () => {
   const treasure = (more: Partial<TreasureAdmin> = {}): TreasureAdmin => ({
     settings: { ...TREASURE_DEFAULTS, enabled: true, poolId: 1 },
     pool: { id: 1, name: 'عادي 200', available: 300, archived: false },
@@ -752,8 +752,8 @@ describe('طرق التوزيع: الكنز المخفي', () => {
 
   it('the words: why no one sees it, why no box goes now, its line in the overview', () => {
     expect(treasureProblemText(treasure())).toBeNull();
-    expect(treasureProblemText(treasure({ problem: 'system_off' }))).toBe('الزر العام موقوف: لا يرى المشتركون الكنز حتى تشغّله من أعلى الصفحة.');
-    expect(treasureProblemText(treasure({ problem: 'off' }))).toBe('الكنز المخفي موقوف: لا يراه المشتركون.');
+    expect(treasureProblemText(treasure({ problem: 'system_off' }))).toBe('الزر العام موقوف: لا يرى المشتركون هدية المشاهدة حتى تشغّله من أعلى الصفحة.');
+    expect(treasureProblemText(treasure({ problem: 'off' }))).toBe('هدية المشاهدة موقوفة: لا يراها المشتركون.');
     expect(treasureProblemText(treasure({ problem: 'no_pool', pool: null }))).toBe('اختر الفئة التي تُسحب منها الكروت: بلا فئة لا يراه المشتركون.');
     expect(treasureProblemText(treasure({ problem: 'pool_gone', pool: null }))).toBe('الفئة المختارة حُذفت: اختر غيرها.');
     expect(treasureProblemText(treasure({ problem: 'pool_archived', pool: { id: 1, name: 'قديمة', available: 3, archived: true } }))).toBe('الفئة «قديمة» مؤرشفة: أعدها من الأرشيف أو اختر غيرها.');
@@ -761,7 +761,7 @@ describe('طرق التوزيع: الكنز المخفي', () => {
     expect(treasureStoppedText(treasure())).toBeNull();
     expect(treasureStoppedText(treasure({ stopped: 'stock', pool: { id: 1, name: 'عادي 200', available: 0, archived: false } }))).toBe('الفئة «عادي 200» فارغة: لا صندوق لأحد حتى ترفع إليها كروتاً.');
     expect(treasureStoppedText(treasure({ stopped: 'daily_cap' }))).toBe('بلغ السقف اليومي: لا صناديق حتى منتصف الليل.');
-    expect(treasureStoppedText(treasure({ stopped: 'share' }))).toBe('بلغت حصة الكنز اليومية: لا صناديق حتى منتصف الليل.');
+    expect(treasureStoppedText(treasure({ stopped: 'share' }))).toBe('بلغت حصة هدية المشاهدة اليومية: لا صناديق حتى منتصف الليل.');
     // a hidden treasure is not also told why no box goes
     expect(treasureStoppedText(treasure({ problem: 'off', stopped: 'stock' }))).toBeNull();
 
@@ -773,9 +773,9 @@ describe('طرق التوزيع: الكنز المخفي', () => {
     expect(downloadRuleText({ ...TREASURE_DEFAULTS, dlGb: 1.5, dlHours: 1 })).toBe('من حمّل أكثر من 1.5 جيجابايت في 24 ساعة يُستثنى ساعة واحدة');
     expect(downloadRuleText({ ...TREASURE_DEFAULTS, dlHours: 2 })).toBe('من حمّل أكثر من 2 جيجابايت في 24 ساعة يُستثنى ساعتين');
 
-    expect(treasureRule(treasure())).toBe('الكنز المخفي: بعد دقيقتين من المشاهدة، احتمال 20% من «عادي 200»؛ من حمّل أكثر من 2 جيجابايت في 24 ساعة يُستثنى 24 ساعة.');
-    expect(treasureRule(treasure({ settings: { ...TREASURE_DEFAULTS, enabled: true, seconds: 90, chance: 100, daily: 30, poolId: null, dlBlock: false }, pool: null }))).toBe('الكنز المخفي: بعد 90 ثانية من المشاهدة، احتمال 100%، حتى 30 كرتاً في اليوم، بلا فئة.');
-    expect(treasureRule(treasure({ settings: { ...TREASURE_DEFAULTS, poolId: 1 } }))).toBe('الكنز المخفي: موقوف.');
+    expect(treasureRule(treasure())).toBe('هدية المشاهدة: بعد دقيقتين من المشاهدة، احتمال 20% من «عادي 200»؛ من حمّل أكثر من 2 جيجابايت في 24 ساعة يُستثنى 24 ساعة.');
+    expect(treasureRule(treasure({ settings: { ...TREASURE_DEFAULTS, enabled: true, seconds: 90, chance: 100, daily: 30, poolId: null, dlBlock: false }, pool: null }))).toBe('هدية المشاهدة: بعد 90 ثانية من المشاهدة، احتمال 100%، حتى 30 كرتاً في اليوم، بلا فئة.');
+    expect(treasureRule(treasure({ settings: { ...TREASURE_DEFAULTS, poolId: 1 } }))).toBe('هدية المشاهدة: موقوفة.');
   });
 
   it('the overview says its rule after the lucky hour\'s', async () => {
@@ -783,72 +783,72 @@ describe('طرق التوزيع: الكنز المخفي', () => {
     treasureSettings = { ...TREASURE_DEFAULTS, enabled: true, seconds: 300, chance: 15, daily: 10, poolId: 1 };
     await open();
     const rules = screen.getByRole('region', { name: 'القواعد العامة' });
-    expect(within(rules).getAllByRole('paragraph').map((p) => p.textContent)[1]).toBe('الكنز المخفي: بعد 5 دقائق من المشاهدة، احتمال 15%، حتى 10 كروت في اليوم من «عادي 200»؛ من حمّل أكثر من 2 جيجابايت في 24 ساعة يُستثنى 24 ساعة.');
+    expect(within(rules).getAllByRole('paragraph').map((p) => p.textContent)[1]).toBe('هدية المشاهدة: بعد 5 دقائق من المشاهدة، احتمال 15%، حتى 10 كروت في اليوم من «عادي 200»؛ من حمّل أكثر من 2 جيجابايت في 24 ساعة يُستثنى 24 ساعة.');
   });
 
   it('a new server: off, the defaults, no pool, the warning, the count today, and nothing to save', async () => {
     pools = [pool(1, 'عادي 200', { available: 300 }), pool(2, 'قديمة', { archived: true })];
     treasureExtra = { givenToday: 4 };
     await open('/admin/cards?tab=methods');
-    const form = screen.getByRole('form', { name: 'الكنز المخفي' });
-    expect((within(form).getByRole('checkbox', { name: 'تشغيل الكنز المخفي' }) as HTMLInputElement).checked).toBe(false);
+    const form = screen.getByRole('form', { name: 'هدية المشاهدة' });
+    expect((within(form).getByRole('checkbox', { name: 'تشغيل هدية المشاهدة' }) as HTMLInputElement).checked).toBe(false);
     expect(within(form).queryByLabelText(/صفحات/)).toBeNull();
     expect((within(form).getByLabelText('مدة المشاهدة') as HTMLInputElement).value).toBe('120');
     expect(within(form).getByText('ثانية (دقيقتين)')).toBeTruthy();
     expect((within(form).getByLabelText('احتمال الصندوق') as HTMLInputElement).value).toBe('20');
-    expect((within(form).getByLabelText('حصة الكنز في اليوم (0 بلا حصة)') as HTMLInputElement).value).toBe('0');
+    expect((within(form).getByLabelText('حصة الهدية في اليوم (0 بلا حصة)') as HTMLInputElement).value).toBe('0');
     expect(within(within(form).getByLabelText('الفئة التي تُسحب منها')).getAllByRole('option').map((o) => o.textContent)).toEqual(['اختر الفئة', 'عادي 200 (300 متاح)']);
-    expect(within(form).getByText('الزر العام موقوف: لا يرى المشتركون الكنز حتى تشغّله من أعلى الصفحة.')).toBeTruthy();
-    expect(within(form).getByRole('status', { name: 'حال الكنز المخفي' }).textContent).toBe('صُرف اليوم من الكنز: 4. المستثنون الآن لتحميلهم: لا أجهزة ولا عناوين.');
+    expect(within(form).getByText('الزر العام موقوف: لا يرى المشتركون هدية المشاهدة حتى تشغّله من أعلى الصفحة.')).toBeTruthy();
+    expect(within(form).getByRole('status', { name: 'حال هدية المشاهدة' }).textContent).toBe('صُرف اليوم من هدية المشاهدة: 4. المستثنون الآن لتحميلهم: لا أجهزة ولا عناوين.');
     // the downloaders and the two texts, as the server's defaults
-    expect((within(form).getByRole('checkbox', { name: 'استثناء من يحمّل كثيراً من الكنز' }) as HTMLInputElement).checked).toBe(true);
+    expect((within(form).getByRole('checkbox', { name: 'استثناء من يحمّل كثيراً من هدية المشاهدة' }) as HTMLInputElement).checked).toBe(true);
     expect((within(form).getByLabelText('حد التحميل في 24 ساعة') as HTMLInputElement).value).toBe('2');
     expect((within(form).getByLabelText('مدة الاستثناء') as HTMLInputElement).value).toBe('24');
-    expect((within(form).getByLabelText('شرح الكنز') as HTMLTextAreaElement).value).toBe(TREASURE_DEFAULTS.note);
+    expect((within(form).getByLabelText('شرح الهدية') as HTMLTextAreaElement).value).toBe(TREASURE_DEFAULTS.note);
     expect((within(form).getByLabelText('رسالة الاستثناء') as HTMLTextAreaElement).value).toBe(TREASURE_DEFAULTS.dlNote);
-    expect((within(form).getByRole('button', { name: 'حفظ الكنز المخفي' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(form).getByRole('button', { name: 'حفظ هدية المشاهدة' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('turned on with its numbers and pool: only what changed is sent; the form then starts from what is saved', async () => {
     pools = [pool(1, 'عادي 200', { available: 300 }), pool(2, 'مميز 500', { available: 40 })];
     settings = { ...DEFAULTS, enabled: true };
     await open('/admin/cards?tab=methods');
-    const form = () => screen.getByRole('form', { name: 'الكنز المخفي' });
-    fireEvent.click(within(form()).getByRole('checkbox', { name: 'تشغيل الكنز المخفي' }));
+    const form = () => screen.getByRole('form', { name: 'هدية المشاهدة' });
+    fireEvent.click(within(form()).getByRole('checkbox', { name: 'تشغيل هدية المشاهدة' }));
     fireEvent.change(within(form()).getByLabelText('مدة المشاهدة'), { target: { value: '300' } });
     fireEvent.change(within(form()).getByLabelText('احتمال الصندوق'), { target: { value: '35' } });
-    fireEvent.change(within(form()).getByLabelText('حصة الكنز في اليوم (0 بلا حصة)'), { target: { value: '25' } });
+    fireEvent.change(within(form()).getByLabelText('حصة الهدية في اليوم (0 بلا حصة)'), { target: { value: '25' } });
     fireEvent.change(within(form()).getByLabelText('الفئة التي تُسحب منها'), { target: { value: '2' } });
-    fireEvent.click(within(form()).getByRole('button', { name: 'حفظ الكنز المخفي' }));
+    fireEvent.click(within(form()).getByRole('button', { name: 'حفظ هدية المشاهدة' }));
     await waitFor(() => expect(sent('PUT', '/api/admin/settings')).toHaveLength(1));
     expect(sent('PUT', '/api/admin/settings')[0]?.body).toEqual({ changes: { 'cards.treasure.enabled': true, 'cards.treasure.seconds': 300, 'cards.treasure.chance': 35, 'cards.treasure.daily': 25, 'cards.treasure.pool': 2 } });
     await waitFor(() => expect((within(form()).getByLabelText('الفئة التي تُسحب منها') as HTMLSelectElement).value).toBe('2'));
-    expect((within(form()).getByRole('button', { name: 'حفظ الكنز المخفي' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(within(form()).queryByText(/الكنز المخفي موقوف/)).toBeNull();
+    expect((within(form()).getByRole('button', { name: 'حفظ هدية المشاهدة' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(form()).queryByText(/هدية المشاهدة موقوفة/)).toBeNull();
     goTo('نظرة عامة');
-    await screen.findByText('الكنز المخفي: بعد 5 دقائق من المشاهدة، احتمال 35%، حتى 25 كرتاً في اليوم من «مميز 500»؛ من حمّل أكثر من 2 جيجابايت في 24 ساعة يُستثنى 24 ساعة.');
+    await screen.findByText('هدية المشاهدة: بعد 5 دقائق من المشاهدة، احتمال 35%، حتى 25 كرتاً في اليوم من «مميز 500»؛ من حمّل أكثر من 2 جيجابايت في 24 ساعة يُستثنى 24 ساعة.');
   });
 
   it('wrong numbers are said beside the form and nothing is sent; the edges are fine', async () => {
     pools = [pool(1, 'عادي 200', { available: 300 })];
     await open('/admin/cards?tab=methods');
-    const form = screen.getByRole('form', { name: 'الكنز المخفي' });
+    const form = screen.getByRole('form', { name: 'هدية المشاهدة' });
     for (const [label, value, words] of [
       ['مدة المشاهدة', '9', 'مدة المشاهدة صحيحة من 10 إلى 3600 ثانية.'], ['مدة المشاهدة', '3601', 'مدة المشاهدة صحيحة من 10 إلى 3600 ثانية.'], ['مدة المشاهدة', '', 'مدة المشاهدة صحيحة من 10 إلى 3600 ثانية.'],
       ['حد التحميل في 24 ساعة', '0', 'حد التحميل من 0.5 إلى 1000 جيجابايت، بخطوات نصف جيجا (2 أو 2.5).'], ['حد التحميل في 24 ساعة', '0.4', 'حد التحميل من 0.5 إلى 1000 جيجابايت، بخطوات نصف جيجا (2 أو 2.5).'], ['حد التحميل في 24 ساعة', '1.3', 'حد التحميل من 0.5 إلى 1000 جيجابايت، بخطوات نصف جيجا (2 أو 2.5).'], ['حد التحميل في 24 ساعة', '1000.5', 'حد التحميل من 0.5 إلى 1000 جيجابايت، بخطوات نصف جيجا (2 أو 2.5).'], ['حد التحميل في 24 ساعة', '2,5', 'حد التحميل من 0.5 إلى 1000 جيجابايت، بخطوات نصف جيجا (2 أو 2.5).'],
       ['مدة الاستثناء', '0', 'مدة الاستثناء صحيحة من 1 إلى 168 ساعة.'], ['مدة الاستثناء', '169', 'مدة الاستثناء صحيحة من 1 إلى 168 ساعة.'], ['مدة الاستثناء', '1.5', 'مدة الاستثناء صحيحة من 1 إلى 168 ساعة.'],
-      ['شرح الكنز', 'م'.repeat(NOTE_MAX + 1), 'الرسالة حتى 300 حرف.'], ['رسالة الاستثناء', ' ' + 'م'.repeat(NOTE_MAX + 1), 'الرسالة حتى 300 حرف.'],
+      ['شرح الهدية', 'م'.repeat(NOTE_MAX + 1), 'الرسالة حتى 300 حرف.'], ['رسالة الاستثناء', ' ' + 'م'.repeat(NOTE_MAX + 1), 'الرسالة حتى 300 حرف.'],
       ['احتمال الصندوق', '0', 'الاحتمال صحيح من 1 إلى 100.'], ['احتمال الصندوق', '101', 'الاحتمال صحيح من 1 إلى 100.'], ['احتمال الصندوق', '100.5', 'الاحتمال صحيح من 1 إلى 100.'],
-      ['حصة الكنز في اليوم (0 بلا حصة)', '-1', 'الحصة صحيحة من 0 إلى 100,000.'], ['حصة الكنز في اليوم (0 بلا حصة)', '100001', 'الحصة صحيحة من 0 إلى 100,000.'],
+      ['حصة الهدية في اليوم (0 بلا حصة)', '-1', 'الحصة صحيحة من 0 إلى 100,000.'], ['حصة الهدية في اليوم (0 بلا حصة)', '100001', 'الحصة صحيحة من 0 إلى 100,000.'],
     ] as const) {
       const box = within(form).getByLabelText(label) as HTMLInputElement;
       const before = box.value;
       fireEvent.change(box, { target: { value } });
       expect(within(form).getByText(words), `${label} = ${value}`).toBeTruthy();
-      expect((within(form).getByRole('button', { name: 'حفظ الكنز المخفي' }) as HTMLButtonElement).disabled).toBe(true);
+      expect((within(form).getByRole('button', { name: 'حفظ هدية المشاهدة' }) as HTMLButtonElement).disabled).toBe(true);
       fireEvent.change(box, { target: { value: before } });
     }
-    for (const [label, value] of [['مدة المشاهدة', '10'], ['مدة المشاهدة', '3600'], ['حد التحميل في 24 ساعة', '0.5'], ['حد التحميل في 24 ساعة', '2.50'], ['حد التحميل في 24 ساعة', '1000'], ['مدة الاستثناء', '1'], ['مدة الاستثناء', '168'], ['شرح الكنز', ''], ['شرح الكنز', `  ${'م'.repeat(NOTE_MAX)}  `], ['احتمال الصندوق', '1'], ['احتمال الصندوق', '100'], ['حصة الكنز في اليوم (0 بلا حصة)', '0'], ['حصة الكنز في اليوم (0 بلا حصة)', '100000']] as const) {
+    for (const [label, value] of [['مدة المشاهدة', '10'], ['مدة المشاهدة', '3600'], ['حد التحميل في 24 ساعة', '0.5'], ['حد التحميل في 24 ساعة', '2.50'], ['حد التحميل في 24 ساعة', '1000'], ['مدة الاستثناء', '1'], ['مدة الاستثناء', '168'], ['شرح الهدية', ''], ['شرح الهدية', `  ${'م'.repeat(NOTE_MAX)}  `], ['احتمال الصندوق', '1'], ['احتمال الصندوق', '100'], ['حصة الهدية في اليوم (0 بلا حصة)', '0'], ['حصة الهدية في اليوم (0 بلا حصة)', '100000']] as const) {
       fireEvent.change(within(form).getByLabelText(label), { target: { value } });
       expect(within(form).queryAllByRole('alert'), `${label} = ${value}`).toEqual([]);
     }
@@ -871,27 +871,27 @@ describe('طرق التوزيع: الكنز المخفي', () => {
     treasureSettings = { ...TREASURE_DEFAULTS, enabled: true, poolId: 1 };
     treasureExtra = { excluded: { devices: 3, addresses: 1 } };
     await open('/admin/cards?tab=methods');
-    const form = () => screen.getByRole('form', { name: 'الكنز المخفي' });
-    expect(within(form()).getByRole('status', { name: 'حال الكنز المخفي' }).textContent).toBe('صُرف اليوم من الكنز: 0. المستثنون الآن لتحميلهم: 3 أجهزة وعنوان واحد.');
+    const form = () => screen.getByRole('form', { name: 'هدية المشاهدة' });
+    expect(within(form()).getByRole('status', { name: 'حال هدية المشاهدة' }).textContent).toBe('صُرف اليوم من هدية المشاهدة: 0. المستثنون الآن لتحميلهم: 3 أجهزة وعنوان واحد.');
     // the same text with spaces around it: nothing to save
-    fireEvent.change(within(form()).getByLabelText('شرح الكنز'), { target: { value: `  ${TREASURE_DEFAULTS.note}\n` } });
-    expect((within(form()).getByRole('button', { name: 'حفظ الكنز المخفي' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(form()).getByLabelText('شرح الهدية'), { target: { value: `  ${TREASURE_DEFAULTS.note}\n` } });
+    expect((within(form()).getByRole('button', { name: 'حفظ هدية المشاهدة' }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(form()).getByText(`${[...TREASURE_DEFAULTS.note].length}/300`)).toBeTruthy();
-    fireEvent.click(within(form()).getByRole('checkbox', { name: 'استثناء من يحمّل كثيراً من الكنز' }));
+    fireEvent.click(within(form()).getByRole('checkbox', { name: 'استثناء من يحمّل كثيراً من هدية المشاهدة' }));
     fireEvent.change(within(form()).getByLabelText('حد التحميل في 24 ساعة'), { target: { value: '3.5' } });
     fireEvent.change(within(form()).getByLabelText('مدة الاستثناء'), { target: { value: '12' } });
-    fireEvent.change(within(form()).getByLabelText('شرح الكنز'), { target: { value: 'شاهد واربح\nسطر ثانٍ' } });
+    fireEvent.change(within(form()).getByLabelText('شرح الهدية'), { target: { value: 'شاهد واربح\nسطر ثانٍ' } });
     fireEvent.change(within(form()).getByLabelText('رسالة الاستثناء'), { target: { value: '' } });
-    fireEvent.click(within(form()).getByRole('button', { name: 'حفظ الكنز المخفي' }));
+    fireEvent.click(within(form()).getByRole('button', { name: 'حفظ هدية المشاهدة' }));
     await waitFor(() => expect(sent('PUT', '/api/admin/settings')).toHaveLength(1));
     expect(sent('PUT', '/api/admin/settings')[0]?.body).toEqual({
       changes: { 'cards.treasure.dl_block': false, 'cards.treasure.dl_gb': 3.5, 'cards.treasure.dl_hours': 12, 'cards.treasure.note': 'شاهد واربح\nسطر ثانٍ', 'cards.treasure.dl_note': '' },
     });
     // saved: the form starts from what is stored; with the rule off, nobody is counted as left out
     await waitFor(() => expect((within(form()).getByLabelText('حد التحميل في 24 ساعة') as HTMLInputElement).value).toBe('3.5'));
-    expect((within(form()).getByRole('checkbox', { name: 'استثناء من يحمّل كثيراً من الكنز' }) as HTMLInputElement).checked).toBe(false);
-    expect(within(form()).getByRole('status', { name: 'حال الكنز المخفي' }).textContent).toBe('صُرف اليوم من الكنز: 0.');
-    expect((within(form()).getByRole('button', { name: 'حفظ الكنز المخفي' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(form()).getByRole('checkbox', { name: 'استثناء من يحمّل كثيراً من هدية المشاهدة' }) as HTMLInputElement).checked).toBe(false);
+    expect(within(form()).getByRole('status', { name: 'حال هدية المشاهدة' }).textContent).toBe('صُرف اليوم من هدية المشاهدة: 0.');
+    expect((within(form()).getByRole('button', { name: 'حفظ هدية المشاهدة' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('why no box goes now is said, with what to do', async () => {
@@ -900,7 +900,7 @@ describe('طرق التوزيع: الكنز المخفي', () => {
     treasureSettings = { ...TREASURE_DEFAULTS, enabled: true, poolId: 1 };
     treasureExtra = { stopped: 'stock' };
     await open('/admin/cards?tab=methods');
-    expect(within(screen.getByRole('form', { name: 'الكنز المخفي' })).getByText('الفئة «عادي 200» فارغة: لا صندوق لأحد حتى ترفع إليها كروتاً.')).toBeTruthy();
+    expect(within(screen.getByRole('form', { name: 'هدية المشاهدة' })).getByText('الفئة «عادي 200» فارغة: لا صندوق لأحد حتى ترفع إليها كروتاً.')).toBeTruthy();
   });
 
   it('its pool archived or deleted since: said', async () => {
@@ -908,7 +908,7 @@ describe('طرق التوزيع: الكنز المخفي', () => {
     settings = { ...DEFAULTS, enabled: true };
     treasureSettings = { ...TREASURE_DEFAULTS, enabled: true, poolId: 2 };
     await open('/admin/cards?tab=methods');
-    const form = screen.getByRole('form', { name: 'الكنز المخفي' });
+    const form = screen.getByRole('form', { name: 'هدية المشاهدة' });
     expect(within(form).getByText('الفئة «قديمة» مؤرشفة: أعدها من الأرشيف أو اختر غيرها.')).toBeTruthy();
     expect(within(within(form).getByLabelText('الفئة التي تُسحب منها')).getAllByRole('option').map((o) => o.textContent)).toEqual(['عادي 200 (300 متاح)', 'قديمة (4 متاح) · مؤرشفة']);
   });
@@ -917,9 +917,9 @@ describe('طرق التوزيع: الكنز المخفي', () => {
     pools = [pool(1, 'عادي 200', { available: 300 })];
     override = (c) => (c.method === 'PUT' && c.url === '/api/admin/settings' ? refuse(422, 'VALIDATION', 'تحقق من القيم المدخلة.', { 'cards.treasure.chance': 'a whole number from 1 to 100' }) : null);
     await open('/admin/cards?tab=methods');
-    const form = screen.getByRole('form', { name: 'الكنز المخفي' });
+    const form = screen.getByRole('form', { name: 'هدية المشاهدة' });
     fireEvent.change(within(form).getByLabelText('احتمال الصندوق'), { target: { value: '30' } });
-    fireEvent.click(within(form).getByRole('button', { name: 'حفظ الكنز المخفي' }));
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ هدية المشاهدة' }));
     expect((await within(form).findByRole('alert')).textContent).toBe('القيمة مرفوضة (cards.treasure.chance): a whole number from 1 to 100');
   });
 });
@@ -943,7 +943,7 @@ describe('الإعدادات', () => {
     await screen.findByText('حُفظت، وتسري من السحب التالي.');
     expect(sent('PUT', '/api/admin/settings').map((c) => c.body)).toEqual([{ changes: { 'cards.daily_cap': 40, 'cards.repeat_days': 3, 'cards.repeat_by': 'device' } }]);
     goTo('نظرة عامة');
-    await screen.findByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ والكنز معاً.');
+    await screen.findByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ وهدية المشاهدة معاً.');
     expect(screen.getByText('منع التكرار: كرت واحد كل 3 أيام للجهاز فقط.')).toBeTruthy();
   });
 

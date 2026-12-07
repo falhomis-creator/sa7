@@ -1,5 +1,6 @@
 // T129.4 — "الكنز المخفي" (FR-1612; contract 3.12; decisions ق-11.15, ق-11.16, ق-11.42 to ق-11.46),
-// for watchers only since T130 (FR-1613; decisions ق-11.62 to ق-11.71, from ق-11.78).
+// for watchers only since T130 (FR-1613; decisions ق-11.62 to ق-11.71, from ق-11.78). Shown to
+// subscribers and the owner as «هدية المشاهدة» since ق-11.84; "treasure" stays the code's name.
 //
 // In the frame of every page. Browsing counts for nothing: what counts is the time something plays
 // from the portal (a film or an episode in the player, a live channel, a song in the audio bar),
@@ -45,7 +46,7 @@ export const TICK_MAX_MS = 60_000;
 export const videoPlaying = (): boolean => [...document.querySelectorAll('video')].some((v) => !v.paused);
 
 const SAID: Record<Exclude<OpenResult, { ok: true }>['reason'], string> = {
-  closed: 'توقّف الكنز الآن.',
+  closed: 'توقّفت هدية المشاهدة الآن.',
   bad_ticket: 'انتهت صلاحية هذا الصندوق.',
   expired: 'انتهت صلاحية هذا الصندوق.',
   used: 'فُتح هذا الصندوق من قبل.',
@@ -53,7 +54,7 @@ const SAID: Record<Exclude<OpenResult, { ok: true }>['reason'], string> = {
   quota: 'سبقك غيرك، حظاً أوفر.',
   empty: 'سبقك غيرك، حظاً أوفر.',
   daily_cap: 'انتهت كروت اليوم، حظاً أوفر غداً.',
-  downloads: 'الكنز متوقف مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد.',
+  downloads: 'هدية المشاهدة متوقفة مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد.',
 };
 
 function Gift({ className }: { className: string }) {
@@ -186,11 +187,11 @@ export function TreasureBox({ raised = false }: { raised?: boolean }) {
         </div>
       )}
       {strip && !player && (
-        <div role="status" aria-label="الكنز المخفي" className={`fixed inset-x-4 z-40 ${bottom} mx-auto flex max-w-sm items-start gap-2 rounded-card border border-line bg-surface p-3 text-sm shadow-lg`}>
+        <div role="status" aria-label="هدية المشاهدة" className={`fixed inset-x-4 z-40 ${bottom} mx-auto flex max-w-sm items-start gap-2 rounded-card border border-line bg-surface p-3 text-sm shadow-lg`}>
           <Gift className="mt-0.5 size-5 shrink-0 text-muted" />
           <div className="min-w-0 flex-1 space-y-1">
             {strip.note && <p className="whitespace-pre-line break-words">{strip.note}</p>}
-            <p className="text-xs text-muted">يعود الكنز لهذا الجهاز {strip.when}.</p>
+            <p className="text-xs text-muted">تعود هدية المشاهدة لهذا الجهاز {strip.when}.</p>
           </div>
           <button type="button" onClick={() => setStrip(null)} aria-label="إخفاء" className="grid size-6 shrink-0 place-items-center rounded-full bg-surface-2 text-xs text-muted">
             ✕
@@ -215,7 +216,7 @@ function Opened({ result, note, close }: { result: OpenResult; note: string | nu
         <div className="flex items-center gap-2">
           <Gift className="size-6 text-accent" />
           <h2 id="treasure-title" className="font-bold">
-            {result.ok ? 'مبروك! وجدت الكنز' : 'الكنز المخفي'}
+            {result.ok ? 'مبروك! هذه هدية مشاهدتك' : 'هدية المشاهدة'}
           </h2>
         </div>
         {result.ok ? (
@@ -229,7 +230,7 @@ function Opened({ result, note, close }: { result: OpenResult; note: string | nu
         {card && <CardCode code={card} />}
         {!result.ok && result.againAt && (
           <p className="text-xs text-muted">
-            {result.reason === 'downloads' ? 'يعود الكنز لهذا الجهاز' : 'يحق لك كرت جديد من'} {whenText(result.againAt, now)}.
+            {result.reason === 'downloads' ? 'تعود هدية المشاهدة لهذا الجهاز' : 'يحق لك كرت جديد من'} {whenText(result.againAt, now)}.
           </p>
         )}
         {note && <p className="whitespace-pre-line break-words border-t border-line pt-3 text-xs text-muted">{note}</p>}

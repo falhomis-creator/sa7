@@ -155,7 +155,7 @@ export interface CardInfo {
 // ---- words ----
 /** After «من» («من سطرين»، «من 5 أسطر»). */
 const LINES_GEN: CountForms = { none: 'لا أسطر', one: 'سطر واحد', two: 'سطرين', few: 'أسطر', many: 'سطراً', unit: 'سطر' };
-export const METHOD: Record<Method, string> = { lucky: 'ساعة الحظ', treasure: 'الكنز المخفي', prediction: 'توقّع المباراة' };
+export const METHOD: Record<Method, string> = { lucky: 'ساعة الحظ', treasure: 'هدية المشاهدة', prediction: 'توقّع المباراة' };
 const STATUS: Record<CardInfo['status'], string> = { available: 'متاح، لم يُصرف', reserved: 'محجوز لمباراة', won: 'مصروف' };
 export const TABS = [
   { value: 'overview', label: 'نظرة عامة' },
@@ -258,7 +258,7 @@ export const everyDays = (n: number): string => (n === 1 ? 'يوم' : n === 2 ? 
 /** The general rules in one line each, as they stand now. */
 export function rulesText(s: CardSettings): string[] {
   return [
-    s.dailyCap === 0 ? 'السقف اليومي: مفتوح، بلا حد.' : `السقف اليومي: ${counted(s.dailyCap, CARDS)} في اليوم من ساعة الحظ والكنز معاً.`,
+    s.dailyCap === 0 ? 'السقف اليومي: مفتوح، بلا حد.' : `السقف اليومي: ${counted(s.dailyCap, CARDS)} في اليوم من ساعة الحظ وهدية المشاهدة معاً.`,
     s.repeatBlock
       ? `منع التكرار: كرت واحد كل ${everyDays(s.repeatDays)} ${s.repeatBy === 'either' ? 'للجهاز أو العنوان، أيهما طابق' : 'للجهاز فقط'}.`
       : 'منع التكرار: معطَّل (يبقى كرت واحد للشخص في ساعة الحظ الواحدة).',
@@ -905,9 +905,9 @@ export function treasureProblemText(t: TreasureAdmin): string | null {
   const name = t.pool ? `«${t.pool.name}»` : '';
   switch (t.problem) {
     case 'system_off':
-      return 'الزر العام موقوف: لا يرى المشتركون الكنز حتى تشغّله من أعلى الصفحة.';
+      return 'الزر العام موقوف: لا يرى المشتركون هدية المشاهدة حتى تشغّله من أعلى الصفحة.';
     case 'off':
-      return 'الكنز المخفي موقوف: لا يراه المشتركون.';
+      return 'هدية المشاهدة موقوفة: لا يراها المشتركون.';
     case 'no_pool':
       return 'اختر الفئة التي تُسحب منها الكروت: بلا فئة لا يراه المشتركون.';
     case 'pool_gone':
@@ -924,17 +924,17 @@ export function treasureStoppedText(t: TreasureAdmin): string | null {
   if (t.problem) return null;
   if (t.stopped === 'stock') return `الفئة «${t.pool?.name ?? ''}» فارغة: لا صندوق لأحد حتى ترفع إليها كروتاً.`;
   if (t.stopped === 'daily_cap') return 'بلغ السقف اليومي: لا صناديق حتى منتصف الليل.';
-  if (t.stopped === 'share') return 'بلغت حصة الكنز اليومية: لا صناديق حتى منتصف الليل.';
+  if (t.stopped === 'share') return 'بلغت حصة هدية المشاهدة اليومية: لا صناديق حتى منتصف الليل.';
   return null;
 }
 
 /** The overview's line for the treasure. */
 export function treasureRule(t: TreasureAdmin): string {
   const s = t.settings;
-  if (!s.enabled) return 'الكنز المخفي: موقوف.';
+  if (!s.enabled) return 'هدية المشاهدة: موقوفة.';
   const share = s.daily > 0 ? `، حتى ${counted(s.daily, CARDS)} في اليوم` : '';
   const dl = s.dlBlock ? `؛ ${downloadRuleText(s)}` : '';
-  return `الكنز المخفي: بعد ${watchTime(s.seconds)} من المشاهدة، احتمال ${count(s.chance)}%${share}${t.pool ? ` من «${t.pool.name}»` : '، بلا فئة'}${dl}.`;
+  return `هدية المشاهدة: بعد ${watchTime(s.seconds)} من المشاهدة، احتمال ${count(s.chance)}%${share}${t.pool ? ` من «${t.pool.name}»` : '، بلا فئة'}${dl}.`;
 }
 
 function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Pool[] }) {
@@ -1026,19 +1026,19 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
   const watchedNow = values.secs !== null && values.secs >= 60 ? ` (${watchTime(values.secs)})` : '';
 
   return (
-    <form onSubmit={submit} onChange={() => setOk(false)} aria-label="الكنز المخفي" className={`${CARD} space-y-4`}>
+    <form onSubmit={submit} onChange={() => setOk(false)} aria-label="هدية المشاهدة" className={`${CARD} space-y-4`}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h2 className="font-medium">الكنز المخفي</h2>
+        <h2 className="font-medium">هدية المشاهدة</h2>
         <label className="ms-auto flex items-center gap-2 text-sm">
           <input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} />
-          تشغيل الكنز المخفي
+          تشغيل هدية المشاهدة
         </label>
       </div>
       <p className="text-sm text-muted">
         للمشاهدين فقط: من شغّل فيلماً أو حلقة أو قناة مباشرة أو أغنية «مدة المشاهدة»، يسأل جواله السيرفر حين يخرج من المشغّل. السيرفر يتحقق من المشاهدة بنفسه، ثم يقرر باحتمالك: إن أصاب ظهر للمشترك صندوق هدية عائم، يفتحه خلال دقيقتين فيجد كرتاً. التصفح وحده لا يكفي.
       </p>
-      <p role="status" aria-label="حال الكنز المخفي" className="text-sm">
-        صُرف اليوم من الكنز: {count(treasure.givenToday)}.
+      <p role="status" aria-label="حال هدية المشاهدة" className="text-sm">
+        صُرف اليوم من هدية المشاهدة: {count(treasure.givenToday)}.
         {s.dlBlock && ` المستثنون الآن لتحميلهم: ${counted(treasure.excluded.devices, DEVICES_N)} و${counted(treasure.excluded.addresses, ADDRESSES)}.`}
       </p>
       {problem && <p className="text-sm text-warn">{problem}</p>}
@@ -1047,7 +1047,7 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
       <div className="flex flex-wrap items-end gap-3">
         {field(ids.secs, 'مدة المشاهدة', secs, setSecs, bad.secs, `ثانية${watchedNow}`)}
         {field(ids.chance, 'احتمال الصندوق', chance, setChance, bad.chance, '%')}
-        {field(ids.daily, 'حصة الكنز في اليوم (0 بلا حصة)', daily, setDaily, bad.daily, 'كرت')}
+        {field(ids.daily, 'حصة الهدية في اليوم (0 بلا حصة)', daily, setDaily, bad.daily, 'كرت')}
         <div className="flex min-w-0 max-w-full flex-col gap-1">
           <label htmlFor={ids.pool} className="text-xs text-muted">
             الفئة التي تُسحب منها
@@ -1068,7 +1068,7 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
         <legend className="px-1 text-sm font-medium">المحمّلون</legend>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={dlOn} onChange={(e) => setDlOn(e.target.checked)} />
-          استثناء من يحمّل كثيراً من الكنز
+          استثناء من يحمّل كثيراً من هدية المشاهدة
         </label>
         <p className="text-xs text-muted">جهاز أو عنوان تجاوز تحميله عبر البوابة الحد في أي 24 ساعة متتالية لا يُعطى صندوقاً طوال المدة، ويرى رسالتك. يُحسب في السيرفر بقاعدة «الجهاز أو العنوان» أو «الجهاز فقط» من الإعدادات.</p>
         <div className="flex flex-wrap items-end gap-3">
@@ -1079,8 +1079,8 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
 
       <fieldset className="space-y-3 rounded-lg border border-line p-3">
         <legend className="px-1 text-sm font-medium">رسائل المشتركين</legend>
-        {text(ids.note, 'شرح الكنز', 'يظهر في نافذة الصندوق وفي «كروتي». اتركه فارغاً فلا يظهر.', note, setNote, bad.note)}
-        {text(ids.dlNote, 'رسالة الاستثناء', 'تظهر لمن استُثني لتحميله، عند خروجه من المشغّل وفي «كروتي»، ومعها متى يعود الكنز.', dlNote, setDlNote, bad.dlNote)}
+        {text(ids.note, 'شرح الهدية', 'يظهر في نافذة الصندوق وفي «كروتي». اتركه فارغاً فلا يظهر.', note, setNote, bad.note)}
+        {text(ids.dlNote, 'رسالة الاستثناء', 'تظهر لمن استُثني لتحميله، عند خروجه من المشغّل وفي «كروتي»، ومعها متى تعود الهدية.', dlNote, setDlNote, bad.dlNote)}
       </fieldset>
 
       {bad.secs && <Problem>مدة المشاهدة صحيحة من 10 إلى 3600 ثانية.</Problem>}
@@ -1094,7 +1094,7 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
       ))}
       <div className="flex flex-wrap items-center gap-3">
         <button type="submit" disabled={save.isPending || anyBad || Object.keys(changes).length === 0} className={MAIN}>
-          {save.isPending ? 'يُحفظ…' : 'حفظ الكنز المخفي'}
+          {save.isPending ? 'يُحفظ…' : 'حفظ هدية المشاهدة'}
         </button>
         {ok && (
           <span role="status" className="text-sm text-ok">
@@ -1163,7 +1163,7 @@ function SettingsForm({ initial }: { initial: CardSettings }) {
     <form onSubmit={submit} onChange={touched} className="space-y-5" aria-label="الإعدادات العامة للكروت">
       <fieldset className={`${CARD} space-y-3`}>
         <legend className="px-1 font-medium">السقف اليومي</legend>
-        <p className="text-sm text-muted">أقصى ما تصرفه ساعة الحظ والكنز المخفي معاً في اليوم الواحد (بتوقيت اليمن). كروت توقّع المباراة خارجه: عددها تحدده لكل مباراة.</p>
+        <p className="text-sm text-muted">أقصى ما تصرفه ساعة الحظ وهدية المشاهدة معاً في اليوم الواحد (بتوقيت اليمن). كروت توقّع المباراة خارجه: عددها تحدده لكل مباراة.</p>
         <label className="flex items-center gap-2 text-sm">
           <input type="radio" name="cap" checked={!capOn} onChange={() => setCapOn(false)} />
           مفتوح، بلا سقف
@@ -1182,7 +1182,7 @@ function SettingsForm({ initial }: { initial: CardSettings }) {
 
       <fieldset className={`${CARD} space-y-3`}>
         <legend className="px-1 font-medium">منع تكرار السحب</legend>
-        <p className="text-sm text-muted">من أخذ كرتاً من ساعة الحظ أو الكنز لا يأخذ غيره قبل انقضاء المدة، وإن عاد خلالها رأى كرته السابق. كروت توقّع المباراة خارج هذه القاعدة.</p>
+        <p className="text-sm text-muted">من أخذ كرتاً من ساعة الحظ أو هدية المشاهدة لا يأخذ غيره قبل انقضاء المدة، وإن عاد خلالها رأى كرته السابق. كروت توقّع المباراة خارج هذه القاعدة.</p>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={block} onChange={(e) => setBlock(e.target.checked)} />
           منع التكرار مفعّل
@@ -1227,7 +1227,7 @@ function SettingsForm({ initial }: { initial: CardSettings }) {
         )}
         {errors[''] && <Problem>{errors['']}</Problem>}
       </div>
-      <p className="text-xs text-faint">إعدادات كل طريقة توزيع (وقت ساعة الحظ وعددها، شروط الكنز، مباريات التوقع) وفئتها تأتي مع الطريقة نفسها في الأجزاء التالية.</p>
+      <p className="text-xs text-faint">إعدادات كل طريقة توزيع (وقت ساعة الحظ وعددها، شروط هدية المشاهدة، مباريات التوقع) وفئتها تأتي مع الطريقة نفسها في الأجزاء التالية.</p>
     </form>
   );
 }

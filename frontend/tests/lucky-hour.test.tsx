@@ -278,7 +278,7 @@ describe('open', () => {
     const c = await card();
     fireEvent.click(within(c).getByRole('button', { name: 'اسحب كرتك الآن' }));
     await within(c).findByText('T-77');
-    expect(within(c).getByText(/^كرتك المجاني من الكنز المخفي/)).toBeTruthy();
+    expect(within(c).getByText(/^كرتك المجاني من هدية المشاهدة/)).toBeTruthy();
     expect(within(c).queryByRole('status')).toBeNull();
     expect(within(c).queryByRole('button', { name: 'اسحب كرتك الآن' })).toBeNull();
   });

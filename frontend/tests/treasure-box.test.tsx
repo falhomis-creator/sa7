@@ -1,4 +1,4 @@
-// T129.4 — "الكنز المخفي" for the subscriber (FR-1612; contract 3.12; decisions ق-11.42 to ق-11.46),
+// T129.4 — "هدية المشاهدة" for the subscriber (FR-1612; contract 3.12; decisions ق-11.42 to ق-11.46),
 // for watchers only since T130.2 (FR-1613; ق-11.62 to ق-11.71, from ق-11.78): the seconds counted
 // only while something plays (a video in a page, the audio bar), the roll when they reach the
 // owner's number and the subscriber is off a player, the floating box and its end, opening it,
@@ -261,22 +261,22 @@ describe('a phone left out for downloading', () => {
     await seconds(10);
     v.remove();
     await go('/title/x');
-    const strip = screen.getByRole('status', { name: 'الكنز المخفي' });
+    const strip = screen.getByRole('status', { name: 'هدية المشاهدة' });
     expect(within(strip).getByText('تجاوزت حد التحميل')).toBeTruthy();
-    expect(within(strip).getByText(/^يعود الكنز لهذا الجهاز .+\.$/)).toBeTruthy();
+    expect(within(strip).getByText(/^تعود هدية المشاهدة لهذا الجهاز .+\.$/)).toBeTruthy();
     expect(rolls()).toHaveLength(0);
     // not over a player; it goes by itself, or with its ✕
     await go('/watch/abc');
-    expect(screen.queryByRole('status', { name: 'الكنز المخفي' })).toBeNull();
+    expect(screen.queryByRole('status', { name: 'هدية المشاهدة' })).toBeNull();
     await go('/title/x');
     await seconds(STRIP_MS / 1000);
-    expect(screen.queryByRole('status', { name: 'الكنز المخفي' })).toBeNull();
+    expect(screen.queryByRole('status', { name: 'هدية المشاهدة' })).toBeNull();
     // the next watching: not told again for the same leaving out, and still no roll
     await go('/watch/abc');
     video();
     await seconds(10);
     await go('/');
-    expect(screen.queryByRole('status', { name: 'الكنز المخفي' })).toBeNull();
+    expect(screen.queryByRole('status', { name: 'هدية المشاهدة' })).toBeNull();
     expect(rolls()).toHaveLength(0);
     expect(readDevice().treasureNotice).toBe('2026-12-09T12:00:00Z');
   });
@@ -288,10 +288,10 @@ describe('a phone left out for downloading', () => {
     video();
     await seconds(10);
     await go('/');
-    const strip = screen.getByRole('status', { name: 'الكنز المخفي' });
+    const strip = screen.getByRole('status', { name: 'هدية المشاهدة' });
     expect(strip.querySelectorAll('p')).toHaveLength(1);
     fireEvent.click(within(strip).getByRole('button', { name: 'إخفاء' }));
-    expect(screen.queryByRole('status', { name: 'الكنز المخفي' })).toBeNull();
+    expect(screen.queryByRole('status', { name: 'هدية المشاهدة' })).toBeNull();
     // two hours later the answer says it is over: rolls
     vi.setSystemTime(Date.now() + 7_200_000);
     await go('/watch/abc');
@@ -375,7 +375,7 @@ describe('the box', () => {
   it('opens: the ticket and the device id go in the body, and the card shows with its copy button', async () => {
     await boxUp();
     fireEvent.click(box()!);
-    const dialog = await screen.findByRole('dialog', { name: 'مبروك! وجدت الكنز' });
+    const dialog = await screen.findByRole('dialog', { name: 'مبروك! هذه هدية مشاهدتك' });
     const open = calls.find((c) => c.url === '/api/cards/treasure/open')!;
     expect(open.method).toBe('POST');
     expect(open.body).toEqual({ deviceId: myId(), ticket: TICKET });
@@ -396,14 +396,14 @@ describe('the box', () => {
     [{ ok: false, reason: 'expired', earlier: null, againAt: null }, 'انتهت صلاحية هذا الصندوق.'],
     [{ ok: false, reason: 'bad_ticket', earlier: null, againAt: null }, 'انتهت صلاحية هذا الصندوق.'],
     [{ ok: false, reason: 'used', earlier: null, againAt: null }, 'فُتح هذا الصندوق من قبل.'],
-    [{ ok: false, reason: 'closed', earlier: null, againAt: null }, 'توقّف الكنز الآن.'],
-    [{ ok: false, reason: 'downloads', earlier: null, againAt: '2026-12-09T12:00:00Z' }, 'الكنز متوقف مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد.'],
+    [{ ok: false, reason: 'closed', earlier: null, againAt: null }, 'توقّفت هدية المشاهدة الآن.'],
+    [{ ok: false, reason: 'downloads', earlier: null, againAt: '2026-12-09T12:00:00Z' }, 'هدية المشاهدة متوقفة مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد.'],
   ];
   it.each(said)('says why there is no card: %o', async (result, text) => {
     opened = () => json({ result });
     await boxUp();
     fireEvent.click(box()!);
-    const dialog = await screen.findByRole('dialog', { name: 'الكنز المخفي' });
+    const dialog = await screen.findByRole('dialog', { name: 'هدية المشاهدة' });
     expect(within(dialog).getByText(text)).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: 'نسخ الكرت' })).toBeNull();
   });
@@ -413,8 +413,8 @@ describe('the box', () => {
     look = () => json({ status: 'active', seconds: 10, note: null, excluded: null });
     await boxUp();
     fireEvent.click(box()!);
-    const dialog = await screen.findByRole('dialog', { name: 'الكنز المخفي' });
-    expect(within(dialog).getByText(/^يعود الكنز لهذا الجهاز /)).toBeTruthy();
+    const dialog = await screen.findByRole('dialog', { name: 'هدية المشاهدة' });
+    expect(within(dialog).getByText(/^تعود هدية المشاهدة لهذا الجهاز /)).toBeTruthy();
     expect(within(dialog).queryByText(/يحق لك كرت جديد/)).toBeNull();
     // no text of the owner: nothing under it
     expect(dialog.querySelectorAll('p')).toHaveLength(2);
@@ -424,7 +424,7 @@ describe('the box', () => {
     opened = () => json({ result: { ok: false, reason: 'repeat', earlier: { code: '99001122', method: 'lucky', wonAt: '2026-12-05T18:00:00Z' }, againAt: '2026-12-12T18:00:00Z' } });
     await boxUp();
     fireEvent.click(box()!);
-    const dialog = await screen.findByRole('dialog', { name: 'الكنز المخفي' });
+    const dialog = await screen.findByRole('dialog', { name: 'هدية المشاهدة' });
     expect(within(dialog).getByText(/لك كرت من قبل/)).toBeTruthy();
     expect(within(dialog).getByText('99001122')).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: 'نسخ الكرت' })).toBeTruthy();
@@ -435,7 +435,7 @@ describe('the box', () => {
     opened = () => json({ result: { ok: false, reason: 'repeat', earlier: { code: null, method: 'treasure', wonAt: '2026-12-05T18:00:00Z' }, againAt: null } });
     await boxUp();
     fireEvent.click(box()!);
-    const dialog = await screen.findByRole('dialog', { name: 'الكنز المخفي' });
+    const dialog = await screen.findByRole('dialog', { name: 'هدية المشاهدة' });
     expect(within(dialog).getByText(/صُرف كرت لهذا الخط/)).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: 'نسخ الكرت' })).toBeNull();
   });

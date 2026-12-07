@@ -22,7 +22,7 @@ export interface MyCards {
 }
 
 export const MY_CARDS_KEY = ['cards', 'mine'] as const;
-export const METHOD_NAME: Record<CardMethod, string> = { lucky: 'ساعة الحظ', treasure: 'الكنز المخفي', prediction: 'توقّع المباراة' };
+export const METHOD_NAME: Record<CardMethod, string> = { lucky: 'ساعة الحظ', treasure: 'هدية المشاهدة', prediction: 'توقّع المباراة' };
 
 /** Asked when the portal opens and when the subscriber comes back to it; never every few minutes. */
 export function useMyCards() {

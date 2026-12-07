@@ -22,13 +22,13 @@ export default function MyCards() {
     <div className="space-y-4">
       <h1 className="text-xl font-bold">كروتي</h1>
       <p className="text-sm text-muted">
-        الكروت المجانية التي ربحتها على هذا الجوال، من ساعة الحظ والكنز المخفي وتوقّع المباراة.
+        الكروت المجانية التي ربحتها على هذا الجوال، من ساعة الحظ وهدية المشاهدة وتوقّع المباراة.
         {q.data && ` يبقى كل كرت هنا ${count(q.data.keepDays)} يوماً من يوم ربحه.`}
       </p>
       <TreasureNote now={now} />
       {fromPhone && <p className="text-sm text-warn">لم نصل إلى السيرفر الآن: هذه نسخة هذا الجوال.</p>}
       {q.isPending && <p className="text-sm text-muted">يُحمَّل…</p>}
-      {!q.isPending && items.length === 0 && <p className="rounded-card border border-line bg-surface p-4 text-sm text-muted">لا كروت بعد. ساعة الحظ والكنز المخفي وتوقّع المباراة في الصفحة الرئيسية وكارت «مباريات اليوم».</p>}
+      {!q.isPending && items.length === 0 && <p className="rounded-card border border-line bg-surface p-4 text-sm text-muted">لا كروت بعد. ساعة الحظ في الصفحة الرئيسية، وتوقّع المباراة في كارت «مباريات اليوم»، وهدية المشاهدة بعد مشاهدة فيلم أو حلقة أو قناة.</p>}
       <ul className="space-y-3" aria-label="كروتي">
         {items.map((c) => (
           <li key={c.id} className="space-y-2 rounded-card border border-line bg-surface p-4" aria-label={`${METHOD_NAME[c.method]}، ${whenText(c.wonAt, now)}`}>
@@ -53,12 +53,12 @@ function TreasureNote({ now }: { now: number }) {
   const end = excludedUntilMs(t, look.dataUpdatedAt, now);
   if (end === null && !t.note) return null;
   return (
-    <section aria-label="الكنز المخفي" className="space-y-1 rounded-card border border-line bg-surface p-4 text-sm">
-      <h2 className="font-medium">الكنز المخفي</h2>
+    <section aria-label="هدية المشاهدة" className="space-y-1 rounded-card border border-line bg-surface p-4 text-sm">
+      <h2 className="font-medium">هدية المشاهدة</h2>
       {end !== null && t.excluded ? (
         <>
           {t.excluded.note && <p className="whitespace-pre-line break-words">{t.excluded.note}</p>}
-          <p className="text-xs text-muted">يعود الكنز لهذا الجهاز {whenText(new Date(end).toISOString(), now)}.</p>
+          <p className="text-xs text-muted">تعود هدية المشاهدة لهذا الجهاز {whenText(new Date(end).toISOString(), now)}.</p>
         </>
       ) : (
         <p className="whitespace-pre-line break-words text-muted">{t.note}</p>

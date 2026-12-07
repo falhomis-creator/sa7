@@ -163,7 +163,7 @@ describe('the congratulations panel', () => {
     expect(winLine({ method: 'prediction', match: 'الهلال × النصر' })).toBe('أصبت توقع مباراة الهلال × النصر.');
     expect(winLine({ method: 'prediction', match: null })).toBe('أصبت توقع المباراة.');
     expect(winLine({ method: 'lucky', match: null })).toBe('من ساعة الحظ.');
-    expect(winLine({ method: 'treasure', match: null })).toBe('من الكنز المخفي.');
+    expect(winLine({ method: 'treasure', match: null })).toBe('من هدية المشاهدة.');
   });
 
   it('a card not shown yet: the panel, marked seen as it shows, the oldest first; closed: the next one', async () => {
@@ -222,7 +222,7 @@ describe('«كروتي»: the hidden treasure (T130.2, ق-11.70)', () => {
   it('while it is offered: the owner\'s text about it, as he wrote it (lines kept, no HTML), asked with this phone\'s id', async () => {
     treasure = () => json({ status: 'active', seconds: 120, note: 'شاهد واربح\n<b>سطر</b> ثانٍ', excluded: null });
     openAt('/my-cards');
-    const box = await screen.findByRole('region', { name: 'الكنز المخفي' });
+    const box = await screen.findByRole('region', { name: 'هدية المشاهدة' });
     const text = within(box).getByText(/شاهد واربح/);
     expect(text.textContent).toBe('شاهد واربح\n<b>سطر</b> ثانٍ');
     expect(text.className).toContain('whitespace-pre-line');
@@ -234,13 +234,13 @@ describe('«كروتي»: the hidden treasure (T130.2, ق-11.70)', () => {
     openAt('/my-cards');
     await screen.findByRole('list', { name: 'كروتي' });
     await waitFor(() => expect(calls.some((c) => c.url === '/api/cards/treasure')).toBe(true));
-    expect(screen.queryByRole('region', { name: 'الكنز المخفي' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'هدية المشاهدة' })).toBeNull();
     cleanup();
     treasure = () => json({ status: 'active', seconds: 120, note: null, excluded: null });
     openAt('/my-cards');
     await screen.findByRole('list', { name: 'كروتي' });
     await act(async () => {});
-    expect(screen.queryByRole('region', { name: 'الكنز المخفي' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'هدية المشاهدة' })).toBeNull();
   });
 
   it('left out for downloading: the owner\'s message and when the treasure comes back, on the server\'s seconds', async () => {
@@ -248,17 +248,17 @@ describe('«كروتي»: the hidden treasure (T130.2, ق-11.70)', () => {
     vi.setSystemTime(NOW);
     treasure = () => json({ status: 'active', seconds: 120, note: 'شاهد واربح', excluded: { until: '2099-01-01T00:00:00Z', untilInS: 3600, note: 'تجاوزت حد التحميل' } });
     openAt('/my-cards');
-    const box = await screen.findByRole('region', { name: 'الكنز المخفي' });
+    const box = await screen.findByRole('region', { name: 'هدية المشاهدة' });
     expect(within(box).getByText('تجاوزت حد التحميل')).toBeTruthy();
     expect(within(box).queryByText('شاهد واربح')).toBeNull();
     // an hour from this phone's now (18:00 Yemen time), whatever the server's own date says
-    expect(within(box).getByText('يعود الكنز لهذا الجهاز اليوم 7:00 م.')).toBeTruthy();
+    expect(within(box).getByText('تعود هدية المشاهدة لهذا الجهاز اليوم 7:00 م.')).toBeTruthy();
   });
 
   it('a leaving out already over when its answer is read (its seconds run out): the treasure explained again', async () => {
     treasure = () => json({ status: 'active', seconds: 120, note: 'شاهد واربح', excluded: { until: '2099-01-01T00:00:00Z', untilInS: -5, note: 'تجاوزت حد التحميل' } });
     openAt('/my-cards');
-    const box = await screen.findByRole('region', { name: 'الكنز المخفي' });
+    const box = await screen.findByRole('region', { name: 'هدية المشاهدة' });
     expect(within(box).getByText('شاهد واربح')).toBeTruthy();
     expect(within(box).queryByText('تجاوزت حد التحميل')).toBeNull();
   });
