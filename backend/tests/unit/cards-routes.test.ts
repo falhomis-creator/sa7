@@ -204,3 +204,77 @@ describe('the hidden treasure', () => {
   });
 });
 
+
+describe('the match prediction', () => {
+  const KICK = Math.floor(OPEN_MS / 1000) + 3600;
+  beforeEach(() => {
+    db.raw.exec("INSERT INTO competitions (id, provider, provider_code, name, enabled) VALUES (900, 'football-data', 'TST', 'دوري التجربة', 1)");
+    db.prepare("INSERT INTO matches (id, provider, provider_match_id, competition_id, home, away, kickoff_at, status) VALUES (1, 'football-data', 'fd-1', 900, 'الهلال', 'النصر', ?, 'scheduled')").run(KICK);
+    db.raw.exec(`INSERT INTO prediction_rounds (id, provider, provider_match_id, competition, home, away, kickoff_at, kind, pool_id, winners, created_at)
+      VALUES (1, 'football-data', 'fd-1', 'دوري التجربة', 'الهلال', 'النصر', ${KICK}, 'score', 1, 2, 1);
+      UPDATE cards SET status = 'reserved', round_id = 1 WHERE code IN ('SECRET-01', 'SECRET-02');`);
+    set('cards.predict.enabled', true);
+  });
+  const rounds = (ip: string, device?: string) => app.inject({ method: 'GET', url: '/api/cards/predict', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ANDROID, ...(device === undefined ? {} : { 'x-sa7-device': device }) } });
+  const send = (ip: string, body: unknown, ua = ANDROID) => app.inject({ method: 'POST', url: '/api/cards/predict', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ua }, payload: body as object });
+
+  it('the look: hidden while the prediction is off; the rounds with this phone\'s prediction, by the id in X-Sa7-Device; never cached', async () => {
+    set('cards.predict.enabled', false);
+    expect((await rounds('10.9.1.3')).json()).toEqual({ status: 'hidden' });
+    set('cards.predict.enabled', true);
+    const r = await rounds('10.9.1.3', dev(1));
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.json()).toMatchObject({ status: 'active', rounds: [{ id: 1, matchId: 1, kind: 'score', winners: 2, state: 'open', locksInS: 3570, mine: null }] });
+    expect((await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 2, away: 1 })).statusCode).toBe(201);
+    // the same phone on another address, by its id; an id in another shape is no id
+    expect((await rounds('10.9.77.3', dev(1))).json().rounds[0].mine).toMatchObject({ home: 2, away: 1 });
+    expect((await rounds('10.9.78.3', 'not an id')).json().rounds[0].mine).toBeNull();
+  });
+
+  it('sending: 201 the first time, 200 for a change, 200 with the reason when refused; 422 for a body that does not fit', async () => {
+    const first = await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 2, away: 1 });
+    expect([first.statusCode, first.json().ok, first.json().created]).toEqual([201, true, true]);
+    expect(first.headers['cache-control']).toBe('no-store');
+    const again = await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 0, away: 0 }, IPHONE);
+    expect([again.statusCode, again.json().created, again.json().round.mine.outcome]).toEqual([200, false, 'draw']);
+    expect(db.prepare('SELECT device FROM predictions').get()).toEqual({ device: 'ios' });
+    // no id at all: known by the address
+    expect((await send('10.9.2.3', { roundId: 1, home: 1, away: 0 })).statusCode).toBe(201);
+    expect(db.prepare("SELECT device_id FROM predictions WHERE ip = '10.9.2.3'").get()).toEqual({ device_id: null });
+    for (const bad of [{ deviceId: 'short', roundId: 1, home: 1, away: 0 }, { deviceId: 7, roundId: 1, home: 1, away: 0 }, { deviceId: dev(1), roundId: 1, home: 1 }, { deviceId: dev(1), roundId: '1', home: 1, away: 0 }, [1, 2]])
+      expect((await send('10.9.3.3', bad)).statusCode, JSON.stringify(bad)).toBe(422);
+    clock = KICK * 1000;
+    const locked = await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 5, away: 0 });
+    expect([locked.statusCode, locked.json().ok, locked.json().reason]).toEqual([200, false, 'locked']);
+    expect((await send('10.9.1.3', { deviceId: dev(1), roundId: 9, home: 5, away: 0 })).json()).toEqual({ ok: false, reason: 'gone', round: null });
+  });
+
+  it('the winner\'s card in the look, to its owner only; no card number and no prediction in the log', async () => {
+    await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 2, away: 1 });
+    await send('10.9.2.3', { deviceId: dev(2), roundId: 1, home: 1, away: 1 });
+    const login = await app.inject({ method: 'POST', url: '/api/admin/login', remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { username: 'fares', password: PW } });
+    const cookie = String(login.headers['set-cookie']).split(';')[0] as string;
+    clock = KICK * 1000 + 7_200_000;
+    const settled = await app.inject({ method: 'POST', url: '/api/admin/cards/rounds/1/settle', remoteAddress: '127.0.0.1', headers: { cookie, 'x-sa7-admin': '1' }, payload: { home: 2, away: 1 } });
+    expect(settled.statusCode).toBe(200);
+    expect((await rounds('10.9.1.3', dev(1))).json().rounds[0]).toMatchObject({ state: 'settled', verdict: 'won', card: { code: 'SECRET-01' } });
+    expect((await rounds('10.9.2.3', dev(2))).json().rounds[0]).toMatchObject({ verdict: 'wrong', card: null });
+    expect(logged).toContain('prediction sent');
+    expect(logged).toContain('prediction round settled');
+    expect(logged).not.toContain('SECRET-0');
+    expect(logged).not.toMatch(/"home":2,"away":1/);
+  });
+
+  it('maintenance: 503; 30 sends a minute per address, apart from the draws', async () => {
+    policy.maintenance = true;
+    expect((await rounds('10.9.1.3')).statusCode).toBe(503);
+    expect((await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 1, away: 0 })).statusCode).toBe(503);
+    policy.maintenance = false;
+    // the send refused for maintenance counted: 29 more
+    for (let i = 0; i < 29; i++) expect((await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: i % 5, away: 0 })).statusCode).toBeLessThan(300);
+    const over = await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 1, away: 0 });
+    expect([over.statusCode, over.headers['retry-after']]).toEqual([429, '60']);
+    expect((await draw('10.9.1.3', { deviceId: dev(1) })).statusCode).toBe(201);
+    expect((await send('10.9.2.3', { deviceId: dev(2), roundId: 1, home: 1, away: 0 })).statusCode).toBe(201);
+  });
+});

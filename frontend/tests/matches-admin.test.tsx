@@ -31,6 +31,8 @@ let reply: ((method: string, url: string) => Response | null) | null;
 let names: { id: number; kind: 'team' | 'competition'; source: string; nameAr: string }[];
 let rules: { id: number; competitionId: number; channelId: number; priority: number; active: boolean }[];
 let builtin: BuiltinEntry[];
+/** T129.5: what the cards page says can be opened for predictions. */
+let rounds: { rounds: unknown[]; upcoming: { matchId: number; competition: string; home: string; away: string; kickoff: string; hidden: boolean; roundId: number | null }[] };
 const b = (source: string, nameAr: string, more: Partial<BuiltinEntry> = {}): BuiltinEntry => ({ kind: 'team', source, nameAr, original: null, ...more });
 
 beforeEach(() => {
@@ -47,6 +49,7 @@ beforeEach(() => {
     competitions: COMPS,
     missing: { team: ['Man City'], competition: [] },
   };
+  rounds = { rounds: [], upcoming: [{ matchId: 10, competition: 'دوري الأبطال', home: 'ريال مدريد', away: 'مانشستر سيتي', kickoff: new Date((T + 7200) * 1000).toISOString(), hidden: false, roundId: null }] };
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -60,6 +63,8 @@ beforeEach(() => {
       if (u.pathname === '/api/admin/competitions' && method === 'GET') return json({ items: COMPS, available: [{ code: 'BL1', name: 'Bundesliga', nameAr: 'الدوري الألماني' }] });
       if (u.pathname === '/api/admin/match-rules' && method === 'GET') return json({ items: rules });
       if (u.pathname === '/api/admin/name-map' && method === 'GET') return json({ items: names, missing: view.missing, builtin });
+      if (u.pathname === '/api/admin/cards/rounds' && method === 'GET') return json(rounds);
+      if (u.pathname === '/api/admin/cards' && method === 'GET') return json({ pools: [{ id: 1, name: 'عادي 200', available: 40, archived: false }, { id: 2, name: 'قديمة', available: 9, archived: true }] });
       return json({}, method === 'POST' ? 201 : 200);
     }),
   );
@@ -242,6 +247,24 @@ describe('a day\'s matches', () => {
     it('translatable: a name with something to translate', () => {
       expect(['Man City', ' Bodø/Glimt ', 'الهلال', 'الهلال B', '', '   '].map(translatable)).toEqual([true, true, false, false, false, false]);
     });
+  });
+
+  it('T129.5: "توقّع واربح" on a coming match opens the cards page\'s setup; an opened one says so', async () => {
+    await open();
+    const coming = row('ريال مدريد - Man City');
+    fireEvent.click(await within(coming).findByRole('button', { name: 'توقّع واربح' }));
+    // the live manual match cannot be opened: the list does not have it
+    expect(within(row('الهلال - النصر')).queryByRole('button', { name: 'توقّع واربح' })).toBeNull();
+    const form = await within(coming).findByRole('form', { name: 'فتح التوقع: ريال مدريد ضد مانشستر سيتي' });
+    // the archived pool is not offered
+    expect(within(within(form).getByLabelText('الفئة')).getAllByRole('option').map((o) => o.textContent)).toEqual(['عادي 200 (40 متاح)']);
+    fireEvent.click(within(form).getByRole('radio', { name: 'الفائز أو التعادل' }));
+    change(within(form).getByLabelText('عدد الفائزين'), '5');
+    rounds = { ...rounds, upcoming: [{ ...rounds.upcoming[0]!, roundId: 3 }] };
+    fireEvent.click(within(form).getByRole('button', { name: 'فعّل التوقع' }));
+    await waitFor(() => expect(last()).toEqual({ method: 'POST', url: '/api/admin/cards/rounds', body: { matchId: 10, kind: 'outcome', poolId: 1, winners: 5, commit: true } }));
+    const opened = await within(row('ريال مدريد - Man City')).findByRole('link', { name: 'التوقع مفعّل' });
+    expect(opened.getAttribute('href')).toBe('/admin/cards?tab=predictions');
   });
 
   it('the channel: by the rule, another one, none, back to the rule', async () => {

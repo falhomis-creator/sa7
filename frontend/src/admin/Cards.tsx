@@ -5,26 +5,28 @@
 //   الفئات والرفع    the pools (name, order, archive), a .txt file of cards looked at first and then
 //                    saved into a pool, and the uploads with a way to take a wrong one back
 //   طرق التوزيع      each way of giving cards out, its switch, its pool and its settings: the lucky
-//                    hour (T129.3), the hidden treasure (T129.4); the match prediction comes with T129.5
+//                    hour (T129.3), the hidden treasure (T129.4), the match prediction's switch (T129.5)
+//   التوقعات         T129.5: the matches opened for predictions (CardRounds.tsx)
 //   الإعدادات        the day's cap, and one card per person: on or off, the days, and whether a
 //                    person is the device or the address, or the device alone
 //   سجل الفائزين     who got which card, how, when and from which address; and "where is this card"
 // The one switch of the whole system is above the tabs.
 //
-// The lucky hour gives cards since T129.3, the hidden treasure since T129.4; the match prediction
-// comes with T129.5, and the page says so.
+// The lucky hour gives cards since T129.3, the hidden treasure since T129.4, the match prediction
+// since T129.5.
 // A card's number is shown left to right, never sent in an address, and the tab is in the address
 // so a reload keeps it.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { count, counted, type CountForms } from '../lib/format';
 import { clock12, whenText } from '../lib/cardTime';
-import { copyText } from '../player/external';
-import { ADMIN_KEY, adminApi } from './api';
+import { adminApi } from './api';
+import { PredictCard, PredictionsTab, predictRule, type PredictAdmin } from './CardRounds';
+import { CARD, CARDS, CARDS_OBJ, chip, Code, CopyCode, DEVICE, INPUT, KEY, MAIN, OVERVIEW_KEY, Problem, said, SOFT } from './cardsUi';
 
 // ---- what the backend answers (contract 6.11) ----
 export interface Pool {
@@ -83,6 +85,8 @@ export interface Overview {
   settings: CardSettings;
   lucky: LuckyAdmin;
   treasure: TreasureAdmin;
+  /** T129.5 */
+  predict: PredictAdmin;
 }
 export interface Batch {
   id: number;
@@ -116,6 +120,8 @@ export interface WinRow {
   pool: { id: number; name: string } | null;
   method: Method;
   roundId: number | null;
+  /** T129.5: the match of a prediction's card, «الهلال × النصر». */
+  match: string | null;
   ip: string;
   device: string;
   deviceTag: string | null;
@@ -132,23 +138,22 @@ export interface CardInfo {
   status: 'available' | 'reserved' | 'won';
   pool: { id: number; name: string } | null;
   roundId: number | null;
+  /** T129.5: the match it is held or was pasted for. */
+  match: string | null;
   batch: { id: number; label: string | null; fileName: string | null; createdAt: number };
   win: WinRow | null;
 }
 
 // ---- words ----
-const CARDS: CountForms = { none: 'لا كروت', one: 'كرت واحد', two: 'كرتان', few: 'كروت', many: 'كرتاً', unit: 'كرت' };
-/** After a verb that takes them («أضف كرتين»). */
-const CARDS_OBJ: CountForms = { ...CARDS, one: 'كرتاً واحداً', two: 'كرتين' };
 /** After «من» («من سطرين»، «من 5 أسطر»). */
 const LINES_GEN: CountForms = { none: 'لا أسطر', one: 'سطر واحد', two: 'سطرين', few: 'أسطر', many: 'سطراً', unit: 'سطر' };
 export const METHOD: Record<Method, string> = { lucky: 'ساعة الحظ', treasure: 'الكنز المخفي', prediction: 'توقّع المباراة' };
-const DEVICE: Record<string, string> = { android: 'أندرويد', ios: 'آيفون', desktop: 'كمبيوتر', other: 'جهاز آخر' };
 const STATUS: Record<CardInfo['status'], string> = { available: 'متاح، لم يُصرف', reserved: 'محجوز لمباراة', won: 'مصروف' };
 export const TABS = [
   { value: 'overview', label: 'نظرة عامة' },
   { value: 'pools', label: 'الفئات والرفع' },
   { value: 'methods', label: 'طرق التوزيع' },
+  { value: 'predictions', label: 'التوقعات' },
   { value: 'settings', label: 'الإعدادات' },
   { value: 'wins', label: 'سجل الفائزين' },
 ] as const;
@@ -162,16 +167,8 @@ export const BODY_MAX_BYTES = 1_040_000;
 export const WINS_PAGE = 50;
 const TOO_LARGE = `الملف أكبر مما يُرفع مرة واحدة: حتى ${count(FILE_MAX_CARDS)} كرت ونحو 1 ميجابايت. قسّمه إلى ملفين.`;
 
-const KEY = [ADMIN_KEY, 'cards'] as const;
-const OVERVIEW_KEY = [...KEY, 'overview'] as const;
 
 const when = (s: number): string => new Date(s * 1000).toLocaleString('ar', { timeZone: 'Asia/Aden', numberingSystem: 'latn', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' });
-const said = (e: unknown, fallback: string): string => (e instanceof ApiError ? e.message : fallback);
-const chip = (on: boolean) => `rounded-full px-4 py-1.5 text-sm ${on ? 'bg-accent font-medium text-accent-ink' : 'bg-surface-2 hover:bg-line'}`;
-const SOFT = 'rounded-full bg-surface-2 px-3 py-1 text-xs hover:bg-line disabled:opacity-50';
-const MAIN = 'rounded-full bg-accent px-4 py-1.5 text-sm font-medium text-accent-ink disabled:opacity-50';
-const INPUT = 'rounded-lg border border-line bg-surface-2 px-3 py-1.5 text-sm';
-const CARD = 'rounded-card border border-line bg-surface px-4 py-3';
 
 /**
  * A cards file as text. Windows editors save "Unicode" files as UTF-16: read as UTF-8 every card
@@ -210,37 +207,6 @@ export const bodyBytes = (body: unknown): number => new TextEncoder().encode(JSO
 // for screen readers only (sr-only, absolutely placed) would otherwise escape it and widen the whole
 // page to the left (found in Chrome at 390px, T129.2).
 
-/** A card's number: always left to right, in even letters, selectable in one touch. */
-function Code({ children }: { children: string }) {
-  return (
-    <span dir="ltr" className="select-all font-mono text-sm tracking-wider">
-      {children}
-    </span>
-  );
-}
-
-function CopyCode({ code }: { code: string }) {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  const copy = async () => {
-    const ok = await copyText(code);
-    setState(ok ? 'copied' : 'failed');
-    if (ok) window.setTimeout(() => setState('idle'), 2500);
-  };
-  return (
-    <button type="button" onClick={() => void copy()} aria-label={`نسخ الكرت ${code}`} className={SOFT}>
-      {state === 'copied' ? 'نُسخ ✓' : state === 'failed' ? 'انسخه بيدك' : 'نسخ'}
-    </button>
-  );
-}
-
-function Problem({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="text-sm text-danger">
-      {children}
-    </p>
-  );
-}
-
 // ---------------------------------------------------------------- the one switch, above the tabs
 function MainSwitch({ settings }: { settings: CardSettings }) {
   const qc = useQueryClient();
@@ -260,7 +226,7 @@ function MainSwitch({ settings }: { settings: CardSettings }) {
         </button>
       </div>
       <p className="text-sm text-muted">
-        {on ? 'الزر العام مفتوح: تعمل كل طريقة توزيع شغّلتها في «طرق التوزيع».' : 'وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت، ولو كانت طريقة توزيع مشغّلة.'} ساعة الحظ والكنز المخفي جاهزان؛ توقّع المباراة يُضاف في جزء لاحق.
+        {on ? 'الزر العام مفتوح: تعمل كل طريقة توزيع شغّلتها في «طرق التوزيع».' : 'وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت، ولو كانت طريقة توزيع مشغّلة.'}
       </p>
       {save.isError && <Problem>{said(save.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
     </section>
@@ -348,7 +314,7 @@ function OverviewTab({ data, go }: { data: Overview; go: (tab: Tab) => void }) {
         <h2 id="cards-rules" className="font-medium">
           القواعد العامة
         </h2>
-        {[luckyRule(data.lucky), treasureRule(data.treasure), ...rulesText(data.settings)].map((line) => (
+        {[luckyRule(data.lucky), treasureRule(data.treasure), predictRule(data.predict), ...rulesText(data.settings)].map((line) => (
           <p key={line} className="text-sm text-muted">
             {line}
           </p>
@@ -1067,17 +1033,14 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
   );
 }
 
-function MethodsTab({ data }: { data: Overview }) {
+function MethodsTab({ data, go }: { data: Overview; go: () => void }) {
   // keyed by what is saved: after a save the form starts again from the stored values
   const k = JSON.stringify(data.lucky.settings);
   return (
     <div className="space-y-4">
       <LuckyCard key={k} lucky={data.lucky} pools={data.pools} />
       <TreasureCard key={JSON.stringify(data.treasure.settings)} treasure={data.treasure} pools={data.pools} />
-      <section aria-label="توقّع المباراة" className={`${CARD} space-y-1 opacity-75`}>
-        <h2 className="font-medium">توقّع المباراة واربح</h2>
-        <p className="text-sm text-muted">التوقع قبل الصافرة والكروت لأصحاب التوقع الصحيح. يُضاف في جزء لاحق.</p>
-      </section>
+      <PredictCard predict={data.predict} go={go} />
     </div>
   );
 }
@@ -1218,7 +1181,10 @@ function WinsTable({ items }: { items: WinRow[] }) {
                 <Code>{w.code}</Code> <CopyCode code={w.code} />
               </td>
               <td className="px-3 py-2 whitespace-nowrap">{w.pool?.name ?? 'خاص بمباراة'}</td>
-              <td className="px-3 py-2 whitespace-nowrap">{METHOD[w.method]}</td>
+              <td className="px-3 py-2 whitespace-nowrap">
+                {METHOD[w.method]}
+                {w.match && <span className="block text-xs text-muted">{w.match}</span>}
+              </td>
               <td className="px-3 py-2 whitespace-nowrap">{when(w.wonAt)}</td>
               <td className="px-3 py-2">
                 <span dir="ltr">{w.ip}</span>
@@ -1267,7 +1233,10 @@ function FindCard() {
             <Code>{c.code}</Code>
           </dd>
           <dt className="text-muted">الحالة</dt>
-          <dd className="font-medium">{STATUS[c.status]}</dd>
+          <dd className="font-medium">
+            {STATUS[c.status]}
+            {c.match && <span className="font-normal text-muted"> · {c.match}</span>}
+          </dd>
           <dt className="text-muted">الفئة</dt>
           <dd>{c.pool?.name ?? 'خاص بمباراة'}</dd>
           <dt className="text-muted">الدفعة</dt>
@@ -1457,7 +1426,8 @@ export default function Cards() {
               <Batches />
             </div>
           )}
-          {tab === 'methods' && <MethodsTab data={q.data} />}
+          {tab === 'methods' && <MethodsTab data={q.data} go={() => go('predictions')} />}
+          {tab === 'predictions' && <PredictionsTab pools={q.data.pools} predict={q.data.predict} />}
           {tab === 'settings' && <SettingsForm initial={q.data.settings} />}
           {tab === 'wins' && <WinsTab pools={q.data.pools} params={params} change={change} />}
         </>

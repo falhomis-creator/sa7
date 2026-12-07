@@ -13,6 +13,7 @@ import { yemenDay } from '../matches/time.js';
 import type { WinMethod } from './claim.js';
 import { isCode, parseCodes, SAMPLES_MAX, UPLOAD_MAX_CARDS } from './codes.js';
 import { luckyAdmin, type LuckyAdmin } from './lucky.js';
+import { predictAdmin, type PredictAdmin } from './predict.js';
 import { treasureAdmin, type TreasureAdmin } from './treasure.js';
 import { readCardSettings, type CardSettings } from './settings.js';
 
@@ -144,9 +145,13 @@ export interface Overview {
   lucky: LuckyAdmin;
   /** T129.4: the hidden treasure. */
   treasure: TreasureAdmin;
+  /** T129.5: the match prediction. */
+  predict: PredictAdmin;
 }
 
 export function overview(db: Db, nowS: number): Overview {
+  // first: a postponed match's round gives its cards back before they are counted
+  const predict = predictAdmin(db, nowS);
   const today = yemenDay(nowS);
   const pools = listPools(db);
   const n = (sql: string, ...args: (string | number)[]) => (db.prepare(sql).get(...args) as { n: number }).n;
@@ -162,6 +167,7 @@ export function overview(db: Db, nowS: number): Overview {
     settings: readCardSettings(db),
     lucky: luckyAdmin(db, nowS),
     treasure: treasureAdmin(db, nowS),
+    predict,
   };
 }
 
@@ -324,6 +330,8 @@ export interface WinRow {
   pool: { id: number; name: string } | null;
   method: WinMethod;
   roundId: number | null;
+  /** T129.5: the match of a prediction's card, "الهلال × النصر". */
+  match: string | null;
   ip: string;
   device: string;
   /** Tells two phones on one address apart; the first 6 characters of the browser's id. */
@@ -338,19 +346,22 @@ interface WinDbRow {
   pool_name: string | null;
   method: WinMethod;
   round_id: number | null;
+  match: string | null;
   ip: string;
   device: string;
   device_id: string | null;
   won_at: number;
 }
-const WINS = `SELECT w.id, c.code, c.pool_id, p.name AS pool_name, w.method, w.round_id, w.ip, w.device, w.device_id, w.won_at
-  FROM card_wins w JOIN cards c ON c.id = w.card_id LEFT JOIN card_pools p ON p.id = c.pool_id`;
+const MATCH_NAME = "r.home || ' × ' || r.away";
+const WINS = `SELECT w.id, c.code, c.pool_id, p.name AS pool_name, w.method, w.round_id, ${MATCH_NAME} AS match, w.ip, w.device, w.device_id, w.won_at
+  FROM card_wins w JOIN cards c ON c.id = w.card_id LEFT JOIN card_pools p ON p.id = c.pool_id LEFT JOIN prediction_rounds r ON r.id = w.round_id`;
 const toWin = (r: WinDbRow): WinRow => ({
   id: r.id,
   code: r.code,
   pool: r.pool_id === null ? null : { id: r.pool_id, name: r.pool_name ?? '' },
   method: r.method,
   roundId: r.round_id,
+  match: r.match,
   ip: r.ip,
   device: r.device,
   deviceTag: r.device_id === null ? null : r.device_id.slice(0, 6),
@@ -412,6 +423,8 @@ export interface CardInfo {
   status: 'available' | 'reserved' | 'won';
   pool: { id: number; name: string } | null;
   roundId: number | null;
+  /** T129.5: the match it is held for or was pasted for, "الهلال × النصر". */
+  match: string | null;
   batch: { id: number; label: string | null; fileName: string | null; createdAt: number };
   win: WinRow | null;
 }
@@ -423,11 +436,11 @@ export function findCard(db: Db, raw: unknown): CardInfo {
   if (!isCode(c)) throw new AppError('VALIDATION', { details: { code: 'a card as it was uploaded' } });
   const r = db
     .prepare(
-      `SELECT c.id, c.code, c.status, c.pool_id, p.name AS pool_name, c.round_id, b.id AS batch_id, b.label, b.file_name, b.created_at
-         FROM cards c JOIN card_batches b ON b.id = c.batch_id LEFT JOIN card_pools p ON p.id = c.pool_id WHERE c.code = ?`,
+      `SELECT c.id, c.code, c.status, c.pool_id, p.name AS pool_name, c.round_id, ${MATCH_NAME} AS match, b.id AS batch_id, b.label, b.file_name, b.created_at
+         FROM cards c JOIN card_batches b ON b.id = c.batch_id LEFT JOIN card_pools p ON p.id = c.pool_id LEFT JOIN prediction_rounds r ON r.id = c.round_id WHERE c.code = ?`,
     )
     .get(c) as
-    | { id: number; code: string; status: CardInfo['status']; pool_id: number | null; pool_name: string | null; round_id: number | null; batch_id: number; label: string | null; file_name: string | null; created_at: number }
+    | { id: number; code: string; status: CardInfo['status']; pool_id: number | null; pool_name: string | null; round_id: number | null; match: string | null; batch_id: number; label: string | null; file_name: string | null; created_at: number }
     | undefined;
   if (!r) throw new AppError('NOT_FOUND', { message: 'هذا الكرت لم يُرفع إلى البوابة.' });
   const w = db.prepare(`${WINS} WHERE w.card_id = ?`).get(r.id) as WinDbRow | undefined;
@@ -436,6 +449,7 @@ export function findCard(db: Db, raw: unknown): CardInfo {
     status: r.status,
     pool: r.pool_id === null ? null : { id: r.pool_id, name: r.pool_name ?? '' },
     roundId: r.round_id,
+    match: r.match,
     batch: { id: r.batch_id, label: r.label, fileName: r.file_name, createdAt: r.created_at },
     win: w ? toWin(w) : null,
   };

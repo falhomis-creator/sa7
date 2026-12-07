@@ -9,13 +9,19 @@
 //   POST /api/cards/treasure/roll { deviceId } -> { box: false } or { box: true, ticket, expiresAt }
 //   POST /api/cards/treasure/open { deviceId, ticket } -> 201 { result: { ok: true, card } }
 //                                              or 200 { result: { ok: false, reason, ... } }
+//   GET  /api/cards/predict       T129.5: hidden, or the rounds of today's card and this person's
+//                                 prediction in each, the result, and their card if they won
+//   POST /api/cards/predict       { deviceId, roundId, home, away } or { deviceId, roundId, outcome }
+//                                 -> 201 { ok: true, created: true, round } (200 for a change),
+//                                 or 200 { ok: false, reason: closed | locked | gone, round }
 //
 // Who asks: the address nginx saw (lib/clientKey.ts) and the random id the browser keeps
 // (device/store.ts deviceId(), ق-01.1). The id goes in the body of the draw, and in the header
 // X-Sa7-Device of the look (a GET has no body): never in the address, which nginx writes in its
 // log (ق-11.24). The card's number is in the answer to its owner only, and is never logged.
 // A draw is limited to 30 a minute per address (as a play or a download), the look to 300; the
-// treasure's roll and open to 30 each (the server paces the rolls itself, cards/treasure.ts).
+// treasure's roll and open to 30 each (the server paces the rolls itself, cards/treasure.ts), a
+// prediction to 30.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -27,6 +33,7 @@ import { RateLimiter } from '../lib/rateLimit.js';
 import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
 import type { Person } from './claim.js';
 import { luckyDraw, luckyState } from './lucky.js';
+import { predict, predictLook } from './predict.js';
 import { TreasureDesk, treasureLook } from './treasure.js';
 
 export const DEVICE_HEADER = 'x-sa7-device';
@@ -44,6 +51,13 @@ export interface CardRouteDeps {
 
 const drawBody = z.object({ deviceId: z.string().regex(DEVICE_ID).nullable().default(null) }).strict();
 const openBody = z.object({ deviceId: z.string().regex(DEVICE_ID).nullable().default(null), ticket: z.string().max(200) }).strict();
+
+/** The id of a look, from its header: one that is not an id is no id (the look never fails for it). */
+function headerId(req: FastifyRequest): string | null {
+  const h = req.headers[DEVICE_HEADER];
+  const raw = Array.isArray(h) ? h[0] : h;
+  return raw && DEVICE_ID.test(raw) ? raw : null;
+}
 
 function person(req: FastifyRequest, deviceId: string | null): Person {
   return { ip: clientKey(req), deviceId, device: deviceOfAgent(req.headers['user-agent']) };
@@ -65,10 +79,7 @@ export function cardRoutes(app: FastifyInstance, d: CardRouteDeps): void {
 
   app.get('/api/cards/lucky', async (req, reply) => {
     guard(reads, req, reply);
-    const h = req.headers[DEVICE_HEADER];
-    const raw = Array.isArray(h) ? h[0] : h;
-    // a header that is not an id is no id: the look never fails for it
-    return luckyState(d.db, nowS(), person(req, raw && DEVICE_ID.test(raw) ? raw : null));
+    return luckyState(d.db, nowS(), person(req, headerId(req)));
   });
 
   app.post('/api/cards/lucky/draw', async (req, reply) => {
@@ -107,5 +118,25 @@ export function cardRoutes(app: FastifyInstance, d: CardRouteDeps): void {
     const result = desk.open(d.db, who, body.data.ticket, nowS());
     if (result.ok) req.log.info({ method: 'treasure', device: who.device }, 'free card won');
     return reply.code(result.ok ? 201 : 200).send({ result });
+  });
+
+  // ---------------------------------------------------------------- the match prediction
+  const picks = new RateLimiter(30, { now });
+
+  app.get('/api/cards/predict', async (req, reply) => {
+    guard(reads, req, reply);
+    return predictLook(d.db, nowS(), person(req, headerId(req)));
+  });
+
+  app.post('/api/cards/predict', async (req, reply) => {
+    guard(picks, req, reply);
+    const raw = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw new AppError('VALIDATION', { details: { body: '{ deviceId, roundId, ... }' } });
+    const { deviceId = null, ...pick } = raw;
+    if (deviceId !== null && (typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId))) throw new AppError('VALIDATION', { details: { deviceId: 'the id this browser keeps, or null' } });
+    const who = person(req, deviceId);
+    const r = predict(d.db, who, pick, nowS());
+    if (r.ok) req.log.info({ round: r.round.id, created: r.created, device: who.device }, 'prediction sent');
+    return reply.code(r.ok && r.created ? 201 : 200).send(r);
   });
 }

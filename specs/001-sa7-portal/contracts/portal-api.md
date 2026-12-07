@@ -678,6 +678,26 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 - `reason` عند الرفض: `bad_ticket` (ليست تذكرة هذا الجوال)، `expired`، `used`، `closed`، `repeat` (ومعه `earlier` و`againAt` كما في ساعة الحظ)، `quota` (حصة الكنز اليومية)، `empty`، `daily_cap`.
 - **الأخطاء:** `422 VALIDATION` لجسم خاطئ، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 رمية أو 30 فتحاً في الدقيقة للعنوان.
 
+#### الكروت المجانية: توقّع المباراة — T129.5 · FR-1612 (القرار ق-11)
+
+| المسار | الطلب | الرد |
+|---|---|---|
+| `GET /api/cards/predict` | الرأس `X-Sa7-Device` | `{ "status": "hidden" }` أو `{ "status": "active", "rounds": [SubRound…] }` |
+| `POST /api/cards/predict` | `{ "deviceId", "roundId", "home", "away" }` للنتيجة بالأرقام، أو `{ "deviceId", "roundId", "outcome": "home" \| "draw" \| "away" }` | `201 { "ok": true, "created": true, "round" }` لأول توقع، و`200` لتعديله؛ أو `200 { "ok": false, "reason", "round" }` |
+
+```json
+{ "id": 4, "matchId": 31, "competition": "دوري روشن", "home": "الهلال", "away": "النصر", "kind": "score", "winners": 2,
+  "kickoff": "2026-12-07T18:00:00Z", "locksInS": 3600, "state": "open",
+  "mine": { "home": 2, "away": 1, "outcome": "home", "at": "2026-12-07T15:00:00Z" },
+  "result": null, "verdict": null, "card": null }
+```
+
+- `rounds`: المفتوحة كلها وما كانت صافرته في اليومين الماضيين. `matchId` المباراة في `GET /api/matches/today`، و`null` إن لم تعد في القاعدة (ق-11.47). الجوال يعرضها تحت مباراتها في كارت «مباريات اليوم».
+- `state`: `open` (يُتوقع الآن)، `waiting` (بعد الصافرة وقبل اعتماد النتيجة)، `settled`، `cancelled`. `locksInS` الثواني من الرد إلى الصافرة: به يعرف الجوال متى يُقفل، لا بساعته.
+- `mine` توقع هذا الشخص (بقاعدة `cards.repeat_by`، ق-11.50)، و`at` وقت آخر تعديل. `verdict` بعد التوزيع: `won`، `right` (أصاب وسبقه غيره)، `wrong`؛ و`card` `{ "code", "wonAt" }` لصاحب الكرت (ق-11.52).
+- `home` و`away` في الطلب 0 إلى 20 (ق-11.54). `reason`: `closed` (الزر العام أو زر التوقع موقوف)، `locked` (بعد الصافرة)، `gone` (أُلغي التوقع أو لا جولة بهذا الرقم).
+- **الأخطاء:** `422 VALIDATION` لجسم لا يناسب نوع التوقع، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 إرسالاً في الدقيقة للعنوان. ردود هذه المسارات `no-store`، ولا يُكتب التوقع ولا الكرت في سجل.
+
 ---
 
 ## 4. الأذونات الموقّعة (FR-203، T039)
@@ -1512,6 +1532,8 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 }
 ```
 
+**`predict`** *(T129.5)*: `{ "enabled", "problem": "system_off" | "off" | null, "open", "waiting" }`: زر التوقع، ولماذا لا يراه المشتركون، وعدد المباريات المفتوحة للتوقع والتي تنتظر النتيجة.
+
 **`treasure`** *(T129.4)*: `{ "settings": { "enabled", "pages", "seconds", "chance", "daily", "poolId" }, "pool", "problem" (كما في `lucky`), "givenToday", "stopped": "stock" | "daily_cap" | "share" | null }`. `stopped` لماذا لا يعطي الصندوق أحداً الآن.
 
 **`lucky`** *(T129.3)*: `{ "settings": { "enabled", "start", "count", "minutes", "poolId" }, "pool": { "id", "name", "available", "archived" } | null, "problem": "system_off" | "off" | "no_pool" | "pool_gone" | "pool_archived" | null, "state": LuckyState (§3.12، بلا كرت أحد), "window": { "startAt", "endAt", "open" } }`. `problem` سبب إخفاء الساعة عن المشتركين؛ `window` الساعة كما ستجري لو عُرضت.
@@ -1566,7 +1588,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 ```json
 { "total": 96, "offset": 0, "limit": 50,
-  "items": [{ "id": 96, "code": "48217730", "pool": { "id": 1, "name": "عادي 200" }, "method": "lucky", "roundId": null,
+  "items": [{ "id": 96, "code": "48217730", "pool": { "id": 1, "name": "عادي 200" }, "method": "lucky", "roundId": null, "match": null,
               "ip": "10.9.67.3", "device": "android", "deviceTag": "Qk3xZ_", "wonAt": 1796655000 }] }
 ```
 
@@ -1574,7 +1596,29 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 #### `POST /api/admin/cards/find` — «أين هذا الكرت؟» (ق-11.28)
 
-الجسم `{ code }`. الرد: `{ code, status, pool, roundId, batch: { id, label, fileName, createdAt }, win }`، و`win` بشكل عنصر السجل أو `null`. كرت لم يُرفع ← `404`؛ نص ليس كرتاً ← `422`.
+الجسم `{ code }`. الرد: `{ code, status, pool, roundId, match, batch: { id, label, fileName, createdAt }, win }`، و`win` بشكل عنصر السجل أو `null`. كرت لم يُرفع ← `404`؛ نص ليس كرتاً ← `422`.
+
+#### توقّع المباراة — T129.5 (ق-11.17 إلى ق-11.22، ومن ق-11.47)
+
+| المسار | الجسم | الرد |
+|---|---|---|
+| `GET /api/admin/cards/rounds` | — | `{ "rounds": [RoundAdmin…], "upcoming": [{ "matchId", "competition", "home", "away", "kickoff", "hidden", "roundId" }] }` |
+| `POST /api/admin/cards/rounds` | `{ matchId, kind, poolId, winners, commit }` أو `{ matchId, kind, cards, commit }` | `commit: false`: `200 { "committed": false, "look", "round": null }`؛ `commit: true`: `201 { "committed": true, "look", "round" }` |
+| `PUT /api/admin/cards/rounds/{id}` | `{ kind?, winners? }` | `200` الجولة |
+| `POST /api/admin/cards/rounds/{id}/cards` | `{ cards, commit }` | `200 { "committed", "look", "round" }` |
+| `POST /api/admin/cards/rounds/{id}/preview` | `{ home, away }` | `200 { "right", "winners", "late" }` |
+| `POST /api/admin/cards/rounds/{id}/settle` | `{ home, away }` | `200 { "round", "given", "returned", "leftover" }` |
+| `POST /api/admin/cards/rounds/{id}/cancel` | — | `200` الجولة |
+| `POST /api/admin/cards/rounds/{id}/leftover` | `{ action: "move", poolId }` أو `{ action: "delete" }` | `200 { "moved", "deleted", "round" }` |
+
+`RoundAdmin`: `{ id, matchId, competition, home, away, kickoff, kind, pool: { id, name } | null, winners, state, predictions, cards: { held, given, leftover }, sourceResult, result, closedAt, closedBy, cancelReason: "owner" | "postponed" | "cancelled" | null, winnersList: [{ code, ip, device, pick: { home, away, outcome }, predictedAt }], createdAt, createdBy }`.
+
+- `upcoming`: المباريات التي لم تبدأ في الأيام السبعة القادمة، و`roundId` جولتها إن فُتحت.
+- **الفتح:** `poolId` و`winners` (1 إلى 10000) تحجز أقدم ما في الفئة من كروت متاحة؛ فئة لا تكفي ← `409`. أو `cards` نص كالرفع (سطر لكل كرت)، وكل كرت جديد فائز؛ `look` كما في الرفع (`lines`، `fresh`، `duplicates`، `invalid`)، أو `{ "available" }` للفئة. مباراة بدأت أو أُجّلت، أو فُتحت من قبل ← `409`.
+- **التعديل قبل الصافرة فقط:** `kind` ما لم يتوقع أحد، و`winners` لجولة الفئة (يُحجز المزيد أو يعود الأحدث)؛ والكروت الخاصة تُزاد بـ`/cards`. بعد الصافرة ← `409`.
+- **`preview`:** كم يصيب بهذه النتيجة (`right`)، وكم يفوز (`winners`)، وكم أصاب بعد الصافرة فلا يُحسب (`late`، ق-11.51). **`settle`:** بعد الصافرة ومرة واحدة: النتيجة 0 إلى 99، ثم الكروت لأسبق التوقعات الصحيحة في معاملة واحدة، وما بقي من الفئة يعود إليها (`returned`)، وما بقي من الكروت الخاصة `leftover`.
+- **`cancel`:** قبل التوزيع؛ كروت الفئة تعود. **`leftover`:** بعد التوزيع أو الإلغاء، للكروت الخاصة الباقية: إلى فئة غير مؤرشفة، أو تُحذف (فيُرفع رقمها من جديد إن شاء).
+- `match` في سجل الفائزين و«أين هذا الكرت؟»: «الهلال × النصر» لكرت مباراة، وإلا `null`. لا رقم كرت في سجل الخلفية: الجولة وعدد الكروت فقط.
 
 ## 7. رموز الأخطاء
 
@@ -1639,3 +1683,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `/api/admin/cards`، `/api/admin/cards/pools`، `/api/admin/cards/upload`، `/api/admin/cards/batches`، `/api/admin/cards/wins`، `/api/admin/cards/find` | T129.1 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/lucky`، `POST /api/cards/lucky/draw`، و`lucky` في `GET /api/admin/cards` | T129.3 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/treasure`، `POST /api/cards/treasure/roll`، `POST /api/cards/treasure/open`، و`treasure` في `GET /api/admin/cards` | T129.4 (القرار ق-11) | FR-1612 |
+| `GET /api/cards/predict`، `POST /api/cards/predict`، `/api/admin/cards/rounds` وما تحتها، و`predict` في `GET /api/admin/cards` | T129.5 (القرار ق-11) | FR-1612 |

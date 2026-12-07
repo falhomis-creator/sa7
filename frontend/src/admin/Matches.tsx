@@ -10,6 +10,8 @@
 // built-in dictionary. Beside each team of a match, "ترجمة" (a name no dictionary has) or
 // "الأسماء العربية" opens its Arabic name to write or change: saved once, it holds for every match
 // of that team, those already stored and those to come.
+// T129.5 (decision ق-11.17): a coming match's row has "توقّع واربح", the setup of the cards page's
+// "التوقعات" tab (CardRounds.tsx), or "التوقع مفعّل" once it is opened.
 // Days and times are Yemen time whatever this computer's clock says (Asia/Aden, UTC+3).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,6 +20,7 @@ import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { count } from '../lib/format';
 import { ADMIN_KEY, adminApi } from './api';
+import { MatchPredictButton } from './CardRounds';
 import { moveId } from './Channels';
 
 export type Status = 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled';
@@ -354,6 +357,8 @@ function MatchRow({ m, v, busy, run }: { m: AdminMatch; v: DayView; busy: boolea
             {untranslated > 0 && ` (${untranslated} بلا ترجمة)`}
           </button>
         )}
+        {/* T129.5: open the match for predictions */}
+        <MatchPredictButton matchId={m.id} />
         {m.manual && (
           <>
             <button type="button" className={small} disabled={busy} aria-expanded={editing} onClick={() => setEditing((x) => !x)}>

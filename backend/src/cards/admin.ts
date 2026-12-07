@@ -11,6 +11,16 @@
 //   DELETE /api/admin/cards/batches/{id}/available   takes back the cards of an upload that are still free
 //   GET    /api/admin/cards/wins?day=&method=&pool=&ip=&offset=&limit=   the winners' log
 //   POST   /api/admin/cards/find                     { code }: where one card stands
+// T129.5, the match prediction:
+//   GET    /api/admin/cards/rounds                   the rounds, open and the last closed, and the matches to open
+//   POST   /api/admin/cards/rounds                   { matchId, kind, poolId, winners, commit } or
+//                                                    { matchId, kind, cards, commit }: 201 when saved
+//   PUT    /api/admin/cards/rounds/{id}              { kind?, winners? } before the kickoff
+//   POST   /api/admin/cards/rounds/{id}/cards        { cards, commit }: more of its own cards, before the kickoff
+//   POST   /api/admin/cards/rounds/{id}/preview      { home, away }: how many win
+//   POST   /api/admin/cards/rounds/{id}/settle       { home, away }: approves the result and gives the cards
+//   POST   /api/admin/cards/rounds/{id}/cancel       before the cards are given
+//   POST   /api/admin/cards/rounds/{id}/leftover     { action: move, poolId } or { action: delete }
 // The switches (cards.enabled, cards.daily_cap, cards.repeat_block, cards.repeat_days,
 // cards.repeat_by) are settings: PUT /api/admin/settings, written in settings_audit.
 // The guard of /api/admin/* (admin/auth.ts) holds for all of them: from the server only, a session,
@@ -19,6 +29,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
+import { addRoundCards, cancelRound, changeRound, createRound, leftover, previewResult, roundsAdmin, settleRound } from './predict.js';
 import { createPool, deletePool, findCard, listBatches, listPools, listWins, orderPools, overview, removeAvailable, TEXT_MAX, updatePool, upload, type WinsQuery } from './store.js';
 
 export interface CardAdminDeps {
@@ -86,4 +97,41 @@ export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
   });
 
   app.post('/api/admin/cards/find', async (req) => findCard(db, req.body));
+
+  // ---------------------------------------------------------------- the match prediction
+  const round = (v: string) => idParam(v, 'هذه الجولة');
+  app.get('/api/admin/cards/rounds', async () => roundsAdmin(db, nowS()));
+  app.post('/api/admin/cards/rounds', { bodyLimit: UPLOAD_BODY_MAX }, async (req, reply) => {
+    const r = createRound(db, req.body, nowS(), who(req));
+    // a look has no round; a save always has one
+    if (!r.round) return r;
+    req.log.info({ admin: who(req), round: r.round.id, match: r.round.matchId, pool: r.round.pool?.id ?? null, winners: r.round.winners }, 'prediction round opened');
+    return reply.code(201).send(r);
+  });
+  app.put<{ Params: { id: string } }>('/api/admin/cards/rounds/:id', async (req) => {
+    const r = changeRound(db, round(req.params.id), req.body, nowS());
+    req.log.info({ admin: who(req), round: r.id, kind: r.kind, winners: r.winners }, 'prediction round changed');
+    return r;
+  });
+  app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/cards', { bodyLimit: UPLOAD_BODY_MAX }, async (req) => {
+    const r = addRoundCards(db, round(req.params.id), req.body, nowS(), who(req));
+    if (r.committed) req.log.info({ admin: who(req), round: r.round.id, added: r.look.fresh }, 'prediction cards added');
+    return r;
+  });
+  app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/preview', async (req) => previewResult(db, round(req.params.id), req.body, nowS()));
+  app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/settle', async (req) => {
+    const r = settleRound(db, round(req.params.id), req.body, nowS(), who(req));
+    req.log.info({ admin: who(req), round: r.round.id, given: r.given, returned: r.returned, leftover: r.leftover }, 'prediction round settled');
+    return r;
+  });
+  app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/cancel', async (req) => {
+    const r = cancelRound(db, round(req.params.id), nowS(), who(req));
+    req.log.info({ admin: who(req), round: r.id }, 'prediction round cancelled');
+    return r;
+  });
+  app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/leftover', async (req) => {
+    const r = leftover(db, round(req.params.id), req.body, nowS());
+    req.log.info({ admin: who(req), round: r.round.id, moved: r.moved, deleted: r.deleted }, 'prediction leftover cards');
+    return r;
+  });
 }

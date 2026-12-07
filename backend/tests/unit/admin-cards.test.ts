@@ -78,6 +78,7 @@ describe('the first tab', () => {
       },
       // T129.4: the hidden treasure, off, with no pool
       treasure: { settings: { enabled: false, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: null }, pool: null, problem: 'system_off', givenToday: 0, stopped: null },
+      predict: { enabled: false, problem: 'system_off', open: 0, waiting: 0 },
     });
   });
 
@@ -371,6 +372,7 @@ describe('the winners', () => {
     claimCard(db, { method: 'treasure', poolId: b, who: who(2), nowS: S - 60 });
     claimCard(db, { method: 'lucky', poolId: a, who: { ...who(3), deviceId: null, device: 'ios' }, nowS: S });
     // a prediction's card, from a match's own cards
+    db.raw.exec("INSERT INTO prediction_rounds (id, provider, provider_match_id, competition, home, away, kickoff_at, kind, winners, status, home_score, away_score, closed_at, created_at) VALUES (7, 'manual', 'm7', 'ودية', 'الهلال', 'النصر', 1, 'score', 1, 'settled', 1, 0, 2, 1)");
     const own = db.prepare('INSERT INTO card_batches (round_id, lines, added, duplicates, invalid, created_at) VALUES (7, 1, 1, 0, 0, 1) RETURNING id').get() as { id: number };
     const c = db.prepare("INSERT INTO cards (code, round_id, batch_id, status) VALUES ('M7001', 7, ?, 'won') RETURNING id").get(own.id) as { id: number };
     db.prepare("INSERT INTO card_wins (card_id, method, round_id, ip, device_id, device, day, won_at) VALUES (?, 'prediction', 7, '10.9.2.3', ?, 'android', '2026-12-07', ?)").run(c.id, who(2).deviceId, S - 30);
@@ -382,10 +384,10 @@ describe('the winners', () => {
     const r = (await call('GET', '/api/admin/cards/wins')).body;
     expect([r.total, r.offset, r.limit]).toEqual([4, 0, 50]);
     expect(r.items).toEqual([
-      { id: 3, code: 'A1002', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, ip: '10.9.3.3', device: 'ios', deviceTag: null, wonAt: S },
-      { id: 4, code: 'M7001', pool: null, method: 'prediction', roundId: 7, ip: '10.9.2.3', device: 'android', deviceTag: 'device', wonAt: S - 30 },
-      { id: 2, code: 'B2001', pool: { id: b, name: 'مميز 500' }, method: 'treasure', roundId: null, ip: '10.9.2.3', device: 'android', deviceTag: 'device', wonAt: S - 60 },
-      { id: 1, code: 'A1001', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, ip: '10.9.1.3', device: 'android', deviceTag: 'device', wonAt: S - 86_400 },
+      { id: 3, code: 'A1002', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, ip: '10.9.3.3', device: 'ios', deviceTag: null, wonAt: S },
+      { id: 4, code: 'M7001', pool: null, method: 'prediction', roundId: 7, match: 'الهلال × النصر', ip: '10.9.2.3', device: 'android', deviceTag: 'device', wonAt: S - 30 },
+      { id: 2, code: 'B2001', pool: { id: b, name: 'مميز 500' }, method: 'treasure', roundId: null, match: null, ip: '10.9.2.3', device: 'android', deviceTag: 'device', wonAt: S - 60 },
+      { id: 1, code: 'A1001', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, ip: '10.9.1.3', device: 'android', deviceTag: 'device', wonAt: S - 86_400 },
     ]);
   });
 
@@ -418,8 +420,8 @@ describe('the winners', () => {
     const { a } = await winners();
     const find = (code: unknown) => call('POST', '/api/admin/cards/find', { code });
     expect((await find(' A1001 ')).body).toEqual({
-      code: 'A1001', status: 'won', pool: { id: a, name: 'عادي 200' }, roundId: null, batch: { id: 1, label: null, fileName: null, createdAt: S },
-      win: { id: 1, code: 'A1001', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, ip: '10.9.1.3', device: 'android', deviceTag: 'device', wonAt: S - 86_400 },
+      code: 'A1001', status: 'won', pool: { id: a, name: 'عادي 200' }, roundId: null, match: null, batch: { id: 1, label: null, fileName: null, createdAt: S },
+      win: { id: 1, code: 'A1001', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, ip: '10.9.1.3', device: 'android', deviceTag: 'device', wonAt: S - 86_400 },
     });
     expect((await find('A1003')).body).toMatchObject({ code: 'A1003', status: 'available', win: null });
     expect((await find('M7001')).body).toMatchObject({ status: 'won', pool: null, roundId: 7, win: { method: 'prediction' } });
@@ -429,5 +431,62 @@ describe('the winners', () => {
     expect((await find('a1001')).status).toBe(404);
     for (const bad of ['', 'a b', 'x'.repeat(65), 12345]) expect((await find(bad)).status, String(bad)).toBe(422);
     expect((await call('POST', '/api/admin/cards/find', { code: 'A1001', more: 1 })).status).toBe(422);
+  });
+});
+
+describe('the match prediction', () => {
+  const KICK = S + 3600;
+  beforeEach(async () => {
+    db.raw.exec("INSERT INTO competitions (id, provider, provider_code, name, enabled) VALUES (900, 'football-data', 'TST', 'دوري التجربة', 1)");
+    db.prepare("INSERT INTO matches (id, provider, provider_match_id, competition_id, home, away, kickoff_at, status) VALUES (1, 'football-data', 'fd-1', 900, 'الهلال', 'النصر', ?, 'scheduled')").run(KICK);
+    db.prepare("INSERT INTO matches (id, provider, provider_match_id, competition_id, home, away, kickoff_at, status) VALUES (2, 'football-data', 'fd-2', 900, 'الأهلي', 'الاتحاد', ?, 'scheduled')").run(S - 7200);
+    await up(await pool('عادي 200'), 'C-1\nC-2\nC-3');
+  });
+
+  it('every route behind the guard', async () => {
+    expect((await call('GET', '/api/admin/cards/rounds', undefined, {})).status).toBe(401);
+    for (const url of ['/api/admin/cards/rounds', '/api/admin/cards/rounds/1/cards', '/api/admin/cards/rounds/1/preview', '/api/admin/cards/rounds/1/settle', '/api/admin/cards/rounds/1/cancel', '/api/admin/cards/rounds/1/leftover']) {
+      expect((await call('POST', url, {}, { cookie })).status, `${url} without X-Sa7-Admin`).toBe(403);
+      expect((await call('POST', url, {}, { 'x-sa7-admin': '1' })).status, `${url} without a session`).toBe(401);
+    }
+    expect((await call('PUT', '/api/admin/cards/rounds/1', {}, { cookie })).status).toBe(403);
+    expect((await call('PUT', '/api/admin/cards/rounds/1', {}, { 'x-sa7-admin': '1' })).status).toBe(401);
+  });
+
+  it('open, look, change, preview, approve: the answers and their codes; the log without a card', async () => {
+    const list = await call('GET', '/api/admin/cards/rounds');
+    expect(list.body).toEqual({ rounds: [], upcoming: [{ matchId: 1, competition: 'دوري التجربة', home: 'الهلال', away: 'النصر', kickoff: new Date(KICK * 1000).toISOString().replace('.000Z', 'Z'), hidden: false, roundId: null }] });
+    const looked = await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'score', poolId: 1, winners: 2, commit: false });
+    expect(looked).toEqual({ status: 200, body: { committed: false, look: { available: 3 }, round: null } });
+    const made = await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'score', poolId: 1, winners: 2, commit: true });
+    expect(made.status).toBe(201);
+    expect(made.body.round).toMatchObject({ id: 1, state: 'open', winners: 2, pool: { id: 1, name: 'عادي 200' }, createdBy: 'fares' });
+    expect((await call('POST', '/api/admin/cards/rounds', { matchId: 2, kind: 'score', poolId: 1, winners: 1, commit: true })).status).toBe(409);
+    expect((await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'score', commit: true })).status).toBe(422);
+    const changed = await call('PUT', '/api/admin/cards/rounds/1', { winners: 3 });
+    expect([changed.status, changed.body.winners]).toEqual([200, 3]);
+    expect((await call('POST', '/api/admin/cards/rounds/1/cards', { cards: 'X-1', commit: true })).status).toBe(409);
+    expect((await call('POST', '/api/admin/cards/rounds/1/preview', { home: 1, away: 0 })).body).toEqual({ right: 0, winners: 0, late: 0 });
+    expect((await call('POST', '/api/admin/cards/rounds/1/settle', { home: 1, away: 0 })).status).toBe(409);
+    expect((await call('POST', '/api/admin/cards/rounds/1/leftover', { action: 'delete' })).status).toBe(409);
+    expect((await call('POST', '/api/admin/cards/rounds/abc/cancel')).status).toBe(404);
+    expect((await call('POST', '/api/admin/cards/rounds/77/cancel')).status).toBe(404);
+    const cancelled = await call('POST', '/api/admin/cards/rounds/1/cancel');
+    expect([cancelled.status, cancelled.body.state, cancelled.body.closedBy]).toEqual([200, 'cancelled', 'fares']);
+    // pasted cards, through the large body an upload has
+    const many = Array.from({ length: 5000 }, (_, i) => `P-${String(i).padStart(6, '0')}`).join('\n');
+    const pastedRound = await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'outcome', cards: many, commit: true });
+    expect([pastedRound.status, pastedRound.body.round.winners]).toEqual([201, 5000]);
+    // a body past fastify's own 1 MiB but within an upload's limit still reaches the check
+    const lines = 'A-1\n'.repeat(209_750);
+    const big = await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'score', cards: lines, commit: false });
+    expect(Buffer.byteLength(JSON.stringify({ matchId: 1, kind: 'score', cards: lines, commit: false }))).toBeGreaterThan(1_048_576);
+    expect(big.status).toBe(409);
+    expect(logged).toContain('prediction round opened');
+    expect(logged).toContain('prediction round cancelled');
+    expect(logged).not.toMatch(/C-1|P-000000/);
+    // the first tab: the prediction's line, the held cards
+    expect((await call('GET', '/api/admin/cards')).body.predict).toEqual({ enabled: false, problem: 'system_off', open: 1, waiting: 0 });
+    expect((await call('GET', '/api/admin/cards')).body.totals).toMatchObject({ available: 3, reserved: 5000 });
   });
 });

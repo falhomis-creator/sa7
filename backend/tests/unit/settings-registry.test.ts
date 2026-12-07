@@ -15,6 +15,7 @@ import { readWatchSettings } from '../../src/nas/watch.js';
 import { readCardSettings } from '../../src/cards/settings.js';
 import { readLuckySettings } from '../../src/cards/lucky.js';
 import { readTreasureSettings } from '../../src/cards/treasure.js';
+import { readPredictEnabled } from '../../src/cards/predict.js';
 import { readRateSettings } from '../../src/playback/rate.js';
 import { crossCheck, REGISTRY, SETTINGS } from '../../src/settings/registry.js';
 import { readStreamPolicy } from '../../src/stream/authorize.js';
@@ -118,6 +119,7 @@ describe('the readers take what the registry lets through, and nothing else', ()
     'cards.treasure.chance': (db) => readTreasureSettings(db).chance,
     'cards.treasure.daily': (db) => readTreasureSettings(db).daily,
     'cards.treasure.pool': (db) => readTreasureSettings(db).poolId,
+    'cards.predict.enabled': (db) => readPredictEnabled(db),
   };
   const candidates = (key: string): unknown[] => {
     const d = REGISTRY.get(key);

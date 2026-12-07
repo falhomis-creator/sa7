@@ -18,7 +18,7 @@ const batch = (id: number, more: Partial<Batch> = {}): Batch => ({
   available: 3, reserved: 0, won: 0, removed: 0, ...more,
 });
 const win = (id: number, more: Partial<WinRow> = {}): WinRow => ({
-  id, code: `4821773${id}`, pool: { id: 1, name: 'عادي 200' }, method: 'lucky', roundId: null, ip: '10.9.67.3', device: 'android', deviceTag: 'Qk3xZ_', wonAt: S - id * 60, ...more,
+  id, code: `4821773${id}`, pool: { id: 1, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, ip: '10.9.67.3', device: 'android', deviceTag: 'Qk3xZ_', wonAt: S - id * 60, ...more,
 });
 
 interface Call {
@@ -37,6 +37,8 @@ let luckySettings: LuckySettings;
 let luckyExtra: Partial<LuckyAdmin>;
 let treasureSettings: TreasureSettings;
 let treasureExtra: Partial<TreasureAdmin>;
+let predictOn: boolean;
+let predictCounts: { open: number; waiting: number };
 /** Answers for one route, for the tests that want something other than the fake backend's own. */
 let override: (c: Call) => Response | null;
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
@@ -65,7 +67,8 @@ function backend(c: Call): Response {
       stopped: null,
       ...treasureExtra,
     };
-    return json({ today: '2026-12-07', totals, pools, settings, lucky, treasure });
+    const predict = { enabled: predictOn, problem: !settings.enabled ? 'system_off' : !predictOn ? 'off' : null, ...predictCounts };
+    return json({ today: '2026-12-07', totals, pools, settings, lucky, treasure, predict });
   }
   if (path === '/api/admin/settings' && c.method === 'PUT') {
     const ch = body.changes as Record<string, unknown>;
@@ -75,6 +78,7 @@ function backend(c: Call): Response {
     luckySettings = { ...luckySettings, ...Object.fromEntries(Object.entries(ch).filter(([k]) => lucky[k]).map(([k, v]) => [lucky[k], v])) };
     const treasure: Record<string, keyof TreasureSettings> = { 'cards.treasure.enabled': 'enabled', 'cards.treasure.pages': 'pages', 'cards.treasure.seconds': 'seconds', 'cards.treasure.chance': 'chance', 'cards.treasure.daily': 'daily', 'cards.treasure.pool': 'poolId' };
     treasureSettings = { ...treasureSettings, ...Object.fromEntries(Object.entries(ch).filter(([k]) => treasure[k]).map(([k, v]) => [treasure[k], v])) };
+    if ('cards.predict.enabled' in ch) predictOn = ch['cards.predict.enabled'] === true;
     return json({ applied: Object.keys(ch), reloaded: false, values: {} });
   }
   if (path === '/api/admin/cards/pools' && c.method === 'POST') {
@@ -109,6 +113,7 @@ function backend(c: Call): Response {
     return json(r);
   }
   if (path === '/api/admin/cards/batches') return json({ items: batches, pools });
+  if (path === '/api/admin/cards/rounds') return json({ rounds: [], upcoming: [] });
   const take = /^\/api\/admin\/cards\/batches\/(\d+)\/available$/.exec(path);
   if (take) {
     const b = batches.find((x) => x.id === Number(take[1])) as Batch;
@@ -135,6 +140,8 @@ beforeEach(() => {
   luckyExtra = {};
   treasureSettings = { enabled: false, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: null };
   treasureExtra = {};
+  predictOn = false;
+  predictCounts = { open: 0, waiting: 0 };
   override = () => null;
   vi.stubGlobal(
     'fetch',
@@ -190,7 +197,7 @@ describe('the page and its place in /admin', () => {
     expect(ADMIN_PAGES.find((p) => p.path === 'cards')).toMatchObject({ label: 'الكروت المجانية', task: 'T129' });
     const router = await open();
     expect(within(tabs()).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([
-      ['نظرة عامة', 'true'], ['الفئات والرفع', 'false'], ['طرق التوزيع', 'false'], ['الإعدادات', 'false'], ['سجل الفائزين', 'false'],
+      ['نظرة عامة', 'true'], ['الفئات والرفع', 'false'], ['طرق التوزيع', 'false'], ['التوقعات', 'false'], ['الإعدادات', 'false'], ['سجل الفائزين', 'false'],
     ]);
     goTo('الإعدادات');
     expect(router.state.location.search).toBe('?tab=settings');
@@ -218,19 +225,19 @@ describe('the page and its place in /admin', () => {
 });
 
 describe('the one switch', () => {
-  it('off on a new server; turned on and off as the setting cards.enabled, and the page says the ways of giving come later', async () => {
+  it('off on a new server; turned on and off as the setting cards.enabled', async () => {
     await open();
     const sw = screen.getByRole('switch', { name: 'تشغيل نظام الكروت المجانية' });
     expect(sw.getAttribute('aria-checked')).toBe('false');
     expect(screen.getByRole('heading', { name: 'نظام الكروت المجانية: موقوف' })).toBeTruthy();
     expect(screen.getByText(/وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت/)).toBeTruthy();
-    expect(screen.getByText(/ساعة الحظ والكنز المخفي جاهزان؛ توقّع المباراة يُضاف في جزء لاحق/)).toBeTruthy();
+    expect(screen.queryByText(/يُضاف في جزء لاحق/)).toBeNull();
     fireEvent.click(sw);
     await screen.findByRole('heading', { name: 'نظام الكروت المجانية: يعمل' });
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText(/الزر العام مفتوح: تعمل كل طريقة توزيع شغّلتها في «طرق التوزيع»/)).toBeTruthy();
     expect(sent('PUT', '/api/admin/settings').map((c) => c.body)).toEqual([{ changes: { 'cards.enabled': true } }]);
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'تشغيل نظام الكروت المجانية' }));
     await screen.findByRole('heading', { name: 'نظام الكروت المجانية: موقوف' });
     expect(sent('PUT', '/api/admin/settings').at(-1)?.body).toEqual({ changes: { 'cards.enabled': false } });
   });
@@ -238,7 +245,7 @@ describe('the one switch', () => {
   it('a refused save says why, and the switch stays as it was', async () => {
     override = (c) => (c.method === 'PUT' && c.url === '/api/admin/settings' ? refuse(422, 'VALIDATION', 'تحقق من القيم المدخلة.') : null);
     await open();
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'تشغيل نظام الكروت المجانية' }));
     expect((await screen.findByRole('alert')).textContent).toBe('تحقق من القيم المدخلة.');
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
   });
@@ -627,8 +634,11 @@ describe('طرق التوزيع: ساعة الحظ', () => {
     expect(within(form).getByText('الزر العام موقوف: لا يرى المشتركون ساعة الحظ حتى تشغّله من أعلى الصفحة.')).toBeTruthy();
     expect(within(form).getByRole('status', { name: 'حال ساعة الحظ' }).textContent).toBe('لو كانت تعمل: تفتح اليوم 9:00 م.');
     expect((within(form).getByRole('button', { name: 'حفظ ساعة الحظ' }) as HTMLButtonElement).disabled).toBe(true);
-    // the prediction says it comes later
-    expect(within(screen.getByRole('region', { name: 'توقّع المباراة' })).getByText(/يُضاف في جزء لاحق/)).toBeTruthy();
+    // the prediction: its switch, its counts, the way to its tab (T129.5)
+    const predict = screen.getByRole('region', { name: 'توقّع المباراة واربح' });
+    expect(within(predict).getByRole('switch', { name: 'تشغيل توقّع المباراة' }).getAttribute('aria-checked')).toBe('false');
+    expect(within(predict).getByRole('status', { name: 'حال توقّع المباراة' }).textContent).toBe('مفتوحة للتوقع: 0 · تنتظر النتيجة: 0');
+    expect(within(predict).getByText('الزر العام موقوف: لا يرى المشتركون التوقع حتى تشغّله من أعلى الصفحة.')).toBeTruthy();
   });
 
   it('turned on with a time, minutes, count and pool: only what changed is sent; the form then starts from what is saved', async () => {
@@ -657,7 +667,7 @@ describe('طرق التوزيع: ساعة الحظ', () => {
     expect((screen.getByLabelText('عدد الكروت في الساعة') as HTMLInputElement).value).toBe('20');
     luckySettings = { ...luckySettings, count: 7, start: '22:15' };
     // the switch above the tabs reads the page again after its save
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'تشغيل نظام الكروت المجانية' }));
     await waitFor(() => expect((screen.getByLabelText('عدد الكروت في الساعة') as HTMLInputElement).value).toBe('7'));
     expect((screen.getByLabelText('موعد البدء (بتوقيت اليمن)') as HTMLInputElement).value).toBe('22:15');
   });
@@ -828,7 +838,7 @@ describe('طرق التوزيع: الكنز المخفي', () => {
     await open('/admin/cards?tab=methods');
     expect((screen.getByLabelText('احتمال الصندوق') as HTMLInputElement).value).toBe('20');
     treasureSettings = { ...treasureSettings, chance: 45, pages: 9 };
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'تشغيل نظام الكروت المجانية' }));
     await waitFor(() => expect((screen.getByLabelText('احتمال الصندوق') as HTMLInputElement).value).toBe('45'));
     expect((screen.getByLabelText('بعد عدد صفحات') as HTMLInputElement).value).toBe('9');
   });
@@ -930,13 +940,13 @@ describe('الإعدادات', () => {
 describe('سجل الفائزين', () => {
   it('every winner: the card left to right with its copy button, the pool, the way, the time, the address and the device', async () => {
     pools = [pool(1, 'عادي 200')];
-    wins = { items: [win(1), win(2, { method: 'prediction', pool: null, roundId: 7, device: 'ios', deviceTag: null, ip: '10.9.12.3' })], total: 2 };
+    wins = { items: [win(1), win(2, { method: 'prediction', pool: null, roundId: 7, match: 'الهلال × النصر', device: 'ios', deviceTag: null, ip: '10.9.12.3' })], total: 2 };
     await open('/admin/cards?tab=wins');
     const table = await screen.findByRole('table');
     expect(screen.getByText('المصروف: 2')).toBeTruthy();
     const [first, second] = within(table).getAllByRole('row').slice(1) as HTMLElement[];
     expect([...(first as HTMLElement).children].map((c) => c.textContent)).toEqual(['48217731 نسخ', 'عادي 200', 'ساعة الحظ', expect.stringMatching(/7 ديسمبر/), '10.9.67.3', 'أندرويدQk3xZ_']);
-    expect([...(second as HTMLElement).children].map((c) => c.textContent).slice(1, 3)).toEqual(['خاص بمباراة', 'توقّع المباراة']);
+    expect([...(second as HTMLElement).children].map((c) => c.textContent).slice(1, 3)).toEqual(['خاص بمباراة', 'توقّع المباراةالهلال × النصر']);
     expect(within(first as HTMLElement).getByText('48217731').getAttribute('dir')).toBe('ltr');
     expect(within(first as HTMLElement).getByText('10.9.67.3').getAttribute('dir')).toBe('ltr');
     // the time on the Yemen clock
@@ -1015,7 +1025,7 @@ describe('سجل الفائزين', () => {
 });
 
 describe('أين هذا الكرت؟', () => {
-  const info: CardInfo = { code: '48217731', status: 'won', pool: { id: 1, name: 'عادي 200' }, roundId: null, batch: { id: 4, label: 'دفعة ديسمبر', fileName: 'cards.txt', createdAt: S - 86_400 }, win: win(1) };
+  const info: CardInfo = { code: '48217731', status: 'won', pool: { id: 1, name: 'عادي 200' }, roundId: null, match: null, batch: { id: 4, label: 'دفعة ديسمبر', fileName: 'cards.txt', createdAt: S - 86_400 }, win: win(1) };
 
   it('the number goes in the body, never in the address; its pool, upload and winner are shown', async () => {
     override = (c) => (c.url === '/api/admin/cards/find' ? json(info) : null);
@@ -1029,6 +1039,14 @@ describe('أين هذا الكرت؟', () => {
     expect(dl.textContent).toContain('دفعة ديسمبر');
     expect(dl.textContent).toContain('ساعة الحظ');
     expect(dl.textContent).toContain('10.9.67.3');
+  });
+
+  it('T129.5: a card held for a match names the match', async () => {
+    override = (c) => (c.url === '/api/admin/cards/find' ? json({ ...info, status: 'reserved', roundId: 3, match: 'الهلال × النصر', win: null }) : null);
+    await open('/admin/cards?tab=wins');
+    fireEvent.change(screen.getByRole('textbox', { name: 'رقم الكرت' }), { target: { value: '48217731' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ابحث' }));
+    expect((await screen.findByLabelText('حالة الكرت')).textContent).toContain('محجوز لمباراة · الهلال × النصر');
   });
 
   it('a card never uploaded, and text that is not a card, each in its own words', async () => {
