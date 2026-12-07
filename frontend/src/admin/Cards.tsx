@@ -5,14 +5,14 @@
 //   الفئات والرفع    the pools (name, order, archive), a .txt file of cards looked at first and then
 //                    saved into a pool, and the uploads with a way to take a wrong one back
 //   طرق التوزيع      each way of giving cards out, its switch, its pool and its settings: the lucky
-//                    hour (T129.3); the hidden treasure and the match prediction come with T129.4, T129.5
+//                    hour (T129.3), the hidden treasure (T129.4); the match prediction comes with T129.5
 //   الإعدادات        the day's cap, and one card per person: on or off, the days, and whether a
 //                    person is the device or the address, or the device alone
 //   سجل الفائزين     who got which card, how, when and from which address; and "where is this card"
 // The one switch of the whole system is above the tabs.
 //
-// The lucky hour gives cards since T129.3; the hidden treasure and the match prediction come with
-// T129.4 and T129.5, and the page says so.
+// The lucky hour gives cards since T129.3, the hidden treasure since T129.4; the match prediction
+// comes with T129.5, and the page says so.
 // A card's number is shown left to right, never sent in an address, and the tab is in the address
 // so a reload keeps it.
 
@@ -61,12 +61,28 @@ export interface LuckyAdmin {
   state: { status: 'hidden'; now: string } | { status: 'waiting' | 'open' | 'ended'; now: string; startAt: string; endAt: string; given: number; remaining: number; count: number; endedBy: 'sold_out' | 'daily_cap' | null; previous: { startAt: string; given: number } | null };
   window: { startAt: string; endAt: string; open: boolean };
 }
+export interface TreasureSettings {
+  enabled: boolean;
+  pages: number;
+  seconds: number;
+  chance: number;
+  daily: number;
+  poolId: number | null;
+}
+export interface TreasureAdmin {
+  settings: TreasureSettings;
+  pool: { id: number; name: string; available: number; archived: boolean } | null;
+  problem: LuckyProblem | null;
+  givenToday: number;
+  stopped: 'stock' | 'daily_cap' | 'share' | null;
+}
 export interface Overview {
   today: string;
   totals: { available: number; reserved: number; wonToday: number; wonTotal: number };
   pools: Pool[];
   settings: CardSettings;
   lucky: LuckyAdmin;
+  treasure: TreasureAdmin;
 }
 export interface Batch {
   id: number;
@@ -244,7 +260,7 @@ function MainSwitch({ settings }: { settings: CardSettings }) {
         </button>
       </div>
       <p className="text-sm text-muted">
-        {on ? 'الزر العام مفتوح: تعمل كل طريقة توزيع شغّلتها في «طرق التوزيع».' : 'وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت، ولو كانت طريقة توزيع مشغّلة.'} ساعة الحظ جاهزة؛ الكنز المخفي وتوقّع المباراة يُضافان في الأجزاء التالية.
+        {on ? 'الزر العام مفتوح: تعمل كل طريقة توزيع شغّلتها في «طرق التوزيع».' : 'وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت، ولو كانت طريقة توزيع مشغّلة.'} ساعة الحظ والكنز المخفي جاهزان؛ توقّع المباراة يُضاف في جزء لاحق.
       </p>
       {save.isError && <Problem>{said(save.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
     </section>
@@ -332,7 +348,7 @@ function OverviewTab({ data, go }: { data: Overview; go: (tab: Tab) => void }) {
         <h2 id="cards-rules" className="font-medium">
           القواعد العامة
         </h2>
-        {[luckyRule(data.lucky), ...rulesText(data.settings)].map((line) => (
+        {[luckyRule(data.lucky), treasureRule(data.treasure), ...rulesText(data.settings)].map((line) => (
           <p key={line} className="text-sm text-muted">
             {line}
           </p>
@@ -894,16 +910,170 @@ function LuckyCard({ lucky, pools }: { lucky: LuckyAdmin; pools: Pool[] }) {
   );
 }
 
+// ---- the hidden treasure (T129.4)
+const PAGES_GEN: CountForms = { none: '', one: 'صفحة واحدة', two: 'صفحتين', few: 'صفحات', many: 'صفحة', unit: 'صفحة' };
+const SECONDS_GEN: CountForms = { none: '', one: 'ثانية واحدة', two: 'ثانيتين', few: 'ثوانٍ', many: 'ثانية', unit: 'ثانية' };
+
+/** "دقيقتين" when the seconds are whole minutes, else "90 ثانية". */
+export const browseTime = (seconds: number): string => (seconds % 60 === 0 ? counted(seconds / 60, MINUTES_WORDS) : counted(seconds, SECONDS_GEN));
+
+/** Why subscribers get no box, in the owner's words (ق-11.42). */
+export function treasureProblemText(t: TreasureAdmin): string | null {
+  const name = t.pool ? `«${t.pool.name}»` : '';
+  switch (t.problem) {
+    case 'system_off':
+      return 'الزر العام موقوف: لا يرى المشتركون الكنز حتى تشغّله من أعلى الصفحة.';
+    case 'off':
+      return 'الكنز المخفي موقوف: لا يراه المشتركون.';
+    case 'no_pool':
+      return 'اختر الفئة التي تُسحب منها الكروت: بلا فئة لا يراه المشتركون.';
+    case 'pool_gone':
+      return 'الفئة المختارة حُذفت: اختر غيرها.';
+    case 'pool_archived':
+      return `الفئة ${name} مؤرشفة: أعدها من الأرشيف أو اختر غيرها.`;
+    default:
+      return null;
+  }
+}
+
+/** Why no box goes to anyone now, though the treasure is offered. */
+export function treasureStoppedText(t: TreasureAdmin): string | null {
+  if (t.problem) return null;
+  if (t.stopped === 'stock') return `الفئة «${t.pool?.name ?? ''}» فارغة: لا صندوق لأحد حتى ترفع إليها كروتاً.`;
+  if (t.stopped === 'daily_cap') return 'بلغ السقف اليومي: لا صناديق حتى منتصف الليل.';
+  if (t.stopped === 'share') return 'بلغت حصة الكنز اليومية: لا صناديق حتى منتصف الليل.';
+  return null;
+}
+
+/** The overview's line for the treasure. */
+export function treasureRule(t: TreasureAdmin): string {
+  const s = t.settings;
+  if (!s.enabled) return 'الكنز المخفي: موقوف.';
+  const share = s.daily > 0 ? `، حتى ${counted(s.daily, CARDS)} في اليوم` : '';
+  return `الكنز المخفي: بعد ${counted(s.pages, PAGES_GEN)} أو ${browseTime(s.seconds)} من التصفح، احتمال ${count(s.chance)}%${share}${t.pool ? ` من «${t.pool.name}»` : '، بلا فئة'}.`;
+}
+
+function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Pool[] }) {
+  const qc = useQueryClient();
+  const s = treasure.settings;
+  const [on, setOn] = useState(s.enabled);
+  const [pages, setPages] = useState(String(s.pages));
+  const [secs, setSecs] = useState(String(s.seconds));
+  const [chance, setChance] = useState(String(s.chance));
+  const [daily, setDaily] = useState(String(s.daily));
+  const [pool, setPool] = useState<string>(s.poolId === null ? '' : String(s.poolId));
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [ok, setOk] = useState(false);
+  const ids = { pages: useId(), secs: useId(), chance: useId(), daily: useId(), pool: useId() };
+
+  const whole = (v: string, min: number, max: number): number | null => (/^\d{1,6}$/.test(v.trim()) && Number(v) >= min && Number(v) <= max ? Number(v) : null);
+  const values = { pages: whole(pages, 1, 100), secs: whole(secs, 10, 3600), chance: whole(chance, 1, 100), daily: whole(daily, 0, 100_000) };
+  const bad = { pages: values.pages === null, secs: values.secs === null, chance: values.chance === null, daily: values.daily === null };
+  const changes: Record<string, unknown> = {};
+  if (on !== s.enabled) changes['cards.treasure.enabled'] = on;
+  if (values.pages !== null && values.pages !== s.pages) changes['cards.treasure.pages'] = values.pages;
+  if (values.secs !== null && values.secs !== s.seconds) changes['cards.treasure.seconds'] = values.secs;
+  if (values.chance !== null && values.chance !== s.chance) changes['cards.treasure.chance'] = values.chance;
+  if (values.daily !== null && values.daily !== s.daily) changes['cards.treasure.daily'] = values.daily;
+  if (pool !== '' && Number(pool) !== s.poolId) changes['cards.treasure.pool'] = Number(pool);
+  const choices = pools.filter((p) => !p.archived || p.id === s.poolId);
+  const anyBad = bad.pages || bad.secs || bad.chance || bad.daily;
+
+  const save = useMutation({
+    mutationFn: () => adminApi.put('/api/admin/settings', { changes }),
+    onSuccess: () => {
+      setErrors({});
+      setOk(true);
+      void qc.invalidateQueries({ queryKey: KEY });
+    },
+    onError: (e) => {
+      setOk(false);
+      setErrors(e instanceof ApiError && e.details && typeof e.details === 'object' ? (e.details as Record<string, string>) : { '': said(e, 'تعذّر الحفظ، حاول مرة أخرى.') });
+    },
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    setOk(false);
+    if (!anyBad && Object.keys(changes).length) save.mutate();
+  };
+  const problem = treasureProblemText(treasure);
+  const stopped = treasureStoppedText(treasure);
+  const field = (id: string, label: string, value: string, set: (v: string) => void, wrong: boolean, unit?: string) => (
+    <div className="flex min-w-0 flex-col gap-1">
+      <label htmlFor={id} className="text-xs text-muted">
+        {label}
+      </label>
+      <span className="flex items-center gap-1.5">
+        <input id={id} inputMode="numeric" value={value} onChange={(e) => set(e.target.value)} aria-invalid={wrong} className={`${INPUT} w-24 max-w-full`} />
+        {unit && <span className="text-sm text-muted">{unit}</span>}
+      </span>
+    </div>
+  );
+
+  return (
+    <form onSubmit={submit} onChange={() => setOk(false)} aria-label="الكنز المخفي" className={`${CARD} space-y-4`}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <h2 className="font-medium">الكنز المخفي</h2>
+        <label className="ms-auto flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} />
+          تشغيل الكنز المخفي
+        </label>
+      </div>
+      <p className="text-sm text-muted">بعد عدد من الصفحات أو مدة من التصفح (التبويبات والأقسام والأعمال والبحث والبث) يسأل الجوال السيرفر، والسيرفر يقرر باحتمالك: إن أصاب ظهر للمشترك صندوق هدية عائم، يفتحه خلال دقيقتين فيجد كرتاً.</p>
+      <p role="status" aria-label="حال الكنز المخفي" className="text-sm">
+        صُرف اليوم من الكنز: {count(treasure.givenToday)}.
+      </p>
+      {problem && <p className="text-sm text-warn">{problem}</p>}
+      {stopped && <p className="text-sm text-warn">{stopped}</p>}
+
+      <div className="flex flex-wrap items-end gap-3">
+        {field(ids.pages, 'بعد عدد صفحات', pages, setPages, bad.pages, 'صفحة')}
+        {field(ids.secs, 'أو بعد مدة تصفح', secs, setSecs, bad.secs, 'ثانية')}
+        {field(ids.chance, 'احتمال الصندوق', chance, setChance, bad.chance, '%')}
+        {field(ids.daily, 'حصة الكنز في اليوم (0 بلا حصة)', daily, setDaily, bad.daily, 'كرت')}
+        <div className="flex min-w-0 max-w-full flex-col gap-1">
+          <label htmlFor={ids.pool} className="text-xs text-muted">
+            الفئة التي تُسحب منها
+          </label>
+          <select id={ids.pool} value={pool} onChange={(e) => setPool(e.target.value)} className={`${INPUT} max-w-full`}>
+            {s.poolId === null && <option value="">اختر الفئة</option>}
+            {treasure.problem === 'pool_gone' && <option value="">الفئة المختارة حُذفت</option>}
+            {choices.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({count(p.available)} متاح){p.archived ? ' · مؤرشفة' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      {bad.pages && <Problem>عدد الصفحات صحيح من 1 إلى 100.</Problem>}
+      {bad.secs && <Problem>المدة صحيحة من 10 إلى 3600 ثانية.</Problem>}
+      {bad.chance && <Problem>الاحتمال صحيح من 1 إلى 100.</Problem>}
+      {bad.daily && <Problem>الحصة صحيحة من 0 إلى 100,000.</Problem>}
+      {Object.entries(errors).map(([k, v]) => (
+        <Problem key={k}>{k === '' ? v : `القيمة مرفوضة (${k}): ${v}`}</Problem>
+      ))}
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="submit" disabled={save.isPending || anyBad || Object.keys(changes).length === 0} className={MAIN}>
+          {save.isPending ? 'يُحفظ…' : 'حفظ الكنز المخفي'}
+        </button>
+        {ok && (
+          <span role="status" className="text-sm text-ok">
+            حُفظ. يسري من الرمية التالية.
+          </span>
+        )}
+      </div>
+    </form>
+  );
+}
+
 function MethodsTab({ data }: { data: Overview }) {
   // keyed by what is saved: after a save the form starts again from the stored values
   const k = JSON.stringify(data.lucky.settings);
   return (
     <div className="space-y-4">
       <LuckyCard key={k} lucky={data.lucky} pools={data.pools} />
-      <section aria-label="الكنز المخفي" className={`${CARD} space-y-1 opacity-75`}>
-        <h2 className="font-medium">الكنز المخفي</h2>
-        <p className="text-sm text-muted">صندوق هدية يظهر للمشترك أثناء التصفح. يُضاف في الجزء التالي.</p>
-      </section>
+      <TreasureCard key={JSON.stringify(data.treasure.settings)} treasure={data.treasure} pools={data.pools} />
       <section aria-label="توقّع المباراة" className={`${CARD} space-y-1 opacity-75`}>
         <h2 className="font-medium">توقّع المباراة واربح</h2>
         <p className="text-sm text-muted">التوقع قبل الصافرة والكروت لأصحاب التوقع الصحيح. يُضاف في جزء لاحق.</p>

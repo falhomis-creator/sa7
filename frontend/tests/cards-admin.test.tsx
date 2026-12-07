@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BODY_MAX_BYTES, bodyBytes, decodeCards, everyDays, FILE_READ_MAX, luckyNowText, luckyProblemText, luckyRule, luckyStockText, rulesText, sendable, type Batch, type CardInfo, type CardSettings, type LuckyAdmin, type LuckySettings, type Pool, type UploadResult, type WinRow } from '../src/admin/Cards';
+import { BODY_MAX_BYTES, bodyBytes, decodeCards, everyDays, FILE_READ_MAX, luckyNowText, luckyProblemText, luckyRule, luckyStockText, rulesText, sendable, browseTime, treasureProblemText, treasureRule, treasureStoppedText, type Batch, type CardInfo, type CardSettings, type LuckyAdmin, type LuckySettings, type Pool, type TreasureAdmin, type TreasureSettings, type UploadResult, type WinRow } from '../src/admin/Cards';
 import { ADMIN_PAGES } from '../src/admin/nav';
 import { routes } from '../src/app/router';
 import { makeQueryClient } from '../src/lib/queryClient';
@@ -35,6 +35,8 @@ let wins: { items: WinRow[]; total: number };
 let luckySettings: LuckySettings;
 /** The hour's state as the backend computes it: the tests that care set it. */
 let luckyExtra: Partial<LuckyAdmin>;
+let treasureSettings: TreasureSettings;
+let treasureExtra: Partial<TreasureAdmin>;
 /** Answers for one route, for the tests that want something other than the fake backend's own. */
 let override: (c: Call) => Response | null;
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
@@ -54,7 +56,16 @@ function backend(c: Call): Response {
       window: { startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', open: false },
       ...luckyExtra,
     };
-    return json({ today: '2026-12-07', totals, pools, settings, lucky });
+    const tp = pools.find((x) => x.id === treasureSettings.poolId);
+    const treasure: TreasureAdmin = {
+      settings: treasureSettings,
+      pool: tp ? { id: tp.id, name: tp.name, available: tp.available, archived: tp.archived } : null,
+      problem: !settings.enabled ? 'system_off' : !treasureSettings.enabled ? 'off' : treasureSettings.poolId === null ? 'no_pool' : !tp ? 'pool_gone' : tp.archived ? 'pool_archived' : null,
+      givenToday: 0,
+      stopped: null,
+      ...treasureExtra,
+    };
+    return json({ today: '2026-12-07', totals, pools, settings, lucky, treasure });
   }
   if (path === '/api/admin/settings' && c.method === 'PUT') {
     const ch = body.changes as Record<string, unknown>;
@@ -62,6 +73,8 @@ function backend(c: Call): Response {
     const lucky: Record<string, keyof LuckySettings> = { 'cards.lucky.enabled': 'enabled', 'cards.lucky.start': 'start', 'cards.lucky.count': 'count', 'cards.lucky.minutes': 'minutes', 'cards.lucky.pool': 'poolId' };
     settings = { ...settings, ...Object.fromEntries(Object.entries(ch).filter(([k]) => map[k]).map(([k, v]) => [map[k], v])) };
     luckySettings = { ...luckySettings, ...Object.fromEntries(Object.entries(ch).filter(([k]) => lucky[k]).map(([k, v]) => [lucky[k], v])) };
+    const treasure: Record<string, keyof TreasureSettings> = { 'cards.treasure.enabled': 'enabled', 'cards.treasure.pages': 'pages', 'cards.treasure.seconds': 'seconds', 'cards.treasure.chance': 'chance', 'cards.treasure.daily': 'daily', 'cards.treasure.pool': 'poolId' };
+    treasureSettings = { ...treasureSettings, ...Object.fromEntries(Object.entries(ch).filter(([k]) => treasure[k]).map(([k, v]) => [treasure[k], v])) };
     return json({ applied: Object.keys(ch), reloaded: false, values: {} });
   }
   if (path === '/api/admin/cards/pools' && c.method === 'POST') {
@@ -120,6 +133,8 @@ beforeEach(() => {
   wins = { items: [], total: 0 };
   luckySettings = { enabled: false, start: '21:00', count: 20, minutes: 60, poolId: null };
   luckyExtra = {};
+  treasureSettings = { enabled: false, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: null };
+  treasureExtra = {};
   override = () => null;
   vi.stubGlobal(
     'fetch',
@@ -209,7 +224,7 @@ describe('the one switch', () => {
     expect(sw.getAttribute('aria-checked')).toBe('false');
     expect(screen.getByRole('heading', { name: 'نظام الكروت المجانية: موقوف' })).toBeTruthy();
     expect(screen.getByText(/وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت/)).toBeTruthy();
-    expect(screen.getByText(/ساعة الحظ جاهزة؛ الكنز المخفي وتوقّع المباراة يُضافان في الأجزاء التالية/)).toBeTruthy();
+    expect(screen.getByText(/ساعة الحظ والكنز المخفي جاهزان؛ توقّع المباراة يُضاف في جزء لاحق/)).toBeTruthy();
     fireEvent.click(sw);
     await screen.findByRole('heading', { name: 'نظام الكروت المجانية: يعمل' });
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
@@ -612,8 +627,7 @@ describe('طرق التوزيع: ساعة الحظ', () => {
     expect(within(form).getByText('الزر العام موقوف: لا يرى المشتركون ساعة الحظ حتى تشغّله من أعلى الصفحة.')).toBeTruthy();
     expect(within(form).getByRole('status', { name: 'حال ساعة الحظ' }).textContent).toBe('لو كانت تعمل: تفتح اليوم 9:00 م.');
     expect((within(form).getByRole('button', { name: 'حفظ ساعة الحظ' }) as HTMLButtonElement).disabled).toBe(true);
-    // the other two ways say they come later
-    expect(within(screen.getByRole('region', { name: 'الكنز المخفي' })).getByText(/يُضاف في الجزء التالي/)).toBeTruthy();
+    // the prediction says it comes later
     expect(within(screen.getByRole('region', { name: 'توقّع المباراة' })).getByText(/يُضاف في جزء لاحق/)).toBeTruthy();
   });
 
@@ -702,6 +716,150 @@ describe('طرق التوزيع: ساعة الحظ', () => {
     fireEvent.change(within(form).getByLabelText('عدد الكروت في الساعة'), { target: { value: '30' } });
     fireEvent.click(within(form).getByRole('button', { name: 'حفظ ساعة الحظ' }));
     expect((await within(form).findByRole('alert')).textContent).toBe('القيمة مرفوضة (cards.lucky.count): a whole number from 1 to 10000');
+  });
+});
+
+describe('طرق التوزيع: الكنز المخفي', () => {
+  const treasure = (more: Partial<TreasureAdmin> = {}): TreasureAdmin => ({
+    settings: { enabled: true, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: 1 },
+    pool: { id: 1, name: 'عادي 200', available: 300, archived: false },
+    problem: null,
+    givenToday: 0,
+    stopped: null,
+    ...more,
+  });
+
+  it('the words: why no one sees it, why no box goes now, its line in the overview', () => {
+    expect(treasureProblemText(treasure())).toBeNull();
+    expect(treasureProblemText(treasure({ problem: 'system_off' }))).toBe('الزر العام موقوف: لا يرى المشتركون الكنز حتى تشغّله من أعلى الصفحة.');
+    expect(treasureProblemText(treasure({ problem: 'off' }))).toBe('الكنز المخفي موقوف: لا يراه المشتركون.');
+    expect(treasureProblemText(treasure({ problem: 'no_pool', pool: null }))).toBe('اختر الفئة التي تُسحب منها الكروت: بلا فئة لا يراه المشتركون.');
+    expect(treasureProblemText(treasure({ problem: 'pool_gone', pool: null }))).toBe('الفئة المختارة حُذفت: اختر غيرها.');
+    expect(treasureProblemText(treasure({ problem: 'pool_archived', pool: { id: 1, name: 'قديمة', available: 3, archived: true } }))).toBe('الفئة «قديمة» مؤرشفة: أعدها من الأرشيف أو اختر غيرها.');
+
+    expect(treasureStoppedText(treasure())).toBeNull();
+    expect(treasureStoppedText(treasure({ stopped: 'stock', pool: { id: 1, name: 'عادي 200', available: 0, archived: false } }))).toBe('الفئة «عادي 200» فارغة: لا صندوق لأحد حتى ترفع إليها كروتاً.');
+    expect(treasureStoppedText(treasure({ stopped: 'daily_cap' }))).toBe('بلغ السقف اليومي: لا صناديق حتى منتصف الليل.');
+    expect(treasureStoppedText(treasure({ stopped: 'share' }))).toBe('بلغت حصة الكنز اليومية: لا صناديق حتى منتصف الليل.');
+    // a hidden treasure is not also told why no box goes
+    expect(treasureStoppedText(treasure({ problem: 'off', stopped: 'stock' }))).toBeNull();
+
+    expect(browseTime(120)).toBe('دقيقتين');
+    expect(browseTime(60)).toBe('دقيقة');
+    expect(browseTime(600)).toBe('10 دقائق');
+    expect(browseTime(90)).toBe('90 ثانية');
+    expect(browseTime(10)).toBe('10 ثوانٍ');
+
+    expect(treasureRule(treasure())).toBe('الكنز المخفي: بعد 5 صفحات أو دقيقتين من التصفح، احتمال 20% من «عادي 200».');
+    expect(treasureRule(treasure({ settings: { enabled: true, pages: 1, seconds: 90, chance: 100, daily: 30, poolId: null }, pool: null }))).toBe('الكنز المخفي: بعد صفحة واحدة أو 90 ثانية من التصفح، احتمال 100%، حتى 30 كرتاً في اليوم، بلا فئة.');
+    expect(treasureRule(treasure({ settings: { enabled: false, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: 1 } }))).toBe('الكنز المخفي: موقوف.');
+  });
+
+  it('the overview says its rule after the lucky hour\'s', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 })];
+    treasureSettings = { enabled: true, pages: 4, seconds: 300, chance: 15, daily: 10, poolId: 1 };
+    await open();
+    const rules = screen.getByRole('region', { name: 'القواعد العامة' });
+    expect(within(rules).getAllByRole('paragraph').map((p) => p.textContent)[1]).toBe('الكنز المخفي: بعد 4 صفحات أو 5 دقائق من التصفح، احتمال 15%، حتى 10 كروت في اليوم من «عادي 200».');
+  });
+
+  it('a new server: off, the defaults, no pool, the warning, the count today, and nothing to save', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 }), pool(2, 'قديمة', { archived: true })];
+    treasureExtra = { givenToday: 4 };
+    await open('/admin/cards?tab=methods');
+    const form = screen.getByRole('form', { name: 'الكنز المخفي' });
+    expect((within(form).getByRole('checkbox', { name: 'تشغيل الكنز المخفي' }) as HTMLInputElement).checked).toBe(false);
+    expect((within(form).getByLabelText('بعد عدد صفحات') as HTMLInputElement).value).toBe('5');
+    expect((within(form).getByLabelText('أو بعد مدة تصفح') as HTMLInputElement).value).toBe('120');
+    expect((within(form).getByLabelText('احتمال الصندوق') as HTMLInputElement).value).toBe('20');
+    expect((within(form).getByLabelText('حصة الكنز في اليوم (0 بلا حصة)') as HTMLInputElement).value).toBe('0');
+    expect(within(within(form).getByLabelText('الفئة التي تُسحب منها')).getAllByRole('option').map((o) => o.textContent)).toEqual(['اختر الفئة', 'عادي 200 (300 متاح)']);
+    expect(within(form).getByText('الزر العام موقوف: لا يرى المشتركون الكنز حتى تشغّله من أعلى الصفحة.')).toBeTruthy();
+    expect(within(form).getByRole('status', { name: 'حال الكنز المخفي' }).textContent).toBe('صُرف اليوم من الكنز: 4.');
+    expect((within(form).getByRole('button', { name: 'حفظ الكنز المخفي' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('turned on with its numbers and pool: only what changed is sent; the form then starts from what is saved', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 }), pool(2, 'مميز 500', { available: 40 })];
+    settings = { ...DEFAULTS, enabled: true };
+    await open('/admin/cards?tab=methods');
+    const form = () => screen.getByRole('form', { name: 'الكنز المخفي' });
+    fireEvent.click(within(form()).getByRole('checkbox', { name: 'تشغيل الكنز المخفي' }));
+    fireEvent.change(within(form()).getByLabelText('بعد عدد صفحات'), { target: { value: '8' } });
+    fireEvent.change(within(form()).getByLabelText('احتمال الصندوق'), { target: { value: '35' } });
+    fireEvent.change(within(form()).getByLabelText('حصة الكنز في اليوم (0 بلا حصة)'), { target: { value: '25' } });
+    fireEvent.change(within(form()).getByLabelText('الفئة التي تُسحب منها'), { target: { value: '2' } });
+    fireEvent.click(within(form()).getByRole('button', { name: 'حفظ الكنز المخفي' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/settings')).toHaveLength(1));
+    expect(sent('PUT', '/api/admin/settings')[0]?.body).toEqual({ changes: { 'cards.treasure.enabled': true, 'cards.treasure.pages': 8, 'cards.treasure.chance': 35, 'cards.treasure.daily': 25, 'cards.treasure.pool': 2 } });
+    await waitFor(() => expect((within(form()).getByLabelText('الفئة التي تُسحب منها') as HTMLSelectElement).value).toBe('2'));
+    expect((within(form()).getByRole('button', { name: 'حفظ الكنز المخفي' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(form()).queryByText(/الكنز المخفي موقوف/)).toBeNull();
+    goTo('نظرة عامة');
+    await screen.findByText('الكنز المخفي: بعد 8 صفحات أو دقيقتين من التصفح، احتمال 35%، حتى 25 كرتاً في اليوم من «مميز 500».');
+  });
+
+  it('wrong numbers are said beside the form and nothing is sent; the edges are fine', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 })];
+    await open('/admin/cards?tab=methods');
+    const form = screen.getByRole('form', { name: 'الكنز المخفي' });
+    for (const [label, value, words] of [
+      ['بعد عدد صفحات', '0', 'عدد الصفحات صحيح من 1 إلى 100.'], ['بعد عدد صفحات', '101', 'عدد الصفحات صحيح من 1 إلى 100.'], ['بعد عدد صفحات', '', 'عدد الصفحات صحيح من 1 إلى 100.'],
+      ['أو بعد مدة تصفح', '9', 'المدة صحيحة من 10 إلى 3600 ثانية.'], ['أو بعد مدة تصفح', '3601', 'المدة صحيحة من 10 إلى 3600 ثانية.'],
+      ['احتمال الصندوق', '0', 'الاحتمال صحيح من 1 إلى 100.'], ['احتمال الصندوق', '101', 'الاحتمال صحيح من 1 إلى 100.'], ['احتمال الصندوق', '100.5', 'الاحتمال صحيح من 1 إلى 100.'],
+      ['حصة الكنز في اليوم (0 بلا حصة)', '-1', 'الحصة صحيحة من 0 إلى 100,000.'], ['حصة الكنز في اليوم (0 بلا حصة)', '100001', 'الحصة صحيحة من 0 إلى 100,000.'],
+    ] as const) {
+      const box = within(form).getByLabelText(label) as HTMLInputElement;
+      const before = box.value;
+      fireEvent.change(box, { target: { value } });
+      expect(within(form).getByText(words), `${label} = ${value}`).toBeTruthy();
+      expect((within(form).getByRole('button', { name: 'حفظ الكنز المخفي' }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.change(box, { target: { value: before } });
+    }
+    for (const [label, value] of [['بعد عدد صفحات', '1'], ['بعد عدد صفحات', '100'], ['أو بعد مدة تصفح', '10'], ['أو بعد مدة تصفح', '3600'], ['احتمال الصندوق', '1'], ['احتمال الصندوق', '100'], ['حصة الكنز في اليوم (0 بلا حصة)', '0'], ['حصة الكنز في اليوم (0 بلا حصة)', '100000']] as const) {
+      fireEvent.change(within(form).getByLabelText(label), { target: { value } });
+      expect(within(form).queryAllByRole('alert'), `${label} = ${value}`).toEqual([]);
+    }
+    expect(sent('PUT', '/api/admin/settings')).toEqual([]);
+  });
+
+  it('settings saved elsewhere reach the form when the page reads again', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 })];
+    await open('/admin/cards?tab=methods');
+    expect((screen.getByLabelText('احتمال الصندوق') as HTMLInputElement).value).toBe('20');
+    treasureSettings = { ...treasureSettings, chance: 45, pages: 9 };
+    fireEvent.click(screen.getByRole('switch'));
+    await waitFor(() => expect((screen.getByLabelText('احتمال الصندوق') as HTMLInputElement).value).toBe('45'));
+    expect((screen.getByLabelText('بعد عدد صفحات') as HTMLInputElement).value).toBe('9');
+  });
+
+  it('why no box goes now is said, with what to do', async () => {
+    pools = [pool(1, 'عادي 200', { available: 0 })];
+    settings = { ...DEFAULTS, enabled: true };
+    treasureSettings = { enabled: true, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: 1 };
+    treasureExtra = { stopped: 'stock' };
+    await open('/admin/cards?tab=methods');
+    expect(within(screen.getByRole('form', { name: 'الكنز المخفي' })).getByText('الفئة «عادي 200» فارغة: لا صندوق لأحد حتى ترفع إليها كروتاً.')).toBeTruthy();
+  });
+
+  it('its pool archived or deleted since: said', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 }), pool(2, 'قديمة', { archived: true, available: 4 })];
+    settings = { ...DEFAULTS, enabled: true };
+    treasureSettings = { enabled: true, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: 2 };
+    await open('/admin/cards?tab=methods');
+    const form = screen.getByRole('form', { name: 'الكنز المخفي' });
+    expect(within(form).getByText('الفئة «قديمة» مؤرشفة: أعدها من الأرشيف أو اختر غيرها.')).toBeTruthy();
+    expect(within(within(form).getByLabelText('الفئة التي تُسحب منها')).getAllByRole('option').map((o) => o.textContent)).toEqual(['عادي 200 (300 متاح)', 'قديمة (4 متاح) · مؤرشفة']);
+  });
+
+  it('a value the backend refuses is said, with its key', async () => {
+    pools = [pool(1, 'عادي 200', { available: 300 })];
+    override = (c) => (c.method === 'PUT' && c.url === '/api/admin/settings' ? refuse(422, 'VALIDATION', 'تحقق من القيم المدخلة.', { 'cards.treasure.chance': 'a whole number from 1 to 100' }) : null);
+    await open('/admin/cards?tab=methods');
+    const form = screen.getByRole('form', { name: 'الكنز المخفي' });
+    fireEvent.change(within(form).getByLabelText('احتمال الصندوق'), { target: { value: '30' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ الكنز المخفي' }));
+    expect((await within(form).findByRole('alert')).textContent).toBe('القيمة مرفوضة (cards.treasure.chance): a whole number from 1 to 100');
   });
 });
 

@@ -17,8 +17,8 @@ import { useEffect, useRef, useState } from 'react';
 import { deviceId } from '../device/store';
 import { api, ApiError } from '../lib/api';
 import { count, counted, type CountForms } from '../lib/format';
-import { copyText } from '../player/external';
 import { countdown, whenText } from '../lib/cardTime';
+import { CardCode } from './CardCode';
 
 export type LuckyStatus = 'hidden' | 'waiting' | 'open' | 'ended';
 export interface Mine {
@@ -94,29 +94,6 @@ function Gift() {
       <path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7" />
       <path d="M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5" />
     </svg>
-  );
-}
-
-/** The card in large letters, left to right, selectable, with its copy button. */
-export function CardCode({ code }: { code: string }) {
-  const [copied, setCopied] = useState<'idle' | 'yes' | 'no'>('idle');
-  const copy = async () => {
-    const ok = await copyText(code);
-    setCopied(ok ? 'yes' : 'no');
-    if (ok) window.setTimeout(() => setCopied('idle'), 2500);
-  };
-  return (
-    <div className="space-y-2">
-      <p className="rounded-lg border border-dashed border-accent/60 bg-bg px-3 py-3 text-center">
-        <span dir="ltr" className="select-all break-all font-mono text-2xl font-bold tracking-widest">
-          {code}
-        </span>
-      </p>
-      <button type="button" onClick={() => void copy()} className="w-full rounded-full bg-accent py-2.5 font-bold text-accent-ink">
-        {copied === 'yes' ? 'نُسخ الكرت ✓' : 'نسخ الكرت'}
-      </button>
-      {copied === 'no' && <p className="text-center text-sm text-warn">لم يُنسخ تلقائياً: اضغط على الرقم مطولاً وانسخه.</p>}
-    </div>
   );
 }
 

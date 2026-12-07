@@ -22,6 +22,7 @@ let app: ReturnType<typeof buildApp>;
 let clock: number;
 let policy: StreamPolicy;
 let logged: string;
+let dice: number;
 
 function set(key: string, value: unknown): void {
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
@@ -32,13 +33,14 @@ beforeEach(() => {
   setPassword(db, 'fares', PW, OPEN_MS);
   clock = OPEN_MS + 30_000;
   logged = '';
+  dice = 0;
   policy = { rate: { ...RATE_DEFAULTS }, blockedAgents: [...DEFAULT_BLOCKED_AGENTS], maintenance: false, remuxMax: 10 };
   db.raw.exec(`INSERT INTO card_pools (id, name, created_at) VALUES (1, 'عادي 200', 1);
     INSERT INTO card_batches (id, pool_id, lines, added, duplicates, invalid, created_at) VALUES (1, 1, 5, 5, 0, 0, 1);
     INSERT INTO cards (code, pool_id, batch_id) VALUES ('SECRET-01', 1, 1), ('SECRET-02', 1, 1), ('SECRET-03', 1, 1), ('SECRET-04', 1, 1), ('SECRET-05', 1, 1);`);
   for (const [k, v] of [['cards.enabled', true], ['cards.lucky.enabled', true], ['cards.lucky.pool', 1], ['cards.lucky.count', 3]] as const) set(k, v);
   const stream = new Writable({ write: (chunk: Buffer, _enc, done) => ((logged += chunk.toString()), done()) });
-  app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock }, stream: { now: () => clock, policy: () => policy }, logger: { level: 'debug', stream } });
+  app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock }, stream: { now: () => clock, policy: () => policy }, cards: { random: () => dice }, logger: { level: 'debug', stream } });
 });
 afterEach(async () => {
   await app.close();
@@ -149,3 +151,56 @@ describe('both', () => {
     expect(r.lucky).toMatchObject({ settings: { enabled: true, start: '21:00', count: 3, minutes: 60, poolId: 1 }, pool: { name: 'عادي 200', available: 4 }, problem: null, state: { status: 'open', given: 1, remaining: 2, mine: null }, window: { open: true } });
   });
 });
+
+describe('the hidden treasure', () => {
+  const post = (url: string, ip: string, body: unknown) => app.inject({ method: 'POST', url, remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ANDROID }, payload: body as object });
+  beforeEach(() => {
+    set('cards.treasure.enabled', true);
+    set('cards.treasure.pool', 1);
+  });
+
+  it('what a phone counts, then a roll, a box, and the card from it; the number is not logged', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/cards/treasure', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': '10.9.1.3' } })).json()).toEqual({ status: 'active', pages: 5, seconds: 120 });
+    const roll = await post('/api/cards/treasure/roll', '10.9.1.3', { deviceId: dev(1) });
+    expect(roll.statusCode).toBe(200);
+    expect(roll.json()).toEqual({ box: true, ticket: expect.any(String), expiresAt: '2026-12-07T18:02:30Z', expiresInS: 120 });
+    const opened = await post('/api/cards/treasure/open', '10.9.1.3', { deviceId: dev(1), ticket: roll.json().ticket });
+    expect(opened.statusCode).toBe(201);
+    expect(opened.json()).toEqual({ result: { ok: true, card: { code: 'SECRET-01', wonAt: '2026-12-07T18:00:30Z' } } });
+    expect(logged).toContain('"method":"treasure","device":"android","msg":"free card won"');
+    expect(logged).not.toContain('SECRET');
+    // once
+    expect((await post('/api/cards/treasure/open', '10.9.1.3', { deviceId: dev(1), ticket: roll.json().ticket })).json().result).toMatchObject({ ok: false, reason: 'used' });
+  });
+
+  it('another phone cannot open it; a roll too soon gives nothing; hidden: nothing to count', async () => {
+    const t = (await post('/api/cards/treasure/roll', '10.9.1.3', { deviceId: dev(1) })).json().ticket as string;
+    const stolen = await post('/api/cards/treasure/open', '10.9.2.3', { deviceId: dev(2), ticket: t });
+    expect([stolen.statusCode, stolen.json().result.reason]).toEqual([200, 'bad_ticket']);
+    expect((await post('/api/cards/treasure/roll', '10.9.1.3', { deviceId: dev(1) })).json()).toEqual({ box: false });
+    set('cards.treasure.enabled', false);
+    expect((await app.inject({ method: 'GET', url: '/api/cards/treasure', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': '10.9.1.3' } })).json()).toEqual({ status: 'hidden' });
+  });
+
+  it('bodies that are not what is asked: 422; maintenance: 503; past 30 rolls a minute: 429', async () => {
+    for (const body of [{ deviceId: 'short' }, { deviceId: dev(1), extra: 1 }]) expect((await post('/api/cards/treasure/roll', '10.9.1.3', body)).statusCode).toBe(422);
+    for (const body of [{ deviceId: dev(1) }, { deviceId: dev(1), ticket: 5 }, { deviceId: dev(1), ticket: 'x'.repeat(201) }, { deviceId: dev(1), ticket: 't', more: 1 }]) expect((await post('/api/cards/treasure/open', '10.9.1.3', body)).statusCode, JSON.stringify(body).slice(0, 40)).toBe(422);
+    policy.maintenance = true;
+    expect((await app.inject({ method: 'GET', url: '/api/cards/treasure', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': '10.9.1.3' } })).statusCode).toBe(503);
+    expect((await post('/api/cards/treasure/roll', '10.9.1.3', { deviceId: dev(1) })).statusCode).toBe(503);
+    expect((await post('/api/cards/treasure/open', '10.9.1.3', { deviceId: dev(1), ticket: 'x' })).statusCode).toBe(503);
+    policy.maintenance = false;
+    clock += 60_000;
+    for (let i = 0; i < 30; i++) expect((await post('/api/cards/treasure/roll', '10.9.5.3', { deviceId: dev(5) })).statusCode).toBe(200);
+    expect((await post('/api/cards/treasure/roll', '10.9.5.3', { deviceId: dev(5) })).statusCode).toBe(429);
+    for (let i = 0; i < 30; i++) expect((await post('/api/cards/treasure/open', '10.9.5.3', { deviceId: dev(5), ticket: 'x' })).statusCode).toBe(200);
+    expect((await post('/api/cards/treasure/open', '10.9.5.3', { deviceId: dev(5), ticket: 'x' })).statusCode).toBe(429);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM card_wins').get()).toEqual({ n: 0 });
+  });
+
+  it('the server\'s chance decides: above it, no box', async () => {
+    dice = 0.5;
+    expect((await post('/api/cards/treasure/roll', '10.9.1.3', { deviceId: dev(1) })).json()).toEqual({ box: false });
+  });
+});
+

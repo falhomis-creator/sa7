@@ -129,6 +129,13 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('cards.lucky.count', 20, int(1, 10000), { min: 1, max: 10000 }),
   def('cards.lucky.minutes', 60, int(5, 720), { min: 5, max: 720, unit: 'minutes' }),
   def('cards.lucky.pool', null, int(1, 999_999_999), { min: 1, max: 999_999_999 }),
+  // T129.4: the hidden treasure (cards/treasure.ts reads them)
+  def('cards.treasure.enabled', false, bool),
+  def('cards.treasure.pages', 5, int(1, 100), { min: 1, max: 100 }),
+  def('cards.treasure.seconds', 120, int(10, 3600), { min: 10, max: 3600 }),
+  def('cards.treasure.chance', 20, int(1, 100), { min: 1, max: 100, unit: '%' }),
+  def('cards.treasure.daily', 0, int(0, 100000), { min: 0, max: 100000, unit: 'per day' }),
+  def('cards.treasure.pool', null, int(1, 999_999_999), { min: 1, max: 999_999_999 }),
 ]);
 
 export const REGISTRY: ReadonlyMap<string, SettingDef> = new Map(SETTINGS.map((d) => [d.key, d]));

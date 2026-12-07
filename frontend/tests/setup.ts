@@ -26,6 +26,10 @@ vi.mock('../src/components/MatchesCard', () => ({ MatchesCard: () => null, MATCH
 // (lucky-hour.test.tsx, with vi.unmock).
 vi.mock('../src/components/LuckyHour', () => ({ LuckyHourCard: () => null, LUCKY_KEY: ['cards', 'lucky'] }));
 
+// T129.4: the hidden treasure is in the frame of every page (/api/cards/treasure); tested on its own
+// (treasure-box.test.tsx, with vi.unmock).
+vi.mock('../src/components/TreasureBox', () => ({ TreasureBox: () => null, TREASURE_KEY: ['cards', 'treasure'] }));
+
 // T105: the same for the most-watched row on the home page (/api/trending); tested on its own
 // (trending.test.tsx, with vi.unmock).
 vi.mock('../src/components/TrendingRow', () => ({ TrendingRow: () => null, TRENDING_KEY: ['trending'], TRENDING_TITLE: 'الأكثر مشاهدة في الشبكة اليوم' }));

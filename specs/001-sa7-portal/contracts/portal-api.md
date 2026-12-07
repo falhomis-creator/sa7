@@ -665,6 +665,19 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 - **الأخطاء:** `422 VALIDATION` لجسم خاطئ، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 سحباً في الدقيقة للعنوان. معرّف لا يطابق الصيغة في الرأس يُهمل ولا يُفشل القراءة.
 - رقم الكرت لا يمرّ في عنوان ولا يُكتب في سجل (ق-11.24).
 
+#### الكروت المجانية: الكنز المخفي — T129.4 · FR-1612 (القرار ق-11)
+
+| المسار | الطلب | الرد |
+|---|---|---|
+| `GET /api/cards/treasure` | — | `{ "status": "hidden" }` أو `{ "status": "active", "pages": 5, "seconds": 120 }` |
+| `POST /api/cards/treasure/roll` | `{ "deviceId": "<22 حرفاً>" \| null }` | `{ "box": false }`، أو `{ "box": true, "ticket": "<تذكرة>", "expiresAt": "…Z", "expiresInS": 120 }` |
+| `POST /api/cards/treasure/open` | `{ "deviceId", "ticket" }` | `201 { "result": { "ok": true, "card": { "code", "wonAt" } } }`، أو `200 { "result": { "ok": false, "reason", "earlier", "againAt" } }` |
+
+- الجوال يعدّ الصفحات والوقت (ق-11.41) ويطلب الرمية حين يبلغ `pages` أو `seconds`. **الرد `box: false` واحد** لكل سبب: الكنز موقوف، أو رمية قبل وقتها، أو لا كرت لهذا الشخص، أو لم يُصب الحظ (ق-11.43).
+- `ticket` يُعاد كما هو مع `open`، من الجوال نفسه وعنوانه، قبل `expiresAt` (دقيقتان)، مرة واحدة (ق-11.44). `expiresInS` عمر الصندوق من لحظة الرد: به يُخفيه الجوال، لا بساعته.
+- `reason` عند الرفض: `bad_ticket` (ليست تذكرة هذا الجوال)، `expired`، `used`، `closed`، `repeat` (ومعه `earlier` و`againAt` كما في ساعة الحظ)، `quota` (حصة الكنز اليومية)، `empty`، `daily_cap`.
+- **الأخطاء:** `422 VALIDATION` لجسم خاطئ، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 رمية أو 30 فتحاً في الدقيقة للعنوان.
+
 ---
 
 ## 4. الأذونات الموقّعة (FR-203، T039)
@@ -1499,6 +1512,8 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 }
 ```
 
+**`treasure`** *(T129.4)*: `{ "settings": { "enabled", "pages", "seconds", "chance", "daily", "poolId" }, "pool", "problem" (كما في `lucky`), "givenToday", "stopped": "stock" | "daily_cap" | "share" | null }`. `stopped` لماذا لا يعطي الصندوق أحداً الآن.
+
 **`lucky`** *(T129.3)*: `{ "settings": { "enabled", "start", "count", "minutes", "poolId" }, "pool": { "id", "name", "available", "archived" } | null, "problem": "system_off" | "off" | "no_pool" | "pool_gone" | "pool_archived" | null, "state": LuckyState (§3.12، بلا كرت أحد), "window": { "startAt", "endAt", "open" } }`. `problem` سبب إخفاء الساعة عن المشتركين؛ `window` الساعة كما ستجري لو عُرضت.
 
 `today` يوم اليمن. `available` ما في الفئات غير المؤرشفة؛ `reserved` ما حُجز لمباريات من فئة مع الكروت الخاصة التي لم تُصرف؛ `wonToday` و`wonTotal` من كل الطرق (ق-11.29). الفئات بترتيب المدير، والمؤرشفة آخراً.
@@ -1623,3 +1638,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `/api/admin/nas-folders/{id}/link`، `/api/admin/nas-folders/sync`، `/api/admin/nas-folders/sync-folder`، `/api/admin/nas-folders/browse`، `/api/admin/nas-folders/ops/{id}` | T124 (القرار ق-05) | FR-1607 |
 | `/api/admin/cards`، `/api/admin/cards/pools`، `/api/admin/cards/upload`، `/api/admin/cards/batches`، `/api/admin/cards/wins`، `/api/admin/cards/find` | T129.1 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/lucky`، `POST /api/cards/lucky/draw`، و`lucky` في `GET /api/admin/cards` | T129.3 (القرار ق-11) | FR-1612 |
+| `GET /api/cards/treasure`، `POST /api/cards/treasure/roll`، `POST /api/cards/treasure/open`، و`treasure` في `GET /api/admin/cards` | T129.4 (القرار ق-11) | FR-1612 |

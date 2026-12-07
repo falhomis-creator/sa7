@@ -15,6 +15,7 @@ import type { Db } from '../db/db.js';
 import { yemenDay, yemenDayRange } from '../matches/time.js';
 import { isClockTime, isIntIn, readSetting } from '../settings/read.js';
 import { claimCard, earlierDraw, shownAgain, type Person, type Refusal, type WinMethod } from './claim.js';
+import { offerProblem, poolView, type OfferProblem } from './offer.js';
 import { readCardSettings } from './settings.js';
 
 const DAY_S = 86_400;
@@ -111,17 +112,10 @@ const iso = (s: number): string => new Date(s * 1000).toISOString().replace('.00
 const n = (db: Db, sql: string, ...args: (string | number)[]): number => (db.prepare(sql).get(...args) as { n: number }).n;
 const givenBetween = (db: Db, from: number, to: number): number => n(db, "SELECT COUNT(*) AS n FROM card_wins WHERE method = 'lucky' AND won_at >= ? AND won_at < ?", from, to);
 
-/** Why the hour is not offered at all, or null when it is. */
-export type LuckyProblem = 'system_off' | 'off' | 'no_pool' | 'pool_gone' | 'pool_archived';
+/** Why the hour is not offered at all, or null when it is (cards/offer.ts, shared with the treasure). */
+export type LuckyProblem = OfferProblem;
 
-function problemOf(db: Db, l: LuckySettings): LuckyProblem | null {
-  if (!readCardSettings(db).enabled) return 'system_off';
-  if (!l.enabled) return 'off';
-  if (l.poolId === null) return 'no_pool';
-  const p = db.prepare('SELECT archived FROM card_pools WHERE id = ?').get(l.poolId) as { archived: number } | undefined;
-  if (!p) return 'pool_gone';
-  return p.archived === 1 ? 'pool_archived' : null;
-}
+const problemOf = (db: Db, l: LuckySettings): LuckyProblem | null => offerProblem(db, l.enabled, l.poolId);
 
 /** What may still be drawn in the open hour, and why nothing may. */
 function stock(db: Db, l: LuckySettings, given: number, nowS: number): { remaining: number; endedBy: EndedBy | null } {
@@ -207,16 +201,10 @@ export interface LuckyAdmin {
 
 export function luckyAdmin(db: Db, nowS: number): LuckyAdmin {
   const l = readLuckySettings(db);
-  const p =
-    l.poolId === null
-      ? undefined
-      : (db.prepare("SELECT id, name, archived, (SELECT COUNT(*) FROM cards c WHERE c.pool_id = p.id AND c.status = 'available') AS available FROM card_pools p WHERE id = ?").get(l.poolId) as
-          | { id: number; name: string; archived: number; available: number }
-          | undefined);
   const w = luckyWindow(l.start, l.minutes, nowS);
   return {
     settings: l,
-    pool: p ? { id: p.id, name: p.name, available: p.available, archived: p.archived === 1 } : null,
+    pool: poolView(db, l.poolId),
     problem: problemOf(db, l),
     state: luckyState(db, nowS, null),
     window: { startAt: iso(w.startAt), endAt: iso(w.endAt), open: w.open },

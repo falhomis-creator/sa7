@@ -2,10 +2,12 @@
 // T057: the audio player lives here, outside every page, so a playlist goes on while browsing.
 // T094: the owner's announcements above every page.
 // T120: and under them, once, the news that a request is provided or a report resolved.
+// T129.4: the hidden treasure counts the pages browsed here, and its box floats above the bottom bar.
 import { useEffect } from 'react';
 import { Outlet, ScrollRestoration } from 'react-router';
 import { AnnouncementBar } from '../components/AnnouncementBar';
 import { ResolvedNotices } from '../components/ResolvedNotices';
+import { TreasureBox } from '../components/TreasureBox';
 import { countVisit } from '../device/store';
 import { AudioBar, AudioProvider, useAudioState } from '../player/AudioPlayer';
 import { BottomNav } from './BottomNav';
@@ -45,6 +47,7 @@ function Frame() {
         <Outlet />
       </main>
       <AudioBar />
+      <TreasureBox raised={audio} />
       <BottomNav />
       <ScrollRestoration />
     </>

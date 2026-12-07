@@ -76,6 +76,8 @@ describe('the first tab', () => {
         state: { status: 'hidden', now: '2026-12-07T15:00:00Z' },
         window: { startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', open: false },
       },
+      // T129.4: the hidden treasure, off, with no pool
+      treasure: { settings: { enabled: false, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: null }, pool: null, problem: 'system_off', givenToday: 0, stopped: null },
     });
   });
 
