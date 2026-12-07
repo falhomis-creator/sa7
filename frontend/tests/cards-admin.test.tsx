@@ -1,0 +1,719 @@
+// T129.2 — "الكروت المجانية" in /admin (FR-1612; contract 6.11; decision ق-11). The page against a
+// small backend kept in memory, so that what one step saves is what the next step reads.
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BODY_MAX_BYTES, bodyBytes, decodeCards, everyDays, FILE_READ_MAX, rulesText, sendable, type Batch, type CardInfo, type CardSettings, type Pool, type UploadResult, type WinRow } from '../src/admin/Cards';
+import { ADMIN_PAGES } from '../src/admin/nav';
+import { routes } from '../src/app/router';
+import { makeQueryClient } from '../src/lib/queryClient';
+
+// 2026-12-07 18:00 in Yemen
+const S = Math.floor(Date.parse('2026-12-07T15:00:00Z') / 1000);
+const DEFAULTS: CardSettings = { enabled: false, dailyCap: 0, repeatBlock: true, repeatDays: 7, repeatBy: 'either' };
+const pool = (id: number, name: string, more: Partial<Pool> = {}): Pool => ({ id, name, sortOrder: id, archived: false, available: 0, reserved: 0, won: 0, createdAt: S, ...more });
+const batch = (id: number, more: Partial<Batch> = {}): Batch => ({
+  id, pool: { id: 1, name: 'عادي 200' }, roundId: null, label: null, fileName: 'cards.txt', lines: 3, added: 3, duplicates: 0, invalid: 0, createdAt: S - 3600, createdBy: 'fares',
+  available: 3, reserved: 0, won: 0, removed: 0, ...more,
+});
+const win = (id: number, more: Partial<WinRow> = {}): WinRow => ({
+  id, code: `4821773${id}`, pool: { id: 1, name: 'عادي 200' }, method: 'lucky', roundId: null, ip: '10.9.67.3', device: 'android', deviceTag: 'Qk3xZ_', wonAt: S - id * 60, ...more,
+});
+
+interface Call {
+  method: string;
+  url: string;
+  body: unknown;
+}
+let calls: Call[];
+let pools: Pool[];
+let settings: CardSettings;
+let totals: { available: number; reserved: number; wonToday: number; wonTotal: number };
+let batches: Batch[];
+let wins: { items: WinRow[]; total: number };
+/** Answers for one route, for the tests that want something other than the fake backend's own. */
+let override: (c: Call) => Response | null;
+const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
+const refuse = (status: number, code: string, message: string, details: unknown = null) => json({ error: { code, message, details } }, status);
+
+function backend(c: Call): Response {
+  const path = c.url.split('?')[0] as string;
+  const body = (c.body ?? {}) as Record<string, unknown>;
+  if (path === '/api/admin/me') return json({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 0 } });
+  if (path === '/api/admin/cards') return json({ today: '2026-12-07', totals, pools, settings });
+  if (path === '/api/admin/settings' && c.method === 'PUT') {
+    const ch = body.changes as Record<string, unknown>;
+    const map: Record<string, keyof CardSettings> = { 'cards.enabled': 'enabled', 'cards.daily_cap': 'dailyCap', 'cards.repeat_block': 'repeatBlock', 'cards.repeat_days': 'repeatDays', 'cards.repeat_by': 'repeatBy' };
+    settings = { ...settings, ...Object.fromEntries(Object.entries(ch).map(([k, v]) => [map[k], v])) };
+    return json({ applied: Object.keys(ch), reloaded: false, values: {} });
+  }
+  if (path === '/api/admin/cards/pools' && c.method === 'POST') {
+    const p = pool(pools.length + 1, String(body.name).trim());
+    pools = [...pools, p];
+    return json(p, 201);
+  }
+  if (path === '/api/admin/cards/pools/order') {
+    const ids = body.ids as number[];
+    pools = ids.map((id, i) => ({ ...(pools.find((p) => p.id === id) as Pool), sortOrder: i + 1 }));
+    return json({ items: pools });
+  }
+  const one = /^\/api\/admin\/cards\/pools\/(\d+)$/.exec(path);
+  if (one) {
+    const id = Number(one[1]);
+    if (c.method === 'DELETE') {
+      pools = pools.filter((p) => p.id !== id);
+      return new Response(null, { status: 204, headers: { 'X-Sa7-Build': 'dev' } });
+    }
+    pools = pools.map((p) => (p.id === id ? { ...p, ...(body as Partial<Pool>) } : p));
+    return json(pools.find((p) => p.id === id));
+  }
+  if (path === '/api/admin/cards/upload') {
+    const lines = String(body.text).split('\n').filter((l) => l.trim());
+    const r: UploadResult = { committed: body.commit === true, lines: lines.length, fresh: lines.length, duplicates: { inFile: 0, existing: 0, samples: [] }, invalid: { count: 0, samples: [] }, batch: null };
+    if (body.commit) {
+      r.batch = batch(batches.length + 1, { pool: { id: body.poolId as number, name: pools.find((p) => p.id === body.poolId)?.name ?? '' }, added: lines.length, available: lines.length, label: (body.label as string | null) ?? null, fileName: body.fileName as string });
+      batches = [r.batch, ...batches];
+      pools = pools.map((p) => (p.id === body.poolId ? { ...p, available: p.available + lines.length } : p));
+      return json(r, 201);
+    }
+    return json(r);
+  }
+  if (path === '/api/admin/cards/batches') return json({ items: batches, pools });
+  const take = /^\/api\/admin\/cards\/batches\/(\d+)\/available$/.exec(path);
+  if (take) {
+    const b = batches.find((x) => x.id === Number(take[1])) as Batch;
+    const removed = b.available;
+    batches = batches.map((x) => (x.id === b.id ? { ...x, available: 0, removed: x.removed + removed } : x));
+    return json({ removed, batch: batches.find((x) => x.id === b.id) });
+  }
+  if (path === '/api/admin/cards/wins') {
+    const q = new URL(c.url, 'http://x').searchParams;
+    const offset = Number(q.get('offset') ?? 0);
+    return json({ items: wins.items.slice(offset, offset + 50), total: wins.total, offset, limit: 50 });
+  }
+  return refuse(404, 'NOT_FOUND', 'x');
+}
+
+beforeEach(() => {
+  calls = [];
+  pools = [];
+  settings = { ...DEFAULTS };
+  totals = { available: 0, reserved: 0, wonToday: 0, wonTotal: 0 };
+  batches = [];
+  wins = { items: [], total: 0 };
+  override = () => null;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const c: Call = { method: init?.method ?? 'GET', url, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined };
+      calls.push(c);
+      return override(c) ?? backend(c);
+    }),
+  );
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+async function open(path = '/admin/cards') {
+  const router = createMemoryRouter(routes, { initialEntries: [path] });
+  render(
+    <QueryClientProvider client={makeQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole('heading', { level: 1, name: 'الكروت المجانية' });
+  await screen.findByRole('switch', { name: 'تشغيل نظام الكروت المجانية' });
+  return router;
+}
+const sent = (method: string, path: string) => calls.filter((c) => c.method === method && c.url.split('?')[0] === path);
+const tabs = () => screen.getByRole('group', { name: 'أقسام الصفحة' });
+const goTo = (label: string) => fireEvent.click(within(tabs()).getByRole('button', { name: label }));
+/** A file as the browser's file picker gives it. */
+const pickFile = async (bytes: Uint8Array<ArrayBuffer> | string, name = 'cards.txt', file = new File([bytes], name, { type: 'text/plain' })) => {
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText('ملف الكروت'), { target: { files: [file] } });
+  });
+};
+const utf16be = (s: string): Uint8Array<ArrayBuffer> => {
+  const out = new Uint8Array(s.length * 2);
+  for (let i = 0; i < s.length; i++) out[i * 2 + 1] = s.charCodeAt(i);
+  return out;
+};
+const utf16le = (s: string, mark = true): Uint8Array<ArrayBuffer> => {
+  const out = new Uint8Array((mark ? 2 : 0) + s.length * 2);
+  if (mark) out.set([0xff, 0xfe]);
+  for (let i = 0; i < s.length; i++) {
+    out[(mark ? 2 : 0) + i * 2] = s.charCodeAt(i) & 0xff;
+    out[(mark ? 2 : 0) + i * 2 + 1] = s.charCodeAt(i) >> 8;
+  }
+  return out;
+};
+
+describe('the page and its place in /admin', () => {
+  it('is one of the admin pages, and its address keeps the tab', async () => {
+    expect(ADMIN_PAGES.find((p) => p.path === 'cards')).toMatchObject({ label: 'الكروت المجانية', task: 'T129' });
+    const router = await open();
+    expect(within(tabs()).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([
+      ['نظرة عامة', 'true'], ['الفئات والرفع', 'false'], ['الإعدادات', 'false'], ['سجل الفائزين', 'false'],
+    ]);
+    goTo('الإعدادات');
+    expect(router.state.location.search).toBe('?tab=settings');
+    await screen.findByRole('form', { name: 'الإعدادات العامة للكروت' });
+    goTo('نظرة عامة');
+    expect(router.state.location.search).toBe('');
+  });
+
+  it('opens on the tab its address names; an unknown one is the overview', async () => {
+    await open('/admin/cards?tab=wins');
+    expect(within(tabs()).getByRole('button', { name: 'سجل الفائزين' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('the backend down: the usual error, and nothing else on the page', async () => {
+    override = (c) => (c.url === '/api/admin/cards' ? refuse(500, 'INTERNAL', 'حدث خطأ، حاول مرة أخرى.') : null);
+    const router = createMemoryRouter(routes, { initialEntries: ['/admin/cards'] });
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('حدث خطأ، حاول مرة أخرى.', {}, { timeout: 8000 })).toBeTruthy();
+    expect(screen.queryByRole('switch')).toBeNull();
+  }, 10_000);
+});
+
+describe('the one switch', () => {
+  it('off on a new server; turned on and off as the setting cards.enabled, and the page says the ways of giving come later', async () => {
+    await open();
+    const sw = screen.getByRole('switch', { name: 'تشغيل نظام الكروت المجانية' });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('heading', { name: 'نظام الكروت المجانية: موقوف' })).toBeTruthy();
+    expect(screen.getByText(/وهو موقوف لا يظهر للمشتركين شيء، ولا يُصرف كرت/)).toBeTruthy();
+    expect(screen.getByText(/لا يُصرف كرت ولو كان الزر مفتوحاً/)).toBeTruthy();
+    fireEvent.click(sw);
+    await screen.findByRole('heading', { name: 'نظام الكروت المجانية: يعمل' });
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    expect(sent('PUT', '/api/admin/settings').map((c) => c.body)).toEqual([{ changes: { 'cards.enabled': true } }]);
+    fireEvent.click(screen.getByRole('switch'));
+    await screen.findByRole('heading', { name: 'نظام الكروت المجانية: موقوف' });
+    expect(sent('PUT', '/api/admin/settings').at(-1)?.body).toEqual({ changes: { 'cards.enabled': false } });
+  });
+
+  it('a refused save says why, and the switch stays as it was', async () => {
+    override = (c) => (c.method === 'PUT' && c.url === '/api/admin/settings' ? refuse(422, 'VALIDATION', 'تحقق من القيم المدخلة.') : null);
+    await open();
+    fireEvent.click(screen.getByRole('switch'));
+    expect((await screen.findByRole('alert')).textContent).toBe('تحقق من القيم المدخلة.');
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+  });
+});
+
+describe('نظرة عامة', () => {
+  it('the four numbers, each pool\'s stock with what is archived or empty, and the rules as they stand', async () => {
+    totals = { available: 1480, reserved: 5, wonToday: 12, wonTotal: 96 };
+    pools = [pool(1, 'عادي 200', { available: 1480, reserved: 5, won: 90 }), pool(2, 'مميز 500', { won: 6 }), pool(3, 'قديمة', { archived: true, available: 40 }), pool(4, 'منتهية', { archived: true, won: 9 })];
+    settings = { ...DEFAULTS, dailyCap: 40, repeatDays: 3, repeatBy: 'device' };
+    await open();
+    const numbers = screen.getByRole('group', { name: 'الأرقام' });
+    expect([...numbers.children].map((t) => [...t.querySelectorAll('p')].slice(0, 2).map((p) => p.textContent))).toEqual([
+      ['المتاح', '1,480'], ['محجوز لمباريات', '5'], ['المصروف اليوم', '12'], ['إجمالي المصروف', '96'],
+    ]);
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1);
+    expect(rows.map((r) => [...r.children].map((c) => c.textContent))).toEqual([
+      ['عادي 200', '1,480', '5', '90'],
+      ['مميز 500فارغة', '0', '0', '6'],
+      ['قديمةمؤرشفة', '40', '0', '0'],
+      ['منتهيةمؤرشفة', '0', '0', '9'],
+    ]);
+    expect(screen.queryByText('كل الفئات مؤرشفة: لا فئة يُسحب منها.')).toBeNull();
+    expect(screen.getByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ والكنز معاً.')).toBeTruthy();
+    expect(screen.getByText('منع التكرار: كرت واحد كل 3 أيام للجهاز فقط.')).toBeTruthy();
+  });
+
+  it('a new server: no pool, and a way to the tab where they are made', async () => {
+    const router = await open();
+    expect(screen.queryByText('كل الفئات مؤرشفة: لا فئة يُسحب منها.')).toBeNull();
+    fireEvent.click(within(screen.getByRole('region', { name: 'رصيد الفئات' })).getByRole('button', { name: 'الفئات والرفع' }));
+    expect(router.state.location.search).toBe('?tab=pools');
+    await screen.findByRole('textbox', { name: 'اسم فئة جديدة' });
+  });
+
+  it('every pool archived: nothing to draw from, and it says so', async () => {
+    pools = [pool(1, 'قديمة', { archived: true, available: 3 })];
+    await open();
+    expect(screen.getByText('كل الفئات مؤرشفة: لا فئة يُسحب منها.')).toBeTruthy();
+  });
+});
+
+describe('the words', () => {
+  it('the rules in one line each', () => {
+    expect(rulesText(DEFAULTS)).toEqual(['السقف اليومي: مفتوح، بلا حد.', 'منع التكرار: كرت واحد كل 7 أيام للجهاز أو العنوان، أيهما طابق.']);
+    expect(rulesText({ ...DEFAULTS, dailyCap: 1, repeatBlock: false })).toEqual(['السقف اليومي: كرت واحد في اليوم من ساعة الحظ والكنز معاً.', 'منع التكرار: معطَّل (يبقى كرت واحد للشخص في ساعة الحظ الواحدة).']);
+    expect(rulesText({ ...DEFAULTS, dailyCap: 2 })[0]).toBe('السقف اليومي: كرتان في اليوم من ساعة الحظ والكنز معاً.');
+    expect(rulesText({ ...DEFAULTS, dailyCap: 100 })[0]).toBe('السقف اليومي: 100 كرت في اليوم من ساعة الحظ والكنز معاً.');
+  });
+
+  it('"every N days" as Arabic counts them', () => {
+    expect([1, 2, 3, 10, 11, 30, 100, 101, 103, 111, 365].map(everyDays)).toEqual(['يوم', 'يومين', '3 أيام', '10 أيام', '11 يوماً', '30 يوماً', '100 يوم', '101 يوم', '103 أيام', '111 يوماً', '365 يوماً']);
+  });
+});
+
+describe('reading a cards file', () => {
+  it('UTF-8 with or without its mark, and UTF-16 as Windows saves "Unicode" files, with or without the mark', () => {
+    const enc = new TextEncoder();
+    expect(decodeCards(enc.encode('1111\r\n2222'))).toBe('1111\r\n2222');
+    expect(decodeCards(new Uint8Array([0xef, 0xbb, 0xbf, ...enc.encode('1111')]))).toBe('1111');
+    expect(decodeCards(utf16le('1111\r\n2222'))).toBe('1111\r\n2222');
+    expect(decodeCards(utf16le('48217730', false))).toBe('48217730');
+    expect(decodeCards(utf16le('1111\r\n2222\r\n', false))).toBe('1111\r\n2222\r\n');
+    expect(decodeCards(utf16be('48217730\n4821'))).toBe('48217730\n4821');
+    // an odd number of bytes, and a long file: only its start is looked at
+    expect(decodeCards(utf16le('1234567', false).subarray(0, 13))).toBe(new TextDecoder('utf-16le').decode(utf16le('1234567', false).subarray(0, 13)));
+    expect(decodeCards(utf16le(Array.from({ length: 500 }, (_, i) => `C${i}`).join('\n'), false)).split('\n')).toHaveLength(500);
+    // UTF-8 with an empty byte in it is still UTF-8, and so is a cards file that happens to start with digits
+    expect(decodeCards(enc.encode('1111\u00002222\n3333'))).toBe('1111\u00002222\n3333');
+    expect(decodeCards(new Uint8Array([0x31, 0, 0x32, 0x33, 0x34, 0x35]))).toBe('1\u00002345');
+    // two empty bytes on one side at the start, then none: the whole start is looked at, not its first letters
+    expect(decodeCards(new Uint8Array([0x31, 0, 0x32, 0, 0x33, 0x34, 0x35, 0x36]))).toBe('1\u00002\u00003456');
+    expect(decodeCards(new Uint8Array([0, 0x31, 0, 0x32, 0x33, 0x34, 0x35, 0x36]))).toBe('\u00001\u000023456');
+    // fewer than four bytes are too few to tell
+    expect(decodeCards(new Uint8Array([0x37, 0]))).toBe('7\u0000');
+    expect(decodeCards(new Uint8Array([0, 0x31, 0x32, 0, 0x33, 0]))).toBe('\u000012\u00003\u0000');
+    expect(decodeCards(new Uint8Array([0xfe, 0xff, 0, 0x37, 0, 0x37, 0, 0x0a, 0, 0x38]))).toBe('77\n8');
+    // an empty file, and one byte
+    expect(decodeCards(new Uint8Array([]))).toBe('');
+    expect(decodeCards(enc.encode('7'))).toBe('7');
+  });
+
+  it('what is sent stays below nginx\'s own limit (client_max_body_size 1m), with room', () => {
+    expect(BODY_MAX_BYTES).toBeGreaterThan(1_000_000);
+    expect(BODY_MAX_BYTES).toBeLessThanOrEqual(1024 * 1024 - 8 * 1024);
+    expect(bodyBytes({ text: 'كرت' })).toBe(new TextEncoder().encode('{"text":"كرت"}').length);
+  });
+
+  it('sends one kind of line ending: the request is smaller, the lines are the same', () => {
+    expect(sendable('a\r\nb\rc\nd\r\n\r\ne')).toBe('a\nb\nc\nd\n\ne');
+    expect(sendable('a\r\nb').split('\n')).toHaveLength(2);
+  });
+});
+
+describe('الفئات', () => {
+  it('a pool is made, named again, archived and brought back', async () => {
+    await open('/admin/cards?tab=pools');
+    fireEvent.change(screen.getByRole('textbox', { name: 'اسم فئة جديدة' }), { target: { value: 'عادي 200' } });
+    fireEvent.click(screen.getByRole('button', { name: 'أنشئ الفئة' }));
+    const item = await screen.findByRole('listitem', { name: 'عادي 200' });
+    expect(sent('POST', '/api/admin/cards/pools').map((c) => c.body)).toEqual([{ name: 'عادي 200' }]);
+    expect((screen.getByRole('textbox', { name: 'اسم فئة جديدة' }) as HTMLInputElement).value).toBe('');
+
+    fireEvent.click(within(item).getByRole('button', { name: 'تسمية' }));
+    fireEvent.change(within(item).getByRole('textbox', { name: 'الاسم الجديد للفئة عادي 200' }), { target: { value: 'عادي 250' } });
+    fireEvent.click(within(item).getByRole('button', { name: 'حفظ الاسم' }));
+    const renamed = await screen.findByRole('listitem', { name: 'عادي 250' });
+    expect(sent('PUT', '/api/admin/cards/pools/1').map((c) => c.body)).toEqual([{ name: 'عادي 250' }]);
+
+    fireEvent.click(within(renamed).getByRole('button', { name: 'أرشفة' }));
+    await within(renamed).findByText('مؤرشفة: لا يُرفع إليها ولا يُسحب منها، وكروتها باقية.');
+    fireEvent.click(within(renamed).getByRole('button', { name: 'إعادة من الأرشيف' }));
+    await waitFor(() => expect(within(renamed).queryByText(/مؤرشفة/)).toBeNull());
+    expect(sent('PUT', '/api/admin/cards/pools/1').slice(1).map((c) => c.body)).toEqual([{ archived: true }, { archived: false }]);
+  });
+
+  it('an empty name sends nothing; a name refused by the backend says why', async () => {
+    override = (c) => (c.method === 'POST' && c.url === '/api/admin/cards/pools' ? refuse(422, 'VALIDATION', 'توجد فئة بهذا الاسم.', { name: 'another pool has this name' }) : null);
+    await open('/admin/cards?tab=pools');
+    const add = screen.getByRole('button', { name: 'أنشئ الفئة' }) as HTMLButtonElement;
+    fireEvent.change(screen.getByRole('textbox', { name: 'اسم فئة جديدة' }), { target: { value: '   ' } });
+    expect(add.disabled).toBe(true);
+    // Enter in the box sends the form even while its button is off
+    fireEvent.submit(screen.getByRole('textbox', { name: 'اسم فئة جديدة' }).closest('form') as HTMLFormElement);
+    await act(async () => {});
+    expect(sent('POST', '/api/admin/cards/pools')).toEqual([]);
+    fireEvent.change(screen.getByRole('textbox', { name: 'اسم فئة جديدة' }), { target: { value: 'مكرر' } });
+    fireEvent.click(add);
+    expect((await screen.findByRole('alert')).textContent).toBe('توجد فئة بهذا الاسم.');
+    expect(sent('POST', '/api/admin/cards/pools').map((c) => c.body)).toEqual([{ name: 'مكرر' }]);
+  });
+
+  it('moved up and down: every pool is sent, in the new order', async () => {
+    pools = [pool(1, 'أ'), pool(2, 'ب'), pool(3, 'ج', { archived: true })];
+    await open('/admin/cards?tab=pools');
+    const list = screen.getByRole('list', { name: 'الفئات' });
+    expect((within(list).getByRole('button', { name: 'رفع الفئة أ في الترتيب' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(list).getByRole('button', { name: 'إنزال الفئة ج في الترتيب' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(list).getByRole('button', { name: 'إنزال الفئة أ في الترتيب' }));
+    await waitFor(() => expect(within(list).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))).toEqual(['ب', 'أ', 'ج']));
+    expect(sent('PUT', '/api/admin/cards/pools/order').map((c) => c.body)).toEqual([{ ids: [2, 1, 3] }]);
+    fireEvent.click(within(list).getByRole('button', { name: 'رفع الفئة ج في الترتيب' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/cards/pools/order').at(-1)?.body).toEqual({ ids: [2, 3, 1] }));
+  });
+
+  it('only a pool with no card shows "حذف"; a refusal from the backend is shown', async () => {
+    pools = [pool(1, 'فيها', { available: 3 }), pool(2, 'فارغة'), pool(3, 'صُرفت كلها', { won: 4 }), pool(4, 'محجوزة', { reserved: 1 })];
+    override = (c) => (c.method === 'DELETE' && c.url === '/api/admin/cards/pools/2' ? refuse(409, 'CONFLICT', 'رُفعت إلى هذه الفئة كروت من قبل: أرشفها بدل حذفها.') : null);
+    await open('/admin/cards?tab=pools');
+    for (const name of ['فيها', 'صُرفت كلها', 'محجوزة']) expect(within(screen.getByRole('listitem', { name })).queryByRole('button', { name: 'حذف' }), name).toBeNull();
+    fireEvent.click(within(screen.getByRole('listitem', { name: 'فارغة' })).getByRole('button', { name: 'حذف' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('رُفعت إلى هذه الفئة كروت من قبل: أرشفها بدل حذفها.');
+  });
+});
+
+describe('رفع كروت', () => {
+  it('no pool open: it asks for one first, and offers no file', async () => {
+    pools = [pool(1, 'قديمة', { archived: true })];
+    await open('/admin/cards?tab=pools');
+    expect(screen.getByText('أنشئ فئة أولاً (أو أعد واحدة من الأرشيف)، ثم ارفع إليها.')).toBeTruthy();
+    expect(screen.queryByLabelText('ملف الكروت')).toBeNull();
+  });
+
+  it('one pool: the file is looked at at once, shown, then added with its description, and the box is ready for the next', async () => {
+    pools = [pool(1, 'عادي 200')];
+    await open('/admin/cards?tab=pools');
+    expect(screen.queryByRole('option', { name: 'اختر الفئة' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('وصف الدفعة (اختياري)'), { target: { value: 'كرت 200 ريال' } });
+    // as the Windows notepad saves "Unicode": UTF-16 with its mark and CRLF
+    await pickFile(utf16le('1111\r\n2222\r\n3333\r\n'), 'ديسمبر.txt');
+    const found = await screen.findByRole('status', { name: 'نتيجة فحص الملف' });
+    expect(sent('POST', '/api/admin/cards/upload').map((c) => c.body)).toEqual([{ poolId: 1, text: '1111\n2222\n3333\n', fileName: 'ديسمبر.txt', label: 'كرت 200 ريال', commit: false }]);
+    expect(found.textContent).toContain('جديد 3');
+    expect(found.textContent).toContain('(من 3 أسطر)');
+    fireEvent.click(screen.getByRole('button', { name: 'أضف 3 كروت إلى «عادي 200»' }));
+    expect((await screen.findByText('أُضيف 3 كروت إلى «عادي 200».')).getAttribute('role')).toBe('status');
+    expect(sent('POST', '/api/admin/cards/upload').at(-1)?.body).toEqual({ poolId: 1, text: '1111\n2222\n3333\n', fileName: 'ديسمبر.txt', label: 'كرت 200 ريال', commit: true });
+    expect((screen.getByLabelText('ملف الكروت') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('وصف الدفعة (اختياري)') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByRole('status', { name: 'نتيجة فحص الملف' })).toBeNull();
+    // the stock and the uploads follow
+    await within(screen.getByRole('listitem', { name: 'عادي 200' })).findByText(/متاح 3 ·/);
+    const log = within(screen.getByRole('region', { name: 'سجل الدفعات' })).getByRole('table');
+    expect(within(log).getAllByRole('row')[1]?.textContent).toContain('كرت 200 ريال');
+  });
+
+  it('two pools: nothing is sent until one is chosen; another pool looks again', async () => {
+    pools = [pool(1, 'عادي 200'), pool(2, 'مميز 500')];
+    await open('/admin/cards?tab=pools');
+    await pickFile('48217730\n');
+    expect(screen.getByText('اختر الفئة ليُفحص الملف.')).toBeTruthy();
+    expect(sent('POST', '/api/admin/cards/upload')).toEqual([]);
+    fireEvent.change(screen.getByLabelText('الفئة'), { target: { value: '2' } });
+    await screen.findByRole('button', { name: 'أضف كرتاً واحداً إلى «مميز 500»' });
+    fireEvent.change(screen.getByLabelText('الفئة'), { target: { value: '1' } });
+    await screen.findByRole('button', { name: 'أضف كرتاً واحداً إلى «عادي 200»' });
+    expect(sent('POST', '/api/admin/cards/upload').map((c) => (c.body as { poolId: number }).poolId)).toEqual([2, 1]);
+  });
+
+  it('a description of spaces is none; once saved, the file is gone: another pool sends nothing again', async () => {
+    pools = [pool(1, 'عادي 200'), pool(2, 'مميز 500')];
+    await open('/admin/cards?tab=pools');
+    fireEvent.change(screen.getByLabelText('وصف الدفعة (اختياري)'), { target: { value: '   ' } });
+    fireEvent.change(screen.getByLabelText('الفئة'), { target: { value: '2' } });
+    await pickFile('48217730\n');
+    fireEvent.click(await screen.findByRole('button', { name: 'أضف كرتاً واحداً إلى «مميز 500»' }));
+    await screen.findByText('أُضيف كرت واحد إلى «مميز 500».');
+    expect(sent('POST', '/api/admin/cards/upload').map((c) => (c.body as { label: unknown; commit: boolean }))).toEqual([
+      expect.objectContaining({ label: null, commit: false }), expect.objectContaining({ label: null, commit: true }),
+    ]);
+    fireEvent.change(screen.getByLabelText('الفئة'), { target: { value: '1' } });
+    await act(async () => {});
+    expect(sent('POST', '/api/admin/cards/upload')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /^أضف/ })).toBeNull();
+  });
+
+  it('two new cards: «أضف كرتين»; what was there before and what is not a card are shown with where they are', async () => {
+    pools = [pool(1, 'عادي 200')];
+    override = (c) =>
+      c.url === '/api/admin/cards/upload'
+        ? json({ committed: false, lines: 6, fresh: 2, duplicates: { inFile: 1, existing: 12, samples: ['11110000', '11110001'] }, invalid: { count: 1, samples: [{ line: 5, text: 'user pass' }] }, batch: null } satisfies UploadResult)
+        : null;
+    await open('/admin/cards?tab=pools');
+    await pickFile('x\n');
+    const found = await screen.findByRole('status', { name: 'نتيجة فحص الملف' });
+    expect(found.textContent).toContain('جديد 2 · مكرر داخل الملف 1 · رُفع من قبل 12 · غير صالح 1');
+    expect(found.textContent).toContain('رُفعت من قبل، ولن تُضاف (أول 2): 11110000، 11110001');
+    expect(within(found).getByText('11110000').getAttribute('dir')).toBe('ltr');
+    expect(within(found).getByRole('listitem').textContent).toBe('السطر 5: user pass');
+    expect(screen.getByRole('button', { name: 'أضف كرتين إلى «عادي 200»' })).toBeTruthy();
+  });
+
+  it('nothing new: no button, and why', async () => {
+    pools = [pool(1, 'عادي 200')];
+    override = (c) => (c.url === '/api/admin/cards/upload' ? json({ committed: false, lines: 1, fresh: 0, duplicates: { inFile: 0, existing: 1, samples: ['48217730'] }, invalid: { count: 0, samples: [] }, batch: null }) : null);
+    await open('/admin/cards?tab=pools');
+    await pickFile('48217730\n');
+    await screen.findByText('لا كرت جديداً في هذا الملف: لا شيء يُضاف.');
+    expect(screen.getByRole('status', { name: 'نتيجة فحص الملف' }).textContent).toContain('رُفعت من قبل، ولن تُضاف: 48217730');
+    expect(screen.getByRole('status', { name: 'نتيجة فحص الملف' }).textContent).toContain('(من سطر واحد)');
+    expect(screen.queryByRole('button', { name: /^أضف/ })).toBeNull();
+  });
+
+  it('too large for one upload: said before anything is sent, whatever the file\'s encoding', async () => {
+    pools = [pool(1, 'عادي 200')];
+    await open('/admin/cards?tab=pools');
+    // 22,000 cards of 48 characters as UTF-8: about 1.1 MB once its line endings are made one
+    const big = Array.from({ length: 22_000 }, (_, i) => `${String(i).padStart(8, '0')}${'k'.repeat(40)}`).join('\r\n');
+    await pickFile(big);
+    expect((await screen.findByRole('alert')).textContent).toBe('الملف أكبر مما يُرفع مرة واحدة: حتى 20,000 كرت ونحو 1 ميجابايت. قسّمه إلى ملفين.');
+    expect(sent('POST', '/api/admin/cards/upload')).toEqual([]);
+    // a file larger than any cards file is not even read
+    const huge = new File([new Uint8Array(FILE_READ_MAX + 1)], 'huge.txt');
+    const read = vi.spyOn(huge, 'arrayBuffer');
+    await pickFile('', 'huge.txt', huge);
+    expect(read).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain('قسّمه إلى ملفين');
+    expect(sent('POST', '/api/admin/cards/upload')).toEqual([]);
+  });
+
+  it('the same 20,000 cards saved by Windows as "Unicode": over 1 MB on the disk, half that once read, and sent', async () => {
+    pools = [pool(1, 'عادي 200')];
+    await open('/admin/cards?tab=pools');
+    const text = Array.from({ length: 20_000 }, (_, i) => `NGX${String(i).padStart(21, '0')}`).join('\r\n');
+    const bytes = utf16le(text);
+    expect(bytes.length).toBeGreaterThan(1_000_000);
+    await pickFile(bytes);
+    await screen.findByRole('status', { name: 'نتيجة فحص الملف' });
+    const body = sent('POST', '/api/admin/cards/upload')[0]?.body as { text: string };
+    expect(body.text.split('\n')).toHaveLength(20_000);
+    expect(new TextEncoder().encode(JSON.stringify(body)).length).toBeLessThan(BODY_MAX_BYTES);
+  });
+
+  it('the backend\'s refusals in the owner\'s words: too large (nginx\'s own page), no card, an archived pool', async () => {
+    pools = [pool(1, 'عادي 200')];
+    let answer: Response = new Response('<html>413 Request Entity Too Large</html>', { status: 413 });
+    override = (c) => (c.url === '/api/admin/cards/upload' ? answer : null);
+    await open('/admin/cards?tab=pools');
+    await pickFile('1111\n');
+    expect((await screen.findByRole('alert')).textContent).toContain('الملف أكبر مما يُرفع مرة واحدة');
+    answer = refuse(422, 'VALIDATION', 'تحقق من القيم المدخلة.', { text: 'no card: one card on each line' });
+    await pickFile('   \n');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('لا كرت في هذا الملف. اكتب كل كرت في سطر.'));
+    answer = refuse(422, 'VALIDATION', 'هذه الفئة مؤرشفة: أعدها أولاً أو اختر غيرها.', { poolId: 'archived' });
+    await pickFile('2222\n');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('هذه الفئة مؤرشفة: أعدها أولاً أو اختر غيرها.'));
+  });
+});
+
+describe('on a phone', () => {
+  it('every table scrolls inside its own box, which holds the labels kept for screen readers (Chrome at 390px)', async () => {
+    pools = [pool(1, 'عادي 200', { available: 3 })];
+    batches = [batch(1)];
+    wins = { items: [win(1)], total: 1 };
+    for (const tab of ['', '?tab=pools', '?tab=wins']) {
+      const { unmount } = render(<div />);
+      unmount();
+      document.body.innerHTML = '';
+      await open(`/admin/cards${tab}`);
+      await screen.findByRole('table');
+      const boxes = [...document.querySelectorAll('.overflow-x-auto')].filter((e) => e.querySelector('table'));
+      expect(boxes.length, tab).toBeGreaterThan(0);
+      for (const box of boxes) expect(box.classList.contains('relative'), tab).toBe(true);
+    }
+  });
+});
+
+describe('سجل الدفعات', () => {
+  it('each upload with where its cards stand; the free ones of a wrong upload are taken back after a question', async () => {
+    pools = [pool(1, 'عادي 200', { available: 3 })];
+    batches = [batch(2, { label: 'الخاطئة', available: 3, won: 1, added: 4 }), batch(1, { available: 0, won: 3 }), batch(3, { pool: null, roundId: 7, available: 2, fileName: null, createdBy: null })];
+    await open('/admin/cards?tab=pools');
+    const log = within(await screen.findByRole('region', { name: 'سجل الدفعات' })).getByRole('table');
+    const rows = within(log).getAllByRole('row').slice(1);
+    expect(rows[0]?.textContent).toContain('الخاطئة');
+    expect(rows[0]?.textContent).toContain('متاح 3 · مصروف 1');
+    expect(rows[2]?.textContent).toContain('كروت خاصة بمباراة');
+    // nothing to take back from a batch with no free card, nor from a match's own cards
+    expect(within(rows[1] as HTMLElement).queryByRole('button')).toBeNull();
+    expect(within(rows[2] as HTMLElement).queryByRole('button')).toBeNull();
+    fireEvent.click(within(rows[0] as HTMLElement).getByRole('button', { name: /^استرداد المتاح من دفعة/ }));
+    expect(within(rows[0] as HTMLElement).getByText(/الكروت التي لم تُصرف من هذه الدفعة \(3\) تُحذف/)).toBeTruthy();
+    expect(sent('DELETE', '/api/admin/cards/batches/2/available')).toEqual([]);
+    fireEvent.click(within(rows[0] as HTMLElement).getByRole('button', { name: 'نعم، استردّها' }));
+    await waitFor(() => expect(within(log).getAllByRole('row')[1]?.textContent).toContain('استُردّ 3'));
+    expect(sent('DELETE', '/api/admin/cards/batches/2/available')).toHaveLength(1);
+  });
+});
+
+describe('الإعدادات', () => {
+  it('the defaults as they are; only what changed is sent; saved and shown in the overview', async () => {
+    await open('/admin/cards?tab=settings');
+    const form = screen.getByRole('form', { name: 'الإعدادات العامة للكروت' });
+    expect((within(form).getByRole('radio', { name: 'مفتوح، بلا سقف' }) as HTMLInputElement).checked).toBe(true);
+    expect((within(form).getByRole('checkbox', { name: 'منع التكرار مفعّل' }) as HTMLInputElement).checked).toBe(true);
+    expect((within(form).getByRole('textbox', { name: 'كرت واحد كل' }) as HTMLInputElement).value).toBe('7');
+    expect((within(form).getByRole('radio', { name: /^الجهاز أو العنوان، أيهما طابق/ }) as HTMLInputElement).checked).toBe(true);
+    const save = within(form).getByRole('button', { name: 'حفظ الإعدادات' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+
+    fireEvent.click(within(form).getByRole('radio', { name: 'لا يُصرف في اليوم أكثر من' }));
+    fireEvent.change(within(form).getByRole('textbox', { name: 'السقف اليومي بعدد الكروت' }), { target: { value: '40' } });
+    fireEvent.change(within(form).getByRole('textbox', { name: 'كرت واحد كل' }), { target: { value: '3' } });
+    fireEvent.click(within(form).getByRole('radio', { name: /^الجهاز فقط/ }));
+    fireEvent.click(save);
+    await screen.findByText('حُفظت، وتسري من السحب التالي.');
+    expect(sent('PUT', '/api/admin/settings').map((c) => c.body)).toEqual([{ changes: { 'cards.daily_cap': 40, 'cards.repeat_days': 3, 'cards.repeat_by': 'device' } }]);
+    goTo('نظرة عامة');
+    await screen.findByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ والكنز معاً.');
+    expect(screen.getByText('منع التكرار: كرت واحد كل 3 أيام للجهاز فقط.')).toBeTruthy();
+  });
+
+  it('back to no cap sends 0; the rule turned off sends only that, and a day count left wrong does not stop it', async () => {
+    settings = { ...DEFAULTS, dailyCap: 25 };
+    await open('/admin/cards?tab=settings');
+    const form = screen.getByRole('form', { name: 'الإعدادات العامة للكروت' });
+    expect((within(form).getByRole('textbox', { name: 'السقف اليومي بعدد الكروت' }) as HTMLInputElement).value).toBe('25');
+    expect((within(form).getByRole('radio', { name: 'لا يُصرف في اليوم أكثر من' }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(form).getByRole('radio', { name: 'مفتوح، بلا سقف' }));
+    fireEvent.change(within(form).getByRole('textbox', { name: 'كرت واحد كل' }), { target: { value: 'أسبوع' } });
+    expect((within(form).getByRole('button', { name: 'حفظ الإعدادات' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'منع التكرار مفعّل' }));
+    expect(within(form).getByText('وهو معطَّل يبقى حد واحد: كرت للشخص في ساعة الحظ الواحدة.')).toBeTruthy();
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ الإعدادات' }));
+    await screen.findByText('حُفظت، وتسري من السحب التالي.');
+    expect(sent('PUT', '/api/admin/settings').map((c) => c.body)).toEqual([{ changes: { 'cards.daily_cap': 0, 'cards.repeat_block': false } }]);
+  });
+
+  it('numbers out of range are said beside their field and nothing is sent', async () => {
+    await open('/admin/cards?tab=settings');
+    const form = screen.getByRole('form', { name: 'الإعدادات العامة للكروت' });
+    fireEvent.click(within(form).getByRole('radio', { name: 'لا يُصرف في اليوم أكثر من' }));
+    for (const [cap, wrong] of [['0', true], ['100001', true], ['2.5', true], ['-3', true], ['100000', false], ['1', false]] as const) {
+      fireEvent.change(within(form).getByRole('textbox', { name: 'السقف اليومي بعدد الكروت' }), { target: { value: cap } });
+      expect(within(form).queryByText('عدد صحيح من 1 إلى 100,000.') !== null, cap).toBe(wrong);
+    }
+    for (const [days, wrong] of [['0', true], ['366', true], ['365', false], ['1', false]] as const) {
+      fireEvent.change(within(form).getByRole('textbox', { name: 'كرت واحد كل' }), { target: { value: days } });
+      expect(within(form).queryByText('عدد صحيح من 1 إلى 365.') !== null, days).toBe(wrong);
+    }
+    expect(sent('PUT', '/api/admin/settings')).toEqual([]);
+  });
+
+  it('a value the backend refuses is said beside its field', async () => {
+    override = (c) => (c.method === 'PUT' && c.url === '/api/admin/settings' ? refuse(422, 'VALIDATION', 'تحقق من القيم المدخلة.', { 'cards.repeat_days': 'a whole number from 1 to 365' }) : null);
+    await open('/admin/cards?tab=settings');
+    const form = screen.getByRole('form', { name: 'الإعدادات العامة للكروت' });
+    fireEvent.change(within(form).getByRole('textbox', { name: 'كرت واحد كل' }), { target: { value: '30' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ الإعدادات' }));
+    expect((await within(form).findByRole('alert')).textContent).toBe('القيمة مرفوضة: a whole number from 1 to 365');
+  });
+});
+
+describe('سجل الفائزين', () => {
+  it('every winner: the card left to right with its copy button, the pool, the way, the time, the address and the device', async () => {
+    pools = [pool(1, 'عادي 200')];
+    wins = { items: [win(1), win(2, { method: 'prediction', pool: null, roundId: 7, device: 'ios', deviceTag: null, ip: '10.9.12.3' })], total: 2 };
+    await open('/admin/cards?tab=wins');
+    const table = await screen.findByRole('table');
+    expect(screen.getByText('المصروف: 2')).toBeTruthy();
+    const [first, second] = within(table).getAllByRole('row').slice(1) as HTMLElement[];
+    expect([...(first as HTMLElement).children].map((c) => c.textContent)).toEqual(['48217731 نسخ', 'عادي 200', 'ساعة الحظ', expect.stringMatching(/7 ديسمبر/), '10.9.67.3', 'أندرويدQk3xZ_']);
+    expect([...(second as HTMLElement).children].map((c) => c.textContent).slice(1, 3)).toEqual(['خاص بمباراة', 'توقّع المباراة']);
+    expect(within(first as HTMLElement).getByText('48217731').getAttribute('dir')).toBe('ltr');
+    expect(within(first as HTMLElement).getByText('10.9.67.3').getAttribute('dir')).toBe('ltr');
+    // the time on the Yemen clock
+    expect((first as HTMLElement).children[3]?.textContent).toMatch(/5:59/);
+  });
+
+  it('"نسخ" copies the card on plain http (the old way), and says so', async () => {
+    wins = { items: [win(1)], total: 1 };
+    const exec = vi.fn(() => true);
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: exec });
+    await open('/admin/cards?tab=wins');
+    fireEvent.click(await screen.findByRole('button', { name: 'نسخ الكرت 48217731' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'نسخ الكرت 48217731' }).textContent).toBe('نُسخ ✓'));
+    expect(exec).toHaveBeenCalledWith('copy');
+  });
+
+  it('the filters are in the address and in the request; "كل السجل" clears them', async () => {
+    pools = [pool(1, 'عادي 200'), pool(2, 'مميز 500')];
+    wins = { items: [win(1)], total: 1 };
+    const router = await open('/admin/cards?tab=wins');
+    await screen.findByRole('table');
+    const lastQuery = () => Object.fromEntries(new URL(sent('GET', '/api/admin/cards/wins').at(-1)?.url ?? '', 'http://x').searchParams);
+    expect(lastQuery()).toEqual({ offset: '0', limit: '50' });
+    fireEvent.change(screen.getByLabelText('اليوم'), { target: { value: '2026-12-07' } });
+    fireEvent.change(screen.getByLabelText('الطريقة'), { target: { value: 'treasure' } });
+    fireEvent.change(screen.getByLabelText('الفئة'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('العنوان (IP)'), { target: { value: ' 10.9.67.3 ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'بحث بالعنوان' }));
+    await waitFor(() => expect(lastQuery()).toEqual({ day: '2026-12-07', method: 'treasure', pool: '2', ip: '10.9.67.3', offset: '0', limit: '50' }));
+    expect(new URLSearchParams(router.state.location.search).get('ip')).toBe('10.9.67.3');
+    expect(screen.getByText('يطابق التصفية: 1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'كل السجل' }));
+    await waitFor(() => expect(lastQuery()).toEqual({ offset: '0', limit: '50' }));
+    expect(router.state.location.search).toBe('?tab=wins');
+    expect((screen.getByLabelText('العنوان (IP)') as HTMLInputElement).value).toBe('');
+  });
+
+  it('the address alone is a filter too', async () => {
+    wins = { items: [win(1)], total: 1 };
+    await open('/admin/cards?tab=wins&ip=10.9.67.3');
+    await screen.findByText('يطابق التصفية: 1');
+    expect((screen.getByLabelText('العنوان (IP)') as HTMLInputElement).value).toBe('10.9.67.3');
+    expect(screen.getByRole('button', { name: 'كل السجل' })).toBeTruthy();
+  });
+
+  it('a page at a time, newest first; a new filter starts again from the first page', async () => {
+    wins = { items: Array.from({ length: 120 }, (_, i) => win(i + 1)), total: 120 };
+    const router = await open('/admin/cards?tab=wins');
+    await screen.findByText('المصروف: 120 · المعروض 1 إلى 50');
+    const newer = screen.getByRole('button', { name: 'الأحدث' }) as HTMLButtonElement;
+    expect(newer.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'الأقدم' }));
+    await screen.findByText('المصروف: 120 · المعروض 51 إلى 100');
+    fireEvent.click(screen.getByRole('button', { name: 'الأقدم' }));
+    await screen.findByText('المصروف: 120 · المعروض 101 إلى 120');
+    expect((screen.getByRole('button', { name: 'الأقدم' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(new URLSearchParams(router.state.location.search).get('offset')).toBe('100');
+    fireEvent.change(screen.getByLabelText('الطريقة'), { target: { value: 'lucky' } });
+    await waitFor(() => expect(new URLSearchParams(router.state.location.search).get('offset')).toBeNull());
+  });
+
+  it('empty: nothing given yet, or nothing that matches', async () => {
+    await open('/admin/cards?tab=wins');
+    await screen.findByText('لم يُصرف أي كرت بعد.');
+    fireEvent.change(screen.getByLabelText('الطريقة'), { target: { value: 'lucky' } });
+    await screen.findByText('لا فائز يطابق هذه التصفية.');
+  });
+
+  it('an address the backend refuses: said in words, not as a broken page', async () => {
+    override = (c) => (c.url.startsWith('/api/admin/cards/wins?') && c.url.includes('ip=') ? refuse(422, 'VALIDATION', 'تحقق من القيم المدخلة.', { ip: 'an address' }) : null);
+    await open('/admin/cards?tab=wins');
+    fireEvent.change(screen.getByLabelText('العنوان (IP)'), { target: { value: 'خطأ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'بحث بالعنوان' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('قيمة في التصفية غير صالحة (العنوان يُكتب أرقاماً ونقاطاً).');
+  });
+});
+
+describe('أين هذا الكرت؟', () => {
+  const info: CardInfo = { code: '48217731', status: 'won', pool: { id: 1, name: 'عادي 200' }, roundId: null, batch: { id: 4, label: 'دفعة ديسمبر', fileName: 'cards.txt', createdAt: S - 86_400 }, win: win(1) };
+
+  it('the number goes in the body, never in the address; its pool, upload and winner are shown', async () => {
+    override = (c) => (c.url === '/api/admin/cards/find' ? json(info) : null);
+    await open('/admin/cards?tab=wins');
+    fireEvent.change(screen.getByRole('textbox', { name: 'رقم الكرت' }), { target: { value: ' 48217731 ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ابحث' }));
+    const dl = await screen.findByLabelText('حالة الكرت');
+    expect(sent('POST', '/api/admin/cards/find')).toEqual([{ method: 'POST', url: '/api/admin/cards/find', body: { code: '48217731' } }]);
+    expect(calls.some((c) => c.url.includes('48217731'))).toBe(false);
+    expect(dl.textContent).toContain('مصروف');
+    expect(dl.textContent).toContain('دفعة ديسمبر');
+    expect(dl.textContent).toContain('ساعة الحظ');
+    expect(dl.textContent).toContain('10.9.67.3');
+  });
+
+  it('a card never uploaded, and text that is not a card, each in its own words', async () => {
+    let answer = refuse(404, 'NOT_FOUND', 'هذا الكرت لم يُرفع إلى البوابة.');
+    override = (c) => (c.url === '/api/admin/cards/find' ? answer : null);
+    await open('/admin/cards?tab=wins');
+    const box = screen.getByRole('textbox', { name: 'رقم الكرت' });
+    expect(box.getAttribute('dir')).toBe('ltr');
+    fireEvent.change(box, { target: { value: 'NOPE-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ابحث' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('هذا الكرت لم يُرفع إلى البوابة.');
+    answer = refuse(422, 'VALIDATION', 'تحقق من القيم المدخلة.', { code: 'a card as it was uploaded' });
+    fireEvent.change(box, { target: { value: 'a b' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ابحث' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('هذا ليس رقم كرت: 3 إلى 64 حرفاً لاتينياً أو رقماً، بلا مسافة.'));
+  });
+});

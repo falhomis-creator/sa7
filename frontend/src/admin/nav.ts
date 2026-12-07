@@ -1,6 +1,6 @@
 // T068 — The admin pages of Phase 5 (US3). Later stories add their own (channels T079,
 // announcements T094, requests T095, reports T096, matches T101, picks T106, statistics T113, NAS
-// folders ق-02, downloads ق-01, stale content ق-09): one line here and one route in AdminApp.tsx. The permission to
+// folders ق-02, downloads ق-01, stale content ق-09, free cards ق-11): one line here and one route in AdminApp.tsx. The permission to
 // download is on the tab, the section and the title (T109), the general speed on "الحماية
 // والسرعة" (T110); who downloads, and a speed for one subscriber, are on "التحميل" (ق-01).
 
@@ -30,6 +30,8 @@ export const ADMIN_PAGES: readonly AdminPage[] = [
   { path: 'announcements', label: 'الإعلانات', about: 'العروض والأخبار وإعلانات الصيانة أعلى صفحات المشتركين، بمواعيدها وترتيبها.', task: 'T094' },
   { path: 'requests', label: 'الطلبات', about: 'ما طلبه المشتركون من أفلام ومسلسلات، الأكثر طلباً أولاً، وربطها بالعمل حين يتوفر.', task: 'T095' },
   { path: 'matches', label: 'المباريات', about: 'كارت مباريات اليوم: البطولات، القنوات الناقلة، الأسماء العربية، والمباريات اليدوية.', task: 'T101' },
+  // decision ق-11: the network cards the portal gives away (T129.2 on; the three ways of giving them come with T129.3 to T129.5)
+  { path: 'cards', label: 'الكروت المجانية', about: 'كروت الشبكة التي توزّعها البوابة على المشتركين: الفئات ورصيدها، رفع الكروت، السقف اليومي ومنع التكرار، وسجل الفائزين.', task: 'T129' },
   { path: 'picks', label: 'المختارات', about: 'أعمال ترشّحها بنفسك ليقترحها «اقترح لي سهرة»، ولو بلا تقييم كالأعمال المحلية واليمنية.', task: 'T106' },
   { path: 'genres', label: 'التصنيفات', about: 'الاسم الذي يراه المشترك لكل تصنيف، وأيها خيار في «اقترح لي سهرة».', task: 'T107' },
   { path: 'reports', label: 'البلاغات', about: 'مشكلات أبلغ عنها المشتركون مجمّعة بالعمل، الإخفاء المؤقت، وتصحيح شارة اللغة.', task: 'T096' },

@@ -19,6 +19,7 @@ import { ADMIN_PAGES, type AdminPage } from './nav';
 import { countFor, HeaderAlerts, ME_EVERY_MS, NavCount, OverviewAlerts, titleWith } from './Alerts';
 import Announcements from './Announcements';
 import Blocked from './Blocked';
+import Cards from './Cards';
 import Channels from './Channels';
 import Dashboard from './Dashboard';
 import Downloads from './Downloads';
@@ -43,7 +44,7 @@ const BUILT: Record<string, (me: AdminMe) => ReactNode> = {
     </div>
   ),
   downloads: () => <Downloads />,
-  sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, 'nas-folders': () => <NasFolders />, stale: () => <Stale />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
+  sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, 'nas-folders': () => <NasFolders />, stale: () => <Stale />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, cards: () => <Cards />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
 };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
