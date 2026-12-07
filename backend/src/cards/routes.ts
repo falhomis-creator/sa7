@@ -5,7 +5,8 @@
 //                                 person's card when there is one
 //   POST /api/cards/lucky/draw    { deviceId } -> 201 { result: { ok: true, card }, state }
 //                                              or 200 { result: { ok: false, reason, ... }, state }
-//   GET  /api/cards/treasure      T129.4: hidden, or what the phone counts (pages, seconds)
+//   GET  /api/cards/treasure      T129.4: hidden, or the watching asked (seconds), the owner's text,
+//                                 and T130.1: whether this person is left out for downloading
 //   POST /api/cards/treasure/roll { deviceId } -> { box: false } or { box: true, ticket, expiresAt }
 //   POST /api/cards/treasure/open { deviceId, ticket } -> 201 { result: { ok: true, card } }
 //                                              or 200 { result: { ok: false, reason, ... } }
@@ -37,7 +38,7 @@ import type { Person } from './claim.js';
 import { luckyDraw, luckyState } from './lucky.js';
 import { markSeen, myCards } from './mine.js';
 import { predict, predictLook } from './predict.js';
-import { TreasureDesk, treasureLook } from './treasure.js';
+import { TreasureDesk } from './treasure.js';
 
 export const DEVICE_HEADER = 'x-sa7-device';
 
@@ -103,7 +104,7 @@ export function cardRoutes(app: FastifyInstance, d: CardRouteDeps): void {
 
   app.get('/api/cards/treasure', async (req, reply) => {
     guard(reads, req, reply);
-    return treasureLook(d.db);
+    return desk.look(d.db, person(req, headerId(req)), nowS());
   });
 
   app.post('/api/cards/treasure/roll', async (req, reply) => {

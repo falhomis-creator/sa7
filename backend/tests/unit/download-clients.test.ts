@@ -19,10 +19,10 @@ import { nightlyCleanup } from '../../src/db/housekeeping.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 import {
-  clientAsking, deleteOldDownloadRows, deviceOfAgent, DEVICE_ID, endOfYemenDay, isLimitMbps, limitRate, linkOwner, MAX_CLIENTS_PER_IP, rememberLink, removeLimit, setLimit, USAGE_KEEP_DAYS,
+  clientAsking, deleteOldDownloadRows, deviceOfAgent, HOURS_KEEP_DAYS, DEVICE_ID, endOfYemenDay, isLimitMbps, limitRate, linkOwner, MAX_CLIENTS_PER_IP, rememberLink, removeLimit, setLimit, USAGE_KEEP_DAYS,
 } from '../../src/downloads/clients.js';
 import { FLOOR_BPS } from '../../src/downloads/rate.js';
-import { addressClient, bytesOnDay, dailyBytes, DownloadUsage, periodTotals, topDownloaders, TOP_DOWNLOADERS } from '../../src/downloads/usage.js';
+import { addressClient, hourOf, bytesOnDay, dailyBytes, DownloadUsage, periodTotals, topDownloaders, TOP_DOWNLOADERS } from '../../src/downloads/usage.js';
 import { verifyGrant } from '../../src/playback/grants.js';
 import { AccessLog } from '../../src/stats/nginxLog.js';
 import { Activity, estimatedBytes, expectedBytes, RECENT_MS } from '../../src/stats/now.js';
@@ -423,6 +423,37 @@ describe('DownloadUsage', () => {
     expect(usage()).toEqual([{ day: '2026-12-01', client_id: a, file_id: 1, bytes: 100, requests: 1 }]);
   });
 
+  it('T130.1: the same lines per hour, client and address, in the same transaction; refused, written once later', () => {
+    const hours = () => db.prepare('SELECT hour, client_id, ip, bytes FROM download_hours ORDER BY hour, client_id, ip').all();
+    const a = asking(dev('a')).clientId;
+    const u = new DownloadUsage(db);
+    const h10 = Math.floor(at('2026-12-01T10:00:00Z') / 3_600_000);
+    expect(hourOf(at('2026-12-01T10:59:59.999Z'))).toBe(h10);
+    expect(hourOf(at('2026-12-01T11:00:00Z'))).toBe(h10 + 1);
+    u.add({ atMs: at('2026-12-01T10:00:00Z'), ip: PHONE, bytes: 100 }, { clientId: a, fileId: 1 });
+    u.add({ atMs: at('2026-12-01T10:59:59Z'), ip: PHONE, bytes: 50 }, { clientId: a, fileId: 2 });
+    u.add({ atMs: at('2026-12-01T10:30:00Z'), ip: '10.9.8.8', bytes: 7 }, { clientId: a, fileId: 1 }); // the same phone from another address
+    u.add({ atMs: at('2026-12-01T11:00:00Z'), ip: PHONE, bytes: 9 }, { clientId: a, fileId: 1 });
+    u.add({ atMs: at('2026-12-01T11:10:00Z'), ip: '10.9.5.5', bytes: 3 }, null); // nobody remembered: its address's client
+    db.raw.exec('ALTER TABLE download_log_position RENAME TO gone');
+    expect(() => u.flush(POS, NOW)).toThrow();
+    expect(hours()).toEqual([]);
+    db.raw.exec('ALTER TABLE gone RENAME TO download_log_position');
+    u.flush(POS, NOW);
+    const five = addressClient(db, '10.9.5.5', NOW);
+    expect(hours()).toEqual([
+      { hour: h10, client_id: a, ip: PHONE, bytes: 150 },
+      { hour: h10, client_id: a, ip: '10.9.8.8', bytes: 7 },
+      { hour: h10 + 1, client_id: a, ip: PHONE, bytes: 9 },
+      { hour: h10 + 1, client_id: five, ip: '10.9.5.5', bytes: 3 },
+    ]);
+    // more in the same hour is added to its row; nothing pending is written twice
+    u.add({ atMs: at('2026-12-01T10:05:00Z'), ip: PHONE, bytes: 1 }, { clientId: a, fileId: 1 });
+    u.flush({ fileId: '77', offset: 2000 }, NOW);
+    u.flush({ fileId: '77', offset: 2000 }, NOW);
+    expect(hours()).toContainEqual({ hour: h10, client_id: a, ip: PHONE, bytes: 151 });
+  });
+
   it('the totals of a range, each day of it, and who downloaded most', () => {
     const [a, b, c] = [asking(dev('a')).clientId, asking(dev('b')).clientId, asking(dev('c')).clientId];
     const row = db.prepare('INSERT INTO download_usage (day, client_id, file_id, bytes, requests) VALUES (?, ?, ?, ?, ?)');
@@ -685,7 +716,15 @@ describe('the nightly clean-up (ق-01.12)', () => {
     setLimit(db, { clientId: kept, rateMbps: 1, until: 'today', nowMs: (NOW - 30 * 3600) * 1000, by: null }); // ended at the last midnight
     rememberLink(db, { ip: PHONE, fileId: 1, expiresAt: NOW, clientId: kept });
     rememberLink(db, { ip: PHONE, fileId: 1, expiresAt: NOW + 1, clientId: kept });
-    expect(deleteOldDownloadRows(db, nowMs)).toBe(1 + 1 + 1 + 1);
+    // T130.1 (ق-11.77): the hours, kept 9 days
+    const hour = db.prepare('INSERT INTO download_hours (hour, client_id, ip, bytes) VALUES (?, ?, ?, 10)');
+    const nowH = Math.floor(nowMs / 3_600_000);
+    hour.run(nowH - HOURS_KEEP_DAYS * 24 - 1, kept, PHONE);
+    hour.run(nowH - HOURS_KEEP_DAYS * 24, kept, PHONE);
+    hour.run(nowH, kept, PHONE);
+    expect(HOURS_KEEP_DAYS).toBe(9);
+    expect(deleteOldDownloadRows(db, nowMs)).toBe(1 + 1 + 1 + 1 + 1);
+    expect(db.prepare('SELECT hour FROM download_hours ORDER BY hour').all()).toEqual([{ hour: nowH - HOURS_KEEP_DAYS * 24 }, { hour: nowH }]);
     expect(db.prepare('SELECT day FROM download_usage ORDER BY day').all()).toEqual([{ day: '2026-10-27' }, { day: '2026-12-01' }]);
     expect(db.prepare('SELECT expires_at FROM download_links').all()).toEqual([{ expires_at: NOW + 1 }]);
     expect(limits()).toMatchObject([{ expires_at: null }]);

@@ -14,6 +14,11 @@
 // Decision ق-01: an open download also remembers who asked and for what (the client, the file,
 // the speed it was given and how much of the file was asked for), for "من يحمّل الآن" and so that
 // the line nginx writes at its end is counted for the right client and file (downloads/usage.ts).
+//
+// T130.1 (decision ق-11.72): every play answer is also evidence of watching for the hidden
+// treasure (stats/watch.ts): a short answer for its moment, a file answer until its line.
+
+import { WatchMeter } from './watch.js';
 
 export type ActivityKind = 'play' | 'download';
 
@@ -89,25 +94,35 @@ export class Activity {
   /** Insertion order is age order: the first entries are the oldest. */
   private readonly open = new Map<string, Open>();
 
-  constructor(o: { now?: () => number } = {}) {
+  /** T130.1: how long each address has watched (the hidden treasure). */
+  readonly watch: WatchMeter;
+
+  constructor(o: { now?: () => number; watch?: WatchMeter } = {}) {
     this.now = o.now ?? Date.now;
+    this.watch = o.watch ?? new WatchMeter({ now: this.now });
   }
 
   /** An authorised /s/ or /dl/ answer. requestId: X-Sa7-Request of a file answer, or nothing. dl: who downloads what (ق-01). */
   seen(kind: ActivityKind, ip: string, requestId?: string | null, dl?: DownloadInfo): void {
     const at = this.now();
     this.last[kind].set(ip, at);
-    if (requestId && REQUEST_ID.test(requestId)) {
+    const fileAnswer = Boolean(requestId && REQUEST_ID.test(requestId));
+    if (kind === 'play') {
+      if (fileAnswer) this.watch.opened(ip, requestId as string, at);
+      else this.watch.saw(ip, at);
+    }
+    if (requestId && fileAnswer) {
       this.open.delete(requestId);
       this.open.set(requestId, dl ? { ip, kind, at, dl } : { ip, kind, at });
       while (this.open.size > OPEN_MAX) this.open.delete(this.open.keys().next().value as string);
     }
   }
 
-  /** nginx wrote the line of this request: it is over. Returns what was remembered of it; null for an unknown id. */
-  finished(requestId: string): Open | null {
+  /** nginx wrote the line of this request (at atMs): it is over. Returns what was remembered of it; null for an unknown id. */
+  finished(requestId: string, atMs?: number): Open | null {
     const o = this.open.get(requestId) ?? null;
     this.open.delete(requestId);
+    if (o?.kind === 'play') this.watch.closed(o.ip, requestId, atMs ?? this.now());
     return o;
   }
 

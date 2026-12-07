@@ -14,6 +14,7 @@ import type { WinMethod } from './claim.js';
 import { isCode, parseCodes, SAMPLES_MAX, UPLOAD_MAX_CARDS } from './codes.js';
 import { luckyAdmin, type LuckyAdmin } from './lucky.js';
 import { predictAdmin, type PredictAdmin } from './predict.js';
+import type { Running } from './downloaders.js';
 import { treasureAdmin, type TreasureAdmin } from './treasure.js';
 import { readCardSettings, type CardSettings } from './settings.js';
 
@@ -149,7 +150,7 @@ export interface Overview {
   predict: PredictAdmin;
 }
 
-export function overview(db: Db, nowS: number): Overview {
+export function overview(db: Db, nowS: number, running: readonly Running[] = []): Overview {
   // first: a postponed match's round gives its cards back before they are counted
   const predict = predictAdmin(db, nowS);
   const today = yemenDay(nowS);
@@ -166,7 +167,7 @@ export function overview(db: Db, nowS: number): Overview {
     pools,
     settings: readCardSettings(db),
     lucky: luckyAdmin(db, nowS),
-    treasure: treasureAdmin(db, nowS),
+    treasure: treasureAdmin(db, nowS, running),
     predict,
   };
 }

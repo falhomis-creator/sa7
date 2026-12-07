@@ -273,7 +273,7 @@ export class AccessLog {
       if (!l) continue;
       const kind = pathKind(l.path);
       if (!kind) continue;
-      const was = l.requestId ? (this.o.activity?.finished(l.requestId) ?? null) : null;
+      const was = l.requestId ? (this.o.activity?.finished(l.requestId, l.atMs) ?? null) : null;
       if (l.status === 429) this.rejections.add(yemenClock(l.atMs).day, kind, l.ip);
       // ق-01.8: a download that sent something (a HEAD or a refusal sends no file)
       if (countDownloads && kind === 'download' && l.method === 'GET' && (l.status === 200 || l.status === 206) && l.bytes > 0) {

@@ -42,7 +42,7 @@ import { adminStatsRoutes } from './stats/dashboard.js';
 import { adminDownloadRoutes } from './admin/downloads.js';
 import { DownloadUsage } from './downloads/usage.js';
 import { AccessLog } from './stats/nginxLog.js';
-import { Activity } from './stats/now.js';
+import { Activity, estimatedBytes } from './stats/now.js';
 import { liveDirOf, liveRoutes } from './live/channels.js';
 import { matchRoutes } from './matches/routes.js';
 import { matchAdminRoutes } from './matches/admin.js';
@@ -50,6 +50,8 @@ import type { RunResult } from './matches/scheduler.js';
 import { cardAdminRoutes } from './cards/admin.js';
 import { cardRoutes } from './cards/routes.js';
 import { TreasureDesk } from './cards/treasure.js';
+import type { Running } from './cards/downloaders.js';
+import { liveSeenRoutes } from './stats/liveSeen.js';
 
 export interface AppDeps {
   db: Db;
@@ -193,16 +195,35 @@ export function buildApp(d: AppDeps): FastifyInstance {
   trendingRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now });
   suggestRoutes(app, { db: d.db, policy, now: d.admin?.now ?? d.stream?.now, random: d.random });
   matchAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, ...(d.matches?.refresh ? { refresh: d.matches.refresh } : {}) });
-  // ق-11 (T129.1): the owner's side of the free cards: pools, uploads, the winners' log. Nothing for subscribers yet.
-  cardAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now });
-  // T129.3: what a subscriber sees of the free cards (the lucky hour)
+  // T113: the statistics. One memory of who plays now, fed by /s/ and /dl/ below and by nginx's log;
+  // T130.1: with it, how long each address watched (the hidden treasure's condition)
+  const activity = d.activity ?? new Activity({ now: d.stream?.now });
+  // ق-01 (decision ق-01.10): the downloads going on now, at what they were let through; T130.1 adds them to the treasure's limit
+  const running = (): Running[] => {
+    if (!accessLog?.healthy) return [];
+    const t = (d.stream?.now ?? Date.now)();
+    return activity.downloads(true).flatMap((o) => {
+      const bytes = estimatedBytes(o, t);
+      return o.dl && bytes !== null && bytes > 0 ? [{ ip: o.ip, clientId: o.dl.clientId, bytes }] : [];
+    });
+  };
+  // ق-11 (T129.1): the owner's side of the free cards: pools, uploads, the winners' log.
+  cardAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, running });
+  // T129.3: what a subscriber sees of the free cards (the lucky hour, the treasure, the predictions, «كروتي»)
   cardRoutes(app, {
     db: d.db,
     policy,
     now: d.admin?.now ?? d.stream?.now,
     // T129.4: the treasure's tickets are signed with a key derived from SA7_GRANT_SECRET when there is one
-    treasure: new TreasureDesk({ ...(d.grantSecret ? { secret: d.grantSecret } : {}), ...(d.cards?.random ? { random: d.cards.random } : {}) }),
+    treasure: new TreasureDesk({
+      ...(d.grantSecret ? { secret: d.grantSecret } : {}),
+      ...(d.cards?.random ? { random: d.cards.random } : {}),
+      watch: activity.watch,
+      running,
+    }),
   });
+  // T130.1: nginx's copies of the live playlists (contract 5.7, decision ق-11.64)
+  liveSeenRoutes(app, { db: d.db, watch: activity.watch, now: d.stream?.now });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
   if (d.nasWatch) adminNasFolderRoutes(app, { now: d.admin?.now ?? d.stream?.now, ...d.nasWatch, db: d.db });
@@ -216,14 +237,14 @@ export function buildApp(d: AppDeps): FastifyInstance {
   const blocked = d.stream?.blocked ?? new BlockedLog(d.db, { now: d.stream?.now });
   app.addHook('onClose', async () => blocked.close());
   adminBlockedRoutes(app, { db: d.db, now: d.stream?.now, flush: () => blocked.flush() });
-  // T113: the statistics. One memory of who plays now, fed by /s/ and /dl/ below and by nginx's log
-  const activity = d.activity ?? new Activity({ now: d.stream?.now });
   // ق-01: the same log gives the bytes of every finished download, counted per client and day
   const accessLog =
     typeof d.accessLog === 'string'
       ? new AccessLog({ file: d.accessLog, activity, usage: new DownloadUsage(d.db), onError: (m) => app.log.warn(m) })
       : (d.accessLog ?? null);
   app.addHook('onClose', async () => accessLog?.close());
+  // T130.1 (ق-11.72): a file answer counts as watched until its line, only while the log is read
+  activity.watch.setTrustOpen(() => accessLog?.healthy ?? false);
   adminStatsRoutes(app, { db: d.db, activity, log: accessLog, now: d.admin?.now ?? d.stream?.now });
   adminDownloadRoutes(app, { db: d.db, activity, log: accessLog, now: d.admin?.now ?? d.stream?.now });
   const nginx = d.nginx;

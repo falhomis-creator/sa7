@@ -669,13 +669,14 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 
 | المسار | الطلب | الرد |
 |---|---|---|
-| `GET /api/cards/treasure` | — | `{ "status": "hidden" }` أو `{ "status": "active", "pages": 5, "seconds": 120 }` |
+| `GET /api/cards/treasure` | الرأس `X-Sa7-Device` *(T130)* | `{ "status": "hidden" }` أو `{ "status": "active", "seconds": 120, "note": "…" \| null, "excluded": null \| { "until": "…Z", "untilInS": 82800, "note": "…" \| null } }` |
 | `POST /api/cards/treasure/roll` | `{ "deviceId": "<22 حرفاً>" \| null }` | `{ "box": false }`، أو `{ "box": true, "ticket": "<تذكرة>", "expiresAt": "…Z", "expiresInS": 120 }` |
 | `POST /api/cards/treasure/open` | `{ "deviceId", "ticket" }` | `201 { "result": { "ok": true, "card": { "code", "wonAt" } } }`، أو `200 { "result": { "ok": false, "reason", "earlier", "againAt" } }` |
 
-- الجوال يعدّ الصفحات والوقت (ق-11.41) ويطلب الرمية حين يبلغ `pages` أو `seconds`. **الرد `box: false` واحد** لكل سبب: الكنز موقوف، أو رمية قبل وقتها، أو لا كرت لهذا الشخص، أو لم يُصب الحظ (ق-11.43).
+- *(T130، ق-11.62 إلى ق-11.76)* **المشاهدة وحدها تؤهّل:** الجوال يعدّ وقته في صفحة المشغّل ويطلب الرمية عند الخروج منه إن بلغ `seconds`، والخلفية لا ترمي إلا لعنوان شاهد عندها `seconds` (بهامش 10 ثوانٍ) منذ رميته السابقة، من طلبات `/s/` ونسخ قوائم البث (`GET /_sa7_live_seen`، داخلي، §5.7). **الرد `box: false` واحد** لكل سبب: الكنز موقوف، أو مشاهدة لم تكفِ، أو مستثنى لتحميله، أو لا كرت لهذا الشخص، أو لم يُصب الحظ (ق-11.43، ق-11.73).
+- `note` شرح الكنز كما كتبه المالك (`cards.treasure.note`)، و`null` إن كان فارغاً. `excluded` لمن تجاوز تحميله الحد (ق-11.66، بقاعدة `cards.repeat_by`): `until` نهاية الاستثناء، و`untilInS` الثواني إليها من لحظة الرد (لا بساعة الجوال)، و`note` رسالة المالك (`cards.treasure.dl_note`) أو `null`. يُعرض نصاً خاماً.
 - `ticket` يُعاد كما هو مع `open`، من الجوال نفسه وعنوانه، قبل `expiresAt` (دقيقتان)، مرة واحدة (ق-11.44). `expiresInS` عمر الصندوق من لحظة الرد: به يُخفيه الجوال، لا بساعته.
-- `reason` عند الرفض: `bad_ticket` (ليست تذكرة هذا الجوال)، `expired`، `used`، `closed`، `repeat` (ومعه `earlier` و`againAt` كما في ساعة الحظ)، `quota` (حصة الكنز اليومية)، `empty`، `daily_cap`.
+- `reason` عند الرفض: `bad_ticket` (ليست تذكرة هذا الجوال)، `expired`، `used`، `closed`، `repeat` (ومعه `earlier` و`againAt` كما في ساعة الحظ)، `quota` (حصة الكنز اليومية)، `empty`، `daily_cap`، و*(T130)* `downloads` (استُثني لتحميله بعد أن ظهر الصندوق؛ `againAt` نهاية الاستثناء).
 - **الأخطاء:** `422 VALIDATION` لجسم خاطئ، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 رمية أو 30 فتحاً في الدقيقة للعنوان.
 
 #### الكروت المجانية: توقّع المباراة — T129.5 · FR-1612 (القرار ق-11)
@@ -869,6 +870,8 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 `GET /live/{name}.m3u8` و`GET /live/{name}.ts`، و`name` يطابق `^[\w-]+$`. من المجلد `live.dir` عبر `sa7-dynamic-live.conf`. القائمة `Cache-Control: no-cache`، والمقاطع `max-age=60`. لا حد اتصالات (FR-1406)، ولا مرور على الخلفية. القوائم والمقاطع يكتبها مشفّر البوابة (الخدمة `Sa7Live`، القرار c8 في الخطة) بأسماء `<القناة>.m3u8` و`<القناة>_<رقم>.ts`. شعارات القنوات `GET /live-logos/{logo_file}` من `data\logos\` (اسم الملف تحدده الخلفية عند الرفع: رقم القناة وامتداد الصورة).
 
 *(قرار l1، اعتمده المالك 2026-12-03)* **`/live/<رقم>` صفحة لا ملف.** عنوان صفحة القناة في الواجهة (`/live/3`) يقع تحت `/live/` نفسها، فكان فتحه برابطه أو تحديث الصفحة يردّ `404` من Nginx (الانتقال من قائمة القنوات وحده كان يعمل). الآن `^/live/[0-9]+/?$` يُعطى صفحة البوابة كأي صفحة أخرى (`location /`: الرؤوس نفسها و`no-cache`، و`503` في الصيانة مهما كان حال القنوات)، وكل ما عداه تحت `/live/` يبقى كما كان: `.m3u8` و`.ts` من مجلد البث، وغيرهما `404`. يمسكه `backend/tests/integration/nginx.test.ts`.
+
+*(T130، ق-11.64 وق-11.74، اعتمد المالك `mirror` 2026-12-08)* **نسخة من القائمة إلى الخلفية لإثبات المشاهدة:** موضع `.m3u8` فيه `mirror /_sa7_live_seen;`، فيرسل Nginx مع كل طلب قائمة طلباً فرعياً `GET /_sa7_live_seen` إلى الخلفية (بـ`X-Real-IP` كبقية الطلبات، و`X-Sa7-Live` عنوان القائمة المطلوبة `$request_uri`، وبلا جسم). المشاهد لا ينتظر جوابه، والقائمة تُقدَّم ولو كانت الخلفية متوقفة (مهلة الاتصال ثانية والرد 3 ثوانٍ). `/_sa7_live_seen` داخلي: من الخارج يرد `404` (`location /_`). الخلفية ترد `204` ولا تقبله إلا من `127.0.0.1`، وتضيفه إلى عدّاد مشاهدة العنوان (`stats/watch.ts`) **إن كانت القائمة لقناة من مجلد البوابة يراها المشتركون** (`source_type = 'local'` و`visible = 1`، تُقرأ كل 30 ثانية)؛ فقائمة غير موجودة لا تُعدّ مشاهدة، والقنوات ذات العنوان الخارجي لا تمر بهذا Nginx فلا إثبات لها ولا كنز. لا يُسجَّل شيء، ولا «مشاهدون الآن» منه. المقاطع `.ts` لا نسخة لها. يمسكه `backend/tests/integration/live.test.ts`.
 
 ---
 
@@ -1546,7 +1549,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 **`predict`** *(T129.5)*: `{ "enabled", "problem": "system_off" | "off" | null, "open", "waiting" }`: زر التوقع، ولماذا لا يراه المشتركون، وعدد المباريات المفتوحة للتوقع والتي تنتظر النتيجة.
 
-**`treasure`** *(T129.4)*: `{ "settings": { "enabled", "pages", "seconds", "chance", "daily", "poolId" }, "pool", "problem" (كما في `lucky`), "givenToday", "stopped": "stock" | "daily_cap" | "share" | null }`. `stopped` لماذا لا يعطي الصندوق أحداً الآن.
+**`treasure`** *(T129.4، وT130)*: `{ "settings": { "enabled", "seconds", "chance", "daily", "poolId", "dlBlock", "dlGb", "dlHours", "note", "dlNote" }, "pool", "problem" (كما في `lucky`), "givenToday", "stopped": "stock" | "daily_cap" | "share" | null, "excluded": { "devices", "addresses" } }`. `stopped` لماذا لا يعطي الصندوق أحداً الآن. `excluded` المستثنون الآن لتحميلهم (ق-11.77): أجهزة بمعرّف، وعناوين؛ أصفار والاستثناء معطَّل. الإعدادات تُحفظ بـ`PUT /api/admin/settings` بمفاتيحها `cards.treasure.*` (`dl_block`، `dl_gb`، `dl_hours`، `note`، `dl_note`)؛ و`cards.treasure.pages` حُذف (يُرفض حفظه «unknown setting»).
 
 **`lucky`** *(T129.3)*: `{ "settings": { "enabled", "start", "count", "minutes", "poolId" }, "pool": { "id", "name", "available", "archived" } | null, "problem": "system_off" | "off" | "no_pool" | "pool_gone" | "pool_archived" | null, "state": LuckyState (§3.12، بلا كرت أحد), "window": { "startAt", "endAt", "open" } }`. `problem` سبب إخفاء الساعة عن المشتركين؛ `window` الساعة كما ستجري لو عُرضت.
 
@@ -1697,3 +1700,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `GET /api/cards/treasure`، `POST /api/cards/treasure/roll`، `POST /api/cards/treasure/open`، و`treasure` في `GET /api/admin/cards` | T129.4 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/predict`، `POST /api/cards/predict`، `/api/admin/cards/rounds` وما تحتها، و`predict` في `GET /api/admin/cards` | T129.5 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/mine`، `POST /api/cards/seen` | T129.6 (القرار ق-11) | FR-1612 |
+| `GET /api/cards/treasure` بشرط المشاهدة والاستثناء والرسالتين، و`GET /_sa7_live_seen` (داخلي، §5.7) | T130 (القرار ق-11) | FR-1613 |

@@ -210,6 +210,14 @@ describe.skipIf(!NGINX)('a speed for one subscriber, and what he downloaded, thr
     expect(after.now).toEqual([]);
     expect(after.totals).toEqual({ bytes: 3 * SIZE, files: 1, clients: 2 });
     expect(after.top.map((t) => [t.client.deviceId, t.bytes])).toEqual([['aaaaaaaa', 2 * SIZE], ['bbbbbbbb', SIZE]]);
+    // T130.1 (015_download_hours): the same bytes per hour, client and the address nginx saw
+    const hours = db.prepare('SELECT client_id, ip, SUM(bytes) AS bytes FROM download_hours GROUP BY client_id, ip ORDER BY client_id').all();
+    expect(hours).toEqual([
+      { client_id: clientOf(PHONE_A), ip: '127.0.0.1', bytes: 2 * SIZE },
+      { client_id: clientOf(PHONE_B), ip: '127.0.0.2', bytes: SIZE },
+    ]);
+    const hourNow = Math.floor(Date.now() / 3_600_000);
+    expect((db.prepare('SELECT DISTINCT hour FROM download_hours').all() as { hour: number }[]).every((r) => r.hour === hourNow || r.hour === hourNow - 1)).toBe(true);
   }, 40_000);
 
   it('a resumed download is counted for the bytes it really sent; the limit removed, he is as fast as anyone', async () => {

@@ -1,6 +1,7 @@
 // T129.1 — The owner's routes of "الكروت المجانية" (contract 6.11; decisions ق-11.2 to ق-11.6, ق-11.24,
 // ق-11.27 to ق-11.29): the pools, the uploads with their look first, the numbers and the winners' log.
 
+import { DEFAULT_DL_NOTE, DEFAULT_NOTE } from '../../src/cards/treasure.js';
 import { Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setPassword } from '../../src/admin/auth.js';
@@ -77,7 +78,15 @@ describe('the first tab', () => {
         window: { startAt: '2026-12-07T18:00:00Z', endAt: '2026-12-07T19:00:00Z', open: false },
       },
       // T129.4: the hidden treasure, off, with no pool
-      treasure: { settings: { enabled: false, pages: 5, seconds: 120, chance: 20, daily: 0, poolId: null }, pool: null, problem: 'system_off', givenToday: 0, stopped: null },
+      treasure: {
+        settings: { enabled: false, seconds: 120, chance: 20, daily: 0, poolId: null, dlBlock: true, dlGb: 2, dlHours: 24, note: DEFAULT_NOTE, dlNote: DEFAULT_DL_NOTE },
+        pool: null,
+        problem: 'system_off',
+        givenToday: 0,
+        stopped: null,
+        // T130.1: who is left out now for downloading
+        excluded: { devices: 0, addresses: 0 },
+      },
       predict: { enabled: false, problem: 'system_off', open: 0, waiting: 0 },
     });
   });

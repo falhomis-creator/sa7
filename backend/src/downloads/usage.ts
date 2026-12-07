@@ -11,6 +11,9 @@
 // Nothing is counted twice: the totals of a read and the place the read stopped at in the log are
 // written in ONE transaction. After a restart the reader goes on from that place, also when the
 // log was turned in between (the file is known by its number, not its name).
+//
+// T130.1 (015_download_hours, decision ق-11.68): the same lines are also counted per hour, client and
+// address, in the same transaction, for the hidden treasure's limit over any 24 hours in a row.
 
 import type { Db } from '../db/db.js';
 import { yemenClock } from '../jellyfin/schedule.js';
@@ -31,9 +34,20 @@ interface Pending {
   requests: number;
 }
 
+interface PendingHour {
+  hour: number;
+  clientId: number | null;
+  ip: string;
+  bytes: number;
+}
+
+/** The hour of a moment: seconds since 1970 / 3600, whole (015_download_hours). */
+export const hourOf = (ms: number): number => Math.floor(ms / 3_600_000);
+
 export class DownloadUsage {
   private readonly db: Db;
   private readonly pending = new Map<string, Pending>();
+  private readonly hours = new Map<string, PendingHour>();
 
   constructor(db: Db) {
     this.db = db;
@@ -56,6 +70,11 @@ export class DownloadUsage {
       p.bytes += line.bytes;
       p.requests++;
     } else this.pending.set(key, { day, clientId, ip: line.ip, fileId, bytes: line.bytes, requests: 1 });
+    const hour = hourOf(line.atMs);
+    const hk = `${hour}|${clientId ?? ''}|${line.ip}`;
+    const h = this.hours.get(hk);
+    if (h) h.bytes += line.bytes;
+    else this.hours.set(hk, { hour, clientId, ip: line.ip, bytes: line.bytes });
   }
 
   /** Lines taken and not written yet (for the tests). */
@@ -77,15 +96,20 @@ export class DownloadUsage {
         `INSERT INTO download_usage (day, client_id, file_id, bytes, requests) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (day, client_id, file_id) DO UPDATE SET bytes = bytes + excluded.bytes, requests = requests + excluded.requests`,
       );
-      for (const p of this.pending.values()) {
-        // a client deleted since (the nightly clean-up never deletes one with totals, but a request
-        // may end 35 days after its link) is counted for its address, like a request not remembered
-        const known = p.clientId !== null && this.db.prepare('SELECT 1 AS x FROM download_clients WHERE id = ?').get(p.clientId) !== undefined;
-        up.run(p.day, known ? (p.clientId as number) : addressClient(db, p.ip, nowS), p.fileId, p.bytes, p.requests);
-      }
+      // a client deleted since (the nightly clean-up never deletes one with totals, but a request
+      // may end 35 days after its link) is counted for its address, like a request not remembered
+      const clientFor = (clientId: number | null, ip: string): number =>
+        clientId !== null && this.db.prepare('SELECT 1 AS x FROM download_clients WHERE id = ?').get(clientId) !== undefined ? clientId : addressClient(db, ip, nowS);
+      for (const p of this.pending.values()) up.run(p.day, clientFor(p.clientId, p.ip), p.fileId, p.bytes, p.requests);
+      const upHour = db.prepare(
+        `INSERT INTO download_hours (hour, client_id, ip, bytes) VALUES (?, ?, ?, ?)
+         ON CONFLICT (hour, client_id, ip) DO UPDATE SET bytes = bytes + excluded.bytes`,
+      );
+      for (const h of this.hours.values()) upHour.run(h.hour, clientFor(h.clientId, h.ip), h.ip, h.bytes);
       db.prepare('INSERT INTO download_log_position (id, file_id, offset) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET file_id = excluded.file_id, offset = excluded.offset').run(at.fileId, at.offset);
     });
     this.pending.clear();
+    this.hours.clear();
   }
 }
 

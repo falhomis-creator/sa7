@@ -17,6 +17,7 @@ import { migrate } from '../../src/db/migrate.js';
 import { nginxArgs } from '../../src/nginx/apply.js';
 import { renderNginx } from '../../src/nginx/render.js';
 import { nginxValues } from '../../src/nginx/values.js';
+import { Activity } from '../../src/stats/now.js';
 
 function findNginx(): string | null {
   if (process.env.SA7_TEST_NGINX) return process.env.SA7_TEST_NGINX;
@@ -68,6 +69,14 @@ describe.skipIf(!NGINX)('the live channels with a real nginx and the real backen
   let cookie = '';
   const jellyfin = http.createServer((_q, r) => r.writeHead(404).end());
   const nginxDir = () => path.join(root, 'nginx');
+  // T130.1: every address the backend counted as watching a live channel (nginx's mirror)
+  const activity = new Activity();
+  const watched: string[] = [];
+  const saw = activity.watch.saw.bind(activity.watch);
+  activity.watch.saw = (ip, at) => {
+    watched.push(ip);
+    saw(ip, at);
+  };
 
   beforeAll(async () => {
     root = mkdtempSync(path.join(tmpdir(), 'sa7-live-nginx-'));
@@ -94,6 +103,7 @@ describe.skipIf(!NGINX)('the live channels with a real nginx and the real backen
       db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false,
       nginx: { env, exe: NGINX as string },
       live: { dataDir: path.join(root, 'data'), liveDirInitial: path.join(root, 'live') },
+      activity,
     });
     await app.listen({ port: backendPort, host: '127.0.0.1' });
 
@@ -150,6 +160,37 @@ describe.skipIf(!NGINX)('the live channels with a real nginx and the real backen
     expect(json<Live>(await call(port, '/api/live/channels')).channels[0]?.logo).toBe(logo);
   });
 
+  it('T130.1: nginx copies every playlist of a channel to the backend, which counts the address as watching; segments, other files and asking from outside do not', async () => {
+    const waitFor = async (n: number) => {
+      for (let i = 0; i < 40 && watched.length < n; i++) await new Promise((r) => setTimeout(r, 50));
+    };
+    watched.length = 0;
+    const r = await call(port, '/live/live1.m3u8');
+    expect([r.status, r.body]).toEqual([200, '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\nlive1_00007.ts\n']);
+    await waitFor(1);
+    expect(watched).toEqual(['127.0.0.1']);
+    // with a query, as hls.js may ask: the same channel
+    await call(port, '/live/live1.m3u8?_=1');
+    await waitFor(2);
+    expect(watched).toHaveLength(2);
+    // a segment, a playlist that is no channel (404, the copy still goes and is not counted), the copy's own path from outside
+    expect((await call(port, '/live/live1_00007.ts')).status).toBe(200);
+    expect((await call(port, '/live/nothing.m3u8')).status).toBe(404);
+    expect((await call(port, '/_sa7_live_seen')).status).toBe(404);
+    expect((await call(port, '/_sa7_live_seen', { headers: { 'X-Sa7-Live': '/live/live1.m3u8' } })).status).toBe(404);
+    await new Promise((res) => setTimeout(res, 500));
+    expect(watched).toHaveLength(2);
+    // maintenance of the live channels: no playlist, no copy
+    writeFileSync(path.join(root, 'data/maintenance-live.flag'), '');
+    expect((await call(port, '/live/live1.m3u8')).status).toBe(503);
+    rmSync(path.join(root, 'data/maintenance-live.flag'));
+    await new Promise((res) => setTimeout(res, 300));
+    expect(watched).toHaveLength(2);
+    // nothing of it in nginx's access log (the copies are subrequests, the playlists are not logged)
+    const log = path.join(root, 'nginx/logs/access.log');
+    expect(existsSync(log) ? readFileSync(log, 'latin1') : '').not.toContain('_sa7_live_seen');
+  });
+
   it('a picture over 512 KB is refused, and one under nginx\'s own megabyte still reaches the backend to be judged', async () => {
     const big = Buffer.concat([PNG, Buffer.alloc(600 * 1024)]);
     const r = await admin('POST', '/api/admin/channels/1/logo', big, { 'Content-Type': 'image/png', 'Content-Length': String(big.length) });
@@ -203,5 +244,15 @@ describe.skipIf(!NGINX)('the live channels with a real nginx and the real backen
       expect(r.body, u).not.toContain('TOP-SECRET');
       expect(r.body, u).toContain('<title>sa7</title>');
     }
+  });
+
+  it('T130.1: the backend stopped, the playlist is still served at once (nobody waits for the copy)', async () => {
+    await app.close();
+    // the live folder may have been changed by the test above: ask whichever playlist it holds
+    const file = existsSync(path.join(root, 'live-b/ch9.m3u8')) ? '/live/ch9.m3u8' : '/live/live1.m3u8';
+    const t = Date.now();
+    const r = await call(port, file);
+    expect(r.status).toBe(200);
+    expect(Date.now() - t).toBeLessThan(1000);
   });
 });

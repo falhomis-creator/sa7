@@ -224,6 +224,18 @@ describe('AccessLog', () => {
     expect(activity.openCount).toBe(1); // the /api/ line ends nothing
   });
 
+  it('T130.1: a play request ends at the time of its line, and the watching it gave counts up to then', async () => {
+    const activity = new Activity({ now: () => ms });
+    activity.watch.setTrustOpen(() => true);
+    activity.seen('play', '10.9.67.3', rid(1));
+    // its line says it ended 100 seconds later; the log is read 5 minutes later
+    writeFileSync(file, line({ id: rid(1), status: 206, at: new Date((NOW_S + 100) * 1000).toISOString().replace('.000Z', 'Z') }));
+    ms += 300_000;
+    await make({ activity }).poll();
+    expect(activity.openCount).toBe(0);
+    expect(activity.watch.watchedS('10.9.67.3')).toBe(100);
+  });
+
   it('a file shorter than what was read (rotated or emptied) is read from its start, and the counts stay', async () => {
     writeFileSync(file, line({ status: 429 }) + line({ status: 429 }));
     const log = make();

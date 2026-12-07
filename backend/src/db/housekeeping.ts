@@ -12,6 +12,7 @@
 //   nas_ops         beyond the last 200 (decision ق-05.10)
 //   download_usage  days older than 35; download_links and download_limits that ended; download_clients
 //                   unseen for 35 days with no totals and no limit (decision ق-01.12)
+//   download_hours  older than 9 days (T130.1, decision ق-11.77)
 //   predictions     of match rounds closed more than 90 days ago (T129.5); the rounds and the
 //                   winners' log stay
 // then PRAGMA optimize and the search index's own optimize.

@@ -29,12 +29,15 @@
 import type { FastifyInstance } from 'fastify';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
+import type { Running } from './downloaders.js';
 import { addRoundCards, cancelRound, changeRound, createRound, leftover, previewResult, roundsAdmin, settleRound } from './predict.js';
 import { createPool, deletePool, findCard, listBatches, listPools, listWins, orderPools, overview, removeAvailable, TEXT_MAX, updatePool, upload, type WinsQuery } from './store.js';
 
 export interface CardAdminDeps {
   db: Db;
   now?: () => number;
+  /** T130.1: the downloads going on now, for the treasure's «المستثنون الآن». */
+  running?: () => readonly Running[];
 }
 
 /** The whole body of an upload: its text, with room for JSON's escapes and the other fields. */
@@ -51,7 +54,7 @@ export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
   const { db } = d;
   const who = (req: { admin?: { username: string } | undefined }) => req.admin?.username ?? null;
 
-  app.get('/api/admin/cards', async () => overview(db, nowS()));
+  app.get('/api/admin/cards', async () => overview(db, nowS(), d.running?.() ?? []));
 
   app.post('/api/admin/cards/pools', async (req, reply) => {
     const p = createPool(db, req.body, nowS());

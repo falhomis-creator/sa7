@@ -189,10 +189,15 @@ export function removeLimit(db: Db, clientId: number): boolean {
 export const USAGE_KEEP_DAYS = 35;
 
 /** Old totals, links whose grant ended, limits that ended, clients long unseen with nothing kept for them (ق-01.12). */
+/** T130.1: download_hours kept this many days: the longest window (24 + 168 hours) and a day more. */
+export const HOURS_KEEP_DAYS = 9;
+
 export function deleteOldDownloadRows(db: Db, nowMs: number): number {
   const nowS = Math.floor(nowMs / 1000);
   const cutoffDay = yemenClock(nowMs - USAGE_KEEP_DAYS * 86_400_000).day;
   const usage = Number(db.prepare('DELETE FROM download_usage WHERE day < ?').run(cutoffDay).changes);
+  // T130.1 (ق-11.77): the hours are kept as long as the longest window of the treasure's limit needs
+  const hours = Number(db.prepare('DELETE FROM download_hours WHERE hour < ?').run(Math.floor(nowMs / 3_600_000) - HOURS_KEEP_DAYS * 24).changes);
   const links = Number(db.prepare('DELETE FROM download_links WHERE expires_at <= ?').run(nowS).changes);
   const limits = Number(db.prepare('DELETE FROM download_limits WHERE expires_at IS NOT NULL AND expires_at <= ?').run(nowS).changes);
   const clients = Number(
@@ -200,5 +205,5 @@ export function deleteOldDownloadRows(db: Db, nowMs: number): number {
       .prepare('DELETE FROM download_clients WHERE last_at < ? AND limit_id IS NULL AND NOT EXISTS (SELECT 1 FROM download_usage u WHERE u.client_id = download_clients.id)')
       .run(nowS - USAGE_KEEP_DAYS * 86_400).changes,
   );
-  return usage + links + limits + clients;
+  return usage + hours + links + limits + clients;
 }

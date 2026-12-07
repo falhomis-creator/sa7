@@ -22,7 +22,7 @@ export interface SettingDef {
   /** Numbers: the range; lists: the number of entries; text: the length. */
   min?: number;
   max?: number;
-  unit?: 'KB/s' | 'MB/s' | '%' | 'KB' | 'GB' | 'x' | 'days' | 'minutes' | 'sessions' | 'connections' | 'devices' | 'per day' | null;
+  unit?: 'KB/s' | 'MB/s' | '%' | 'KB' | 'GB' | 'x' | 'days' | 'minutes' | 'sessions' | 'connections' | 'devices' | 'per day' | 'hours' | null;
   /** A change needs "nginx -s reload" (the nginx settings manager, T071). */
   reload: boolean;
   /** Not in effect yet: saved values are refused until this task. */
@@ -131,11 +131,16 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('cards.lucky.pool', null, int(1, 999_999_999), { min: 1, max: 999_999_999 }),
   // T129.4: the hidden treasure (cards/treasure.ts reads them)
   def('cards.treasure.enabled', false, bool),
-  def('cards.treasure.pages', 5, int(1, 100), { min: 1, max: 100 }),
   def('cards.treasure.seconds', 120, int(10, 3600), { min: 10, max: 3600 }),
   def('cards.treasure.chance', 20, int(1, 100), { min: 1, max: 100, unit: '%' }),
   def('cards.treasure.daily', 0, int(0, 100000), { min: 0, max: 100000, unit: 'per day' }),
   def('cards.treasure.pool', null, int(1, 999_999_999), { min: 1, max: 999_999_999 }),
+  // T130.1: watchers only (cards.treasure.pages went: the watching is the condition), downloaders left out, the owner's texts
+  def('cards.treasure.dl_block', true, bool),
+  def('cards.treasure.dl_gb', 2, num(0.5, 1000, 0.5), { min: 0.5, max: 1000, unit: 'GB' }),
+  def('cards.treasure.dl_hours', 24, int(1, 168), { min: 1, max: 168, unit: 'hours' }),
+  def('cards.treasure.note', 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد يظهر لك عند خروجك من المشغّل صندوق هدية فيه كرت مجاني.', text(0, 300, true), { min: 0, max: 300 }),
+  def('cards.treasure.dl_note', 'الكنز المخفي متوقف مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. يعود تلقائياً بعد انتهاء المدة.', text(0, 300, true), { min: 0, max: 300 }),
   // T129.5: the match prediction (cards/predict.ts reads it)
   def('cards.predict.enabled', false, bool),
 ]);

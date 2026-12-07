@@ -114,11 +114,16 @@ describe('the readers take what the registry lets through, and nothing else', ()
     'cards.lucky.pool': (db) => readLuckySettings(db).poolId,
     // T129.4: the hidden treasure
     'cards.treasure.enabled': (db) => readTreasureSettings(db).enabled,
-    'cards.treasure.pages': (db) => readTreasureSettings(db).pages,
     'cards.treasure.seconds': (db) => readTreasureSettings(db).seconds,
     'cards.treasure.chance': (db) => readTreasureSettings(db).chance,
     'cards.treasure.daily': (db) => readTreasureSettings(db).daily,
     'cards.treasure.pool': (db) => readTreasureSettings(db).poolId,
+    // T130.1: downloaders left out, the owner's texts
+    'cards.treasure.dl_block': (db) => readTreasureSettings(db).dlBlock,
+    'cards.treasure.dl_gb': (db) => readTreasureSettings(db).dlGb,
+    'cards.treasure.dl_hours': (db) => readTreasureSettings(db).dlHours,
+    'cards.treasure.note': (db) => readTreasureSettings(db).note,
+    'cards.treasure.dl_note': (db) => readTreasureSettings(db).dlNote,
     'cards.predict.enabled': (db) => readPredictEnabled(db),
   };
   const candidates = (key: string): unknown[] => {
@@ -131,6 +136,8 @@ describe('the readers take what the registry lets through, and nothing else', ()
     if (key === 'cards.lucky.start') base.push('21:00', '00:00', '23:59', '9:00', '21:60', ' 21:00', '21:00:00');
     if (key === 'cards.lucky.pool' || key === 'cards.treasure.pool') base.push(3, 999_999_999, 1_000_000_000, 2.5, '3');
     if (key === 'dl.rate_mbps' || key === 'dl.ratio_max_mbps') base.push(0.1, 0.05, 0.3, 99.9, 99.95, 12.34);
+    if (key === 'cards.treasure.dl_gb') base.push(0.5, 0.25, 1.3, 1.5, 2.25, 999.5, 1000, 1000.5, '2');
+    if (key === 'cards.treasure.note' || key === 'cards.treasure.dl_note') base.push('', '  ', 'شاهد واربح', 'سطر\nثانٍ', ' سطر\r\nثانٍ ', 'م'.repeat(300), 'م'.repeat(301), 'tab\tx', 'bell\u0007');
     if (key === 'maintenance.message') base.push('نعود قريباً', 'سطر\nثانٍ', 'م'.repeat(300), 'م'.repeat(301), '  ', 'tab\tx');
     if (key === 'stream.blocked_agents') base.push(['wget', 'aria2'], ['x'], ['a'.repeat(60)], ['a'.repeat(61)], Array.from({ length: 200 }, (_, i) => `agent${i}`), Array.from({ length: 201 }, (_, i) => `agent${i}`));
     if (key === 'nas.watch_shares') base.push(['sa7-02'], ['sa7-02', 'SA7-02', ' sa7-03 '], ['a/b'], ['قسم'], Array.from({ length: 20 }, (_, i) => `s${i}`), Array.from({ length: 21 }, (_, i) => `s${i}`));
