@@ -15,6 +15,7 @@ import { api, ApiError } from '../lib/api';
 import { counted, type CountForms } from '../lib/format';
 import { MY_CARDS_KEY } from '../lib/myCards';
 import { CardCode } from './CardCode';
+import { CardDialog } from './CardDialog';
 
 export type PredictKind = 'score' | 'outcome';
 export type Outcome = 'home' | 'draw' | 'away';
@@ -167,84 +168,79 @@ export function PredictSheet({ round, close }: { round: SubRound; close: () => v
   }, [wonId, qc]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center" onClick={close}>
-      <div role="dialog" aria-modal="true" aria-labelledby="predict-title" onClick={(e) => e.stopPropagation()} className="w-full max-w-sm space-y-4 rounded-card border border-accent/50 bg-surface p-5">
-        <div>
-          <h2 id="predict-title" className="font-bold">
-            {won ? 'مبروك! أصبت التوقع' : 'توقّع واربح'}
-          </h2>
+    <CardDialog
+      title={won ? 'مبروك! أصبت التوقع' : 'توقّع واربح'}
+      subtitle={
+        <>
+          {round.home} ضد {round.away} · {round.competition}
+        </>
+      }
+      close={close}
+    >
+      {won && round.card ? (
+        <>
+          {round.result && <p className="text-sm">النتيجة: {resultText(round, round.result)}.</p>}
+          <p className="text-sm">كرتك المجاني. أدخله في صفحة دخول الشبكة.</p>
+          <CardCode code={round.card.code} />
+        </>
+      ) : answer?.ok ? (
+        <p role="status" className="text-sm">
+          {answer.created ? 'وصل توقعك' : 'عُدّل توقعك'}: <span className="font-medium">{answer.round.mine ? pickText(answer.round, answer.round.mine) : ''}</span>. يُقفل التوقع عند صافرة البداية، والكروت لأسبق التوقعات الصحيحة.
+        </p>
+      ) : (
+        <>
           <p className="text-sm text-muted">
-            {round.home} ضد {round.away} · {round.competition}
+            {counted(round.winners, CARDS)} لأسبق {round.winners === 1 ? 'توقع صحيح' : 'التوقعات الصحيحة'}. يُقفل عند صافرة البداية، ولك توقع واحد تعدّله حتى الصافرة (والتعديل يجعل وقته وقت التعديل).
           </p>
-        </div>
-        {won && round.card ? (
-          <>
-            {round.result && <p className="text-sm">النتيجة: {resultText(round, round.result)}.</p>}
-            <p className="text-sm">كرتك المجاني. أدخله في صفحة دخول الشبكة.</p>
-            <CardCode code={round.card.code} />
-          </>
-        ) : answer?.ok ? (
-          <p role="status" className="text-sm">
-            {answer.created ? 'وصل توقعك' : 'عُدّل توقعك'}: <span className="font-medium">{answer.round.mine ? pickText(answer.round, answer.round.mine) : ''}</span>. يُقفل التوقع عند صافرة البداية، والكروت لأسبق التوقعات الصحيحة.
-          </p>
-        ) : (
-          <>
-            <p className="text-sm text-muted">
-              {counted(round.winners, CARDS)} لأسبق {round.winners === 1 ? 'توقع صحيح' : 'التوقعات الصحيحة'}. يُقفل عند صافرة البداية، ولك توقع واحد تعدّله حتى الصافرة (والتعديل يجعل وقته وقت التعديل).
+          {round.kind === 'score' ? (
+            <div className="space-y-3" role="group" aria-label="النتيجة المتوقعة">
+              <Stepper team={round.home} value={home} set={setHome} />
+              <Stepper team={round.away} value={away} set={setAway} />
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="من يفوز؟">
+              {(
+                [
+                  ['home', `فوز ${round.home}`],
+                  ['draw', 'تعادل'],
+                  ['away', `فوز ${round.away}`],
+                ] as const
+              ).map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  role="radio"
+                  aria-checked={outcome === v}
+                  onClick={() => setOutcome(v)}
+                  className={`min-w-0 rounded-xl px-2 py-3 text-sm ${outcome === v ? 'bg-accent font-medium text-accent-ink' : 'bg-surface-2'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {answer && !answer.ok && (
+            <p role="alert" className="text-sm text-danger">
+              {REFUSED[answer.reason]}
             </p>
-            {round.kind === 'score' ? (
-              <div className="space-y-3" role="group" aria-label="النتيجة المتوقعة">
-                <Stepper team={round.home} value={home} set={setHome} />
-                <Stepper team={round.away} value={away} set={setAway} />
-              </div>
-            ) : (
-              <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="من يفوز؟">
-                {(
-                  [
-                    ['home', `فوز ${round.home}`],
-                    ['draw', 'تعادل'],
-                    ['away', `فوز ${round.away}`],
-                  ] as const
-                ).map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    role="radio"
-                    aria-checked={outcome === v}
-                    onClick={() => setOutcome(v)}
-                    className={`min-w-0 rounded-xl px-2 py-3 text-sm ${outcome === v ? 'bg-accent font-medium text-accent-ink' : 'bg-surface-2'}`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
-            {answer && !answer.ok && (
-              <p role="alert" className="text-sm text-danger">
-                {REFUSED[answer.reason]}
-              </p>
-            )}
-            {send.error && (
-              <p role="alert" className="text-sm text-danger">
-                {send.error instanceof ApiError ? send.error.message : 'تعذّر الإرسال، حاول مرة أخرى.'}
-              </p>
-            )}
-            {r.state === 'open' && (
-              <button
-                type="button"
-                onClick={() => send.mutate()}
-                disabled={send.isPending || (round.kind === 'outcome' && outcome === null)}
-                className="w-full rounded-full bg-accent py-2.5 font-medium text-accent-ink disabled:opacity-50"
-              >
-                {send.isPending ? 'يُرسل…' : round.mine ? 'عدّل توقعي' : 'أرسل توقعي'}
-              </button>
-            )}
-          </>
-        )}
-        <button type="button" onClick={close} className="w-full rounded-full bg-surface-2 py-2 text-sm">
-          إغلاق
-        </button>
-      </div>
-    </div>
+          )}
+          {send.error && (
+            <p role="alert" className="text-sm text-danger">
+              {send.error instanceof ApiError ? send.error.message : 'تعذّر الإرسال، حاول مرة أخرى.'}
+            </p>
+          )}
+          {r.state === 'open' && (
+            <button
+              type="button"
+              onClick={() => send.mutate()}
+              disabled={send.isPending || (round.kind === 'outcome' && outcome === null)}
+              className="w-full rounded-full bg-accent py-2.5 font-medium text-accent-ink disabled:opacity-50"
+            >
+              {send.isPending ? 'يُرسل…' : round.mine ? 'عدّل توقعي' : 'أرسل توقعي'}
+            </button>
+          )}
+        </>
+      )}
+    </CardDialog>
   );
 }

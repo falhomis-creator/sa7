@@ -205,11 +205,19 @@ describe('the sheet', () => {
     expect(sheet.getByRole('button', { name: 'أرسل توقعي' })).toBeTruthy();
   });
 
-  it('a press outside the sheet closes it', async () => {
+  it('a press outside the sheet does nothing (ق-11.97); its ✕ and Esc close it', async () => {
     openHome();
-    fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: /توقّع واربح/ }));
-    const dialog = await screen.findByRole('dialog');
+    const open = async () => {
+      fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: /توقّع واربح/ }));
+      return screen.findByRole('dialog', { name: 'توقّع واربح' });
+    };
+    const dialog = await open();
     fireEvent.click(dialog.parentElement as HTMLElement);
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'إغلاق النافذة' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await open();
+    fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

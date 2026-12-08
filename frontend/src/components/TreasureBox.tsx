@@ -25,6 +25,7 @@ import { whenText } from '../lib/cardTime';
 import { excludedUntilMs, useTreasureLook } from '../lib/treasure';
 import { useAudioState } from '../player/AudioPlayer';
 import { CardCode } from './CardCode';
+import { CardDialog } from './CardDialog';
 
 export { TREASURE_KEY } from '../lib/treasure';
 export type RollAnswer = { box: false } | { box: true; ticket: string; expiresAt: string; expiresInS: number };
@@ -211,33 +212,22 @@ function Opened({ result, note, close }: { result: OpenResult; note: string | nu
   const [now] = useState(() => Date.now());
   const card = result.ok ? result.card.code : result.reason === 'repeat' ? (result.earlier?.code ?? null) : null;
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center" onClick={close}>
-      <div role="dialog" aria-modal="true" aria-labelledby="treasure-title" onClick={(e) => e.stopPropagation()} className="w-full max-w-sm space-y-3 rounded-card border border-accent/50 bg-surface p-5">
-        <div className="flex items-center gap-2">
-          <Gift className="size-6 text-accent" />
-          <h2 id="treasure-title" className="font-bold">
-            {result.ok ? 'مبروك! هذه هدية مشاهدتك' : 'هدية المشاهدة'}
-          </h2>
-        </div>
-        {result.ok ? (
-          <p className="text-sm">كرتك المجاني. أدخله في صفحة دخول الشبكة.</p>
-        ) : (
-          <p className="text-sm">
-            {SAID[result.reason]}
-            {result.reason === 'repeat' && result.earlier && !result.earlier.code && ` صُرف كرت لهذا الخط ${whenText(result.earlier.wonAt, now)}.`}
-          </p>
-        )}
-        {card && <CardCode code={card} />}
-        {!result.ok && result.againAt && (
-          <p className="text-xs text-muted">
-            {result.reason === 'downloads' ? 'تعود هدية المشاهدة لهذا الجهاز' : 'يحق لك كرت جديد من'} {whenText(result.againAt, now)}.
-          </p>
-        )}
-        {note && <p className="whitespace-pre-line break-words border-t border-line pt-3 text-xs text-muted">{note}</p>}
-        <button type="button" onClick={close} className="w-full rounded-full bg-surface-2 py-2 text-sm">
-          إغلاق
-        </button>
-      </div>
-    </div>
+    <CardDialog title={result.ok ? 'مبروك! هذه هدية مشاهدتك' : 'هدية المشاهدة'} icon={<Gift className="size-6 shrink-0 text-accent" />} close={close}>
+      {result.ok ? (
+        <p className="text-sm">كرتك المجاني. أدخله في صفحة دخول الشبكة.</p>
+      ) : (
+        <p className="text-sm">
+          {SAID[result.reason]}
+          {result.reason === 'repeat' && result.earlier && !result.earlier.code && ` صُرف كرت لهذا الخط ${whenText(result.earlier.wonAt, now)}.`}
+        </p>
+      )}
+      {card && <CardCode code={card} />}
+      {!result.ok && result.againAt && (
+        <p className="text-xs text-muted">
+          {result.reason === 'downloads' ? 'تعود هدية المشاهدة لهذا الجهاز' : 'يحق لك كرت جديد من'} {whenText(result.againAt, now)}.
+        </p>
+      )}
+      {note && <p className="whitespace-pre-line break-words border-t border-line pt-3 text-xs text-muted">{note}</p>}
+    </CardDialog>
   );
 }

@@ -385,6 +385,10 @@ describe('the box', () => {
     // the owner's text about the treasure
     expect(within(dialog).getByText('شاهد واربح')).toBeTruthy();
     expect(box()).toBeNull();
+    // a tap outside it does nothing (ق-11.97); the ✕ at its top is there too
+    fireEvent.click(dialog.parentElement as HTMLElement);
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(within(dialog).getByRole('button', { name: 'إغلاق النافذة' })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'إغلاق' }));
     expect(screen.queryByRole('dialog')).toBeNull();
   });

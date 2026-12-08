@@ -186,8 +186,11 @@ describe('the congratulations panel', () => {
     expect(within(panel).getByText('أصبت توقع مباراة الأهلي × الاتحاد.')).toBeTruthy();
     await waitFor(() => expect(seens().map((c) => c.body?.ids)).toEqual([[2], [3]]));
     mine = () => json({ keepDays: 30, items: [card(3, { seen: true }), card(2, { seen: true }), card(1)] });
-    // a tap outside it closes it too
+    // a tap outside it does nothing (ق-11.97): the ✕ at its top closes it
     fireEvent.click(panel.parentElement as HTMLElement);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole('dialog')).toBe(panel);
+    fireEvent.click(within(panel).getByRole('button', { name: 'إغلاق النافذة' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
