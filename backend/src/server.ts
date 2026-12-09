@@ -31,6 +31,7 @@ import { LibrariesLock } from './libraries/guards.js';
 import { RemuxManager, scheduleTranscodeCleaning } from './playback/remux.js';
 import { isIntIn, readSetting } from './settings/read.js';
 import { syncMaintenanceFiles } from './admin/maintenance.js';
+import { PROMO_FILE } from './hotspot/promo.js';
 import { liveDirOf } from './live/channels.js';
 import { LiveHealth } from './live/health.js';
 import { MatchScheduler } from './matches/scheduler.js';
@@ -113,6 +114,8 @@ export async function main(): Promise<FastifyInstance> {
       titleMatch: new TitleMatcher({ db, jf, catalog: sync, log: syncLog }),
       // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
+      // T135.1 (ق-12): the file the MikroTik hotspot pages read through nginx
+      hotspot: { file: path.join(config.paths.data, PROMO_FILE) },
       // T101: "تحديث الآن" on the matches page is the scheduler's own fetch
       matches: { providers: matchProvider ? [matchProvider.id] : [], ...(matches ? { refresh: () => matches.refresh() } : {}) },
       // T114 (ل8): the alert of /admin when no backup succeeded for two days (data\upkeep-status.json)

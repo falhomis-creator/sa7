@@ -31,6 +31,7 @@ import Matches from './Matches';
 import NasFolders from './NasFolders';
 import Picks from './Picks';
 import Genres from './Genres';
+import Hotspot from './Hotspot';
 import Protection from './Protection';
 import Reports from './Reports';
 import Requests from './Requests';
@@ -48,7 +49,7 @@ const BUILT: Record<string, (me: AdminMe) => ReactNode> = {
     </div>
   ),
   downloads: () => <Downloads />,
-  sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, 'nas-folders': () => <NasFolders />, stale: () => <Stale />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, cards: () => <Cards />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
+  sections: () => <Sections />, protection: () => <Protection />, scan: () => <Scan />, 'nas-folders': () => <NasFolders />, stale: () => <Stale />, channels: () => <Channels />, announcements: () => <Announcements />, requests: () => <Requests />, reports: () => <Reports />, matches: () => <Matches />, cards: () => <Cards />, hotspot: () => <Hotspot />, picks: () => <Picks />, genres: () => <Genres />, blocked: () => <Blocked />,
 };
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';

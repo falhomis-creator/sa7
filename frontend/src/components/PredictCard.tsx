@@ -11,8 +11,11 @@
 // T134 (ق-11.110): after the result, the exact score's winners by name, with the match and the
 // result, for as long as the owner shows them (the server decides); never how many predicted, never
 // who did not win. A match settled without this phone's prediction shows for them alone.
+//
+// T135.1 (ق-12): the hotspot's link (/?src=hs#predict) lands here: the card is #predict, and the
+// page goes down to it once when it shows.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { countdown, whenText } from '../lib/cardTime';
 import { hasLine, MatchAction, OwnerNote, PrizeLines, resultText, usePredictLook } from './MatchPredict';
 
@@ -43,11 +46,19 @@ export function PredictCard() {
   const list = d ? d.matches.filter((m) => hasLine(m) || m.winnerNames.length > 0) : [];
   const ticking = list.some((m) => m.state === 'open');
   const now = useTick(ticking);
+  const shown = list.length > 0;
+  const box = useRef<HTMLElement>(null);
+  const went = useRef(false);
+  useEffect(() => {
+    if (!shown || went.current || window.location.hash !== '#predict') return;
+    went.current = true;
+    box.current?.scrollIntoView?.({ block: 'start' });
+  }, [shown]);
   if (!d || list.length === 0) return null;
   // the answer's moment on this phone's clock: the closing is counted from it, not from the phone's own time
   const at = q.dataUpdatedAt;
   return (
-    <section aria-labelledby="predict-title" className="space-y-3 rounded-card border border-accent/50 bg-gradient-to-b from-accent/10 to-surface px-4 py-4">
+    <section ref={box} id="predict" aria-labelledby="predict-title" className="scroll-mt-24 space-y-3 rounded-card border border-accent/50 bg-gradient-to-b from-accent/10 to-surface px-4 py-4">
       <div className="flex items-center gap-2">
         <Ball />
         <h2 id="predict-title" className="font-bold">

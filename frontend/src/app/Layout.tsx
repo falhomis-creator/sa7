@@ -4,9 +4,11 @@
 // T120: and under them, once, the news that a request is provided or a report resolved.
 // T129.4: the hidden treasure counts the pages browsed here, and its box floats above the bottom bar.
 // T129.6: a card won and not shown yet: the congratulations panel, once.
+// T135.1: opened inside the network's sign-in window: «افتح الاستراحة من Safari أو Chrome», on top.
 import { useEffect } from 'react';
 import { Outlet, ScrollRestoration } from 'react-router';
 import { AnnouncementBar } from '../components/AnnouncementBar';
+import { CaptiveNotice } from '../components/CaptiveNotice';
 import { ResolvedNotices } from '../components/ResolvedNotices';
 import { TreasureBox } from '../components/TreasureBox';
 import { WinNotice } from '../components/WinNotice';
@@ -44,6 +46,7 @@ function Frame() {
             : 'pb-[calc(var(--spacing-bottomnav)+env(safe-area-inset-bottom)+1.5rem)] md:pb-10'
         }`}
       >
+        <CaptiveNotice />
         <AnnouncementBar />
         <ResolvedNotices />
         <Outlet />

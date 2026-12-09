@@ -16,6 +16,7 @@ import { readCardSettings } from '../../src/cards/settings.js';
 import { readLuckySettings } from '../../src/cards/lucky.js';
 import { readTreasureSettings } from '../../src/cards/treasure.js';
 import { readPredictEnabled, readPredictNote } from '../../src/cards/predict.js';
+import { readHotspotSettings } from '../../src/hotspot/promo.js';
 import { readRateSettings } from '../../src/playback/rate.js';
 import { crossCheck, REGISTRY, SETTINGS } from '../../src/settings/registry.js';
 import { readStreamPolicy } from '../../src/stream/authorize.js';
@@ -127,6 +128,10 @@ describe('the readers take what the registry lets through, and nothing else', ()
     'cards.predict.enabled': (db) => readPredictEnabled(db),
     // T131.2: the general text (null when empty: the registry keeps '')
     'cards.predict.note': (db) => readPredictNote(db) ?? '',
+    // T135.1 (ق-12): «نافذة الهوتسبوت»
+    'hotspot.promo.enabled': (db) => readHotspotSettings(db).enabled,
+    'hotspot.promo.note': (db) => readHotspotSettings(db).note,
+    'hotspot.promo.cap_hours': (db) => readHotspotSettings(db).capHours,
   };
   const candidates = (key: string): unknown[] => {
     const d = REGISTRY.get(key);
@@ -140,6 +145,7 @@ describe('the readers take what the registry lets through, and nothing else', ()
     if (key === 'dl.rate_mbps' || key === 'dl.ratio_max_mbps') base.push(0.1, 0.05, 0.3, 99.9, 99.95, 12.34);
     if (key === 'cards.treasure.dl_gb') base.push(0.5, 0.25, 1.3, 1.5, 2.25, 999.5, 1000, 1000.5, '2');
     if (key === 'cards.treasure.note' || key === 'cards.treasure.dl_note' || key === 'cards.predict.note') base.push('', '  ', 'شاهد واربح', 'سطر\nثانٍ', ' سطر\r\nثانٍ ', 'م'.repeat(300), 'م'.repeat(301), 'tab\tx', 'bell\u0007');
+    if (key === 'hotspot.promo.note') base.push('', '  ', 'أهلاً', 'سطر\nثانٍ', 'م'.repeat(200), 'م'.repeat(201), 'tab\tx', 'bell\u0007');
     if (key === 'maintenance.message') base.push('نعود قريباً', 'سطر\nثانٍ', 'م'.repeat(300), 'م'.repeat(301), '  ', 'tab\tx');
     if (key === 'stream.blocked_agents') base.push(['wget', 'aria2'], ['x'], ['a'.repeat(60)], ['a'.repeat(61)], Array.from({ length: 200 }, (_, i) => `agent${i}`), Array.from({ length: 201 }, (_, i) => `agent${i}`));
     if (key === 'nas.watch_shares') base.push(['sa7-02'], ['sa7-02', 'SA7-02', ' sa7-03 '], ['a/b'], ['قسم'], Array.from({ length: 20 }, (_, i) => `s${i}`), Array.from({ length: 21 }, (_, i) => `s${i}`));

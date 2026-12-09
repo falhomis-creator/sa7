@@ -29,6 +29,8 @@ import { api, ApiError } from '../lib/api';
 import { counted } from '../lib/format';
 import { CARDS, MY_CARDS_KEY, TIER_WON } from '../lib/myCards';
 import { cleanName, keepName, NAME_MAX, NAME_MIN, nameOk, readName } from '../lib/predictorName';
+import { inSignInWindow } from '../lib/captive';
+import { CaptiveSheet } from './CaptiveNotice';
 import { CardCodes } from './CardCode';
 import { CardDialog } from './CardDialog';
 
@@ -203,7 +205,8 @@ export function MatchAction({ m, offer = 'توقّع واربح' }: { m: SubMatc
   return (
     <>
       {body}
-      {open && <PredictSheet match={m} close={() => setOpen(false)} />}
+      {/* T135.1 (ق-12.6): inside the network's sign-in window a prediction would be lost with it */}
+      {open && (m.state === 'open' && inSignInWindow() ? <CaptiveSheet close={() => setOpen(false)} /> : <PredictSheet match={m} close={() => setOpen(false)} />)}
     </>
   );
 }

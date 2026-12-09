@@ -32,6 +32,8 @@ export const ADMIN_PAGES: readonly AdminPage[] = [
   { path: 'matches', label: 'المباريات', about: 'كارت مباريات اليوم: البطولات، القنوات الناقلة، الأسماء العربية، والمباريات اليدوية.', task: 'T101' },
   // decision ق-11: the network cards the portal gives away (T129.2 on; the three ways of giving them come with T129.3 to T129.5)
   { path: 'cards', label: 'الكروت المجانية', about: 'كروت الشبكة التي توزّعها البوابة على المشتركين: الفئات ورصيدها، رفع الكروت، السقف اليومي ومنع التكرار، وسجل الفائزين.', task: 'T129' },
+  // T135 (decision ق-12): what the MikroTik's sign-in pages show around the card
+  { path: 'hotspot', label: 'نافذة الهوتسبوت', about: 'ما تعرضه صفحات دخول الميكروتك حول الكرت: التوقع المفتوح ونصك ورابط الاستراحة، وتشغيلها وإيقافها.', task: 'T135' },
   { path: 'picks', label: 'المختارات', about: 'أعمال ترشّحها بنفسك ليقترحها «اقترح لي سهرة»، ولو بلا تقييم كالأعمال المحلية واليمنية.', task: 'T106' },
   { path: 'genres', label: 'التصنيفات', about: 'الاسم الذي يراه المشترك لكل تصنيف، وأيها خيار في «اقترح لي سهرة».', task: 'T107' },
   { path: 'reports', label: 'البلاغات', about: 'مشكلات أبلغ عنها المشتركون مجمّعة بالعمل، الإخفاء المؤقت، وتصحيح شارة اللغة.', task: 'T096' },

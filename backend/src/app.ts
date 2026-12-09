@@ -51,6 +51,8 @@ import { cardAdminRoutes } from './cards/admin.js';
 import { cardRoutes } from './cards/routes.js';
 import { TreasureDesk } from './cards/treasure.js';
 import type { Running } from './cards/downloaders.js';
+import { adminHotspotRoutes } from './hotspot/admin.js';
+import { HotspotPromo } from './hotspot/promo.js';
 
 export interface AppDeps {
   db: Db;
@@ -107,6 +109,12 @@ export interface AppDeps {
   matches?: { providers: readonly string[]; refresh?: () => Promise<RunResult> };
   /** T129.4: the treasure's roll (0 <= x < 1); tests fix it. */
   cards?: { random?: () => number; lottery?: (n: number) => number };
+  /**
+   * T135.1 (ق-12): the file nginx serves at /api/public/hotspot-promo (<root>\data\public\hotspot-promo.json),
+   * written when the app is ready, every 30 seconds and after every change under /api/admin/.
+   * Without it nothing is written (tests of other routes); the owner's page still shows the answer.
+   */
+  hotspot?: { file: string; everyMs?: number };
 }
 
 /** Grants travel in /s/<grant>/ and /dl/<grant>/ paths: logs show only their start. */
@@ -221,6 +229,17 @@ export function buildApp(d: AppDeps): FastifyInstance {
       running,
     }),
   });
+  // T135.1 (ق-12): «نافذة الهوتسبوت»: the public file, rewritten after any change the owner saves
+  const promo = d.hotspot ? new HotspotPromo({ db: d.db, file: d.hotspot.file, now: d.admin?.now ?? d.stream?.now, everyMs: d.hotspot.everyMs, log: (m) => app.log.warn(m) }) : undefined;
+  if (promo) {
+    app.addHook('onReady', async () => promo.start());
+    app.addHook('onClose', async () => promo.stop());
+    // a refused change pokes too: the file comes out the same and is not rewritten
+    app.addHook('onResponse', async (req) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.url.startsWith('/api/admin/')) promo.poke();
+    });
+  }
+  adminHotspotRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, ...(promo ? { promo } : {}) });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
   if (d.nasWatch) adminNasFolderRoutes(app, { now: d.admin?.now ?? d.stream?.now, ...d.nasWatch, db: d.db });
