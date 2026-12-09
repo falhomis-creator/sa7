@@ -1,61 +1,112 @@
-// T129.5 — "توقّع واربح" in today's matches card (FR-1612; contract 3.12; decisions ق-11.17 to ق-11.23
-// and from ق-11.47).
+// T129.5 — "توقّع واربح" (FR-1612; contract 3.12; decisions ق-11.17 to ق-11.23 and from ق-11.47).
+// T131.3 (FR-1614; ق-11.88 to ق-11.95, ق-11.99): a match may have two prizes, the exact score (the
+// bigger) and who wins; the home page's own card (PredictCard.tsx) and the owner's texts.
 //
-// Under a match the owner opened for predictions, one line: the offer, this phone's prediction, or
-// how it ended. A press opens a sheet: the score with a minus and a plus for each team, or three
-// buttons (who wins), then "أرسل توقعي". Until the kickoff by the server's clock; the card asks
-// again when a round closes, and the server refuses a late one anyway. After the owner approved
-// the result: the card with "نسخ الكرت" for its winner, or why not; shown here, it counts as seen
-// for the congratulations panel (WinNotice.tsx, T129.6).
+// One prediction a match (ق-11.90): who wins, and the exact score if the subscriber adds it; the score
+// makes the winner, so it enters both prizes. A sheet: three buttons (who wins), then "النتيجة بالضبط"
+// with a minus and a plus for each team; a match with the score's prize alone asks the score, one with
+// who wins alone the three buttons. Until the kickoff by the server's clock; the look is asked again
+// when a match closes, and the server refuses a late one anyway. After the owner approved the result:
+// the card with "نسخ الكرت" for its winner, or why not; shown here, it counts as seen for the
+// congratulations panel (WinNotice.tsx). How the cards are drawn is never said (ق-11.99).
+//
+// Under a match of today's card (MatchesCard.tsx), one line: the offer, this phone's prediction, or
+// how it ended (PredictBar). The same line ends each match of the home page's card.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { deviceId } from '../device/store';
 import { api, ApiError } from '../lib/api';
 import { counted, type CountForms } from '../lib/format';
-import { MY_CARDS_KEY } from '../lib/myCards';
+import { MY_CARDS_KEY, TIER_WON } from '../lib/myCards';
 import { CardCode } from './CardCode';
 import { CardDialog } from './CardDialog';
 
 export type PredictKind = 'score' | 'outcome';
 export type Outcome = 'home' | 'draw' | 'away';
+export type MatchState = 'open' | 'waiting' | 'settled' | 'cancelled';
 export interface PickView {
+  /** The exact score, when given; null: who wins alone. */
   home: number | null;
   away: number | null;
   outcome: Outcome;
   at: string;
 }
-export interface SubRound {
+/** One prize of a match: its kind and its cards; never how they are drawn (ق-11.99). */
+export interface SubTier {
+  roundId: number;
+  kind: PredictKind;
+  winners: number;
+  state: MatchState;
+  /** won; right but not among the winners; wrong; or not in who wins because the score's card is theirs (ق-11.91). */
+  verdict: 'won' | 'right' | 'wrong' | 'won_other' | null;
+  card: { id: number; code: string; wonAt: string } | null;
+}
+export interface SubMatch {
+  /** Where the prediction is sent. */
   id: number;
   matchId: number | null;
   competition: string;
   home: string;
   away: string;
-  kind: PredictKind;
-  winners: number;
   kickoff: string;
   locksInS: number;
-  state: 'open' | 'waiting' | 'settled' | 'cancelled';
+  state: MatchState;
+  /** The owner's text for this match (ق-11.93). */
+  note: string | null;
   mine: PickView | null;
   result: { home: number; away: number } | null;
-  verdict: 'won' | 'right' | 'wrong' | null;
-  card: { id: number; code: string; wonAt: string } | null;
+  /** The score's prize first. */
+  tiers: SubTier[];
 }
-export type PredictLook = { status: 'hidden' } | { status: 'active'; rounds: SubRound[] };
-export type PredictAnswer = { ok: true; created: boolean; round: SubRound } | { ok: false; reason: 'closed' | 'locked' | 'gone'; round: SubRound | null };
+export type PredictLook = { status: 'hidden' } | { status: 'active'; note: string | null; matches: SubMatch[] };
+export type PredictAnswer = { ok: true; created: boolean; match: SubMatch } | { ok: false; reason: 'closed' | 'locked' | 'gone'; match: SubMatch | null };
 
 export const PREDICT_KEY = ['cards', 'predict'] as const;
 /** The most goals a phone can send for one team (the backend's limit). */
 export const PICK_MAX = 20;
 
-const CARDS: CountForms = { none: 'لا كروت', one: 'كرت واحد', two: 'كرتان', few: 'كروت', many: 'كرتاً', unit: 'كرت' };
+export const CARDS: CountForms = { none: 'لا كروت', one: 'كرت واحد', two: 'كرتان', few: 'كروت', many: 'كرتاً', unit: 'كرت' };
+/** The prize's name, as the card and the sheet say it. */
+export const TIER_NAME: Record<PredictKind, string> = { score: 'النتيجة بالضبط', outcome: 'الفائز أو التعادل' };
 
-/** «توقعك: الهلال 2، النصر 1» or «توقعك: فوز الهلال»: names with the numbers, never a bare 2 - 1 in a right-to-left line. */
-export function pickText(r: Pick<SubRound, 'home' | 'away' | 'kind'>, p: Pick<PickView, 'home' | 'away' | 'outcome'>): string {
-  if (r.kind === 'score' && p.home !== null && p.away !== null) return `${r.home} ${p.home}، ${r.away} ${p.away}`;
-  return p.outcome === 'draw' ? 'تعادل' : `فوز ${p.outcome === 'home' ? r.home : r.away}`;
+const scoreTier = (m: Pick<SubMatch, 'tiers'>) => m.tiers.find((t) => t.kind === 'score');
+const outcomeTier = (m: Pick<SubMatch, 'tiers'>) => m.tiers.find((t) => t.kind === 'outcome');
+
+/** «توقعك: الهلال 2، النصر 1» or «فوز الهلال»: names with the numbers, never a bare 2 - 1 in a right-to-left line. */
+export function pickText(m: Pick<SubMatch, 'home' | 'away'>, p: Pick<PickView, 'home' | 'away' | 'outcome'>): string {
+  if (p.home !== null && p.away !== null) return `${m.home} ${p.home}، ${m.away} ${p.away}`;
+  return outcomeText(m, p.outcome);
 }
-export const resultText = (r: Pick<SubRound, 'home' | 'away'>, res: { home: number; away: number }): string => `${r.home} ${res.home}، ${r.away} ${res.away}`;
+export const outcomeText = (m: Pick<SubMatch, 'home' | 'away'>, o: Outcome): string => (o === 'draw' ? 'تعادل' : `فوز ${o === 'home' ? m.home : m.away}`);
+export const resultText = (m: Pick<SubMatch, 'home' | 'away'>, res: { home: number; away: number }): string => `${m.home} ${res.home}، ${m.away} ${res.away}`;
+const outcomeOf = (home: number, away: number): Outcome => (home > away ? 'home' : home < away ? 'away' : 'draw');
+/** A score that makes this winner, to start the numbers from when the score is added. */
+const scoreFor = (o: Outcome | null): [number, number] => (o === 'home' ? [1, 0] : o === 'away' ? [0, 1] : [0, 0]);
+
+/** The prize with this phone's card, if any. */
+export const wonTier = (m: Pick<SubMatch, 'tiers'>): SubTier | undefined => m.tiers.find((t) => t.verdict === 'won');
+
+/** «🏆 النتيجة بالضبط: كرتان» for each prize: the kind and the cards, nothing of how they are drawn (ق-11.94, ق-11.99). */
+export function PrizeLines({ m }: { m: Pick<SubMatch, 'tiers'> }) {
+  return (
+    <ul aria-label="الجوائز" className="space-y-1 text-sm">
+      {m.tiers.map((t) => (
+        <li key={t.roundId} className="flex items-center gap-2">
+          <span aria-hidden>{t.kind === 'score' ? '🏆' : '⚽'}</span>
+          <span className="text-muted">{TIER_NAME[t.kind]}:</span>
+          <span className="font-medium">{counted(t.winners, CARDS)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The owner's text, as written: its lines kept, never HTML (ق-11.93). */
+export function OwnerNote({ text, className = '' }: { text: string | null; className?: string }) {
+  if (!text) return null;
+  return <p className={`whitespace-pre-line break-words text-sm ${className}`}>{text}</p>;
+}
 
 const REFUSED: Record<Exclude<PredictAnswer, { ok: true }>['reason'], string> = {
   closed: 'توقّف التوقع الآن.',
@@ -63,8 +114,8 @@ const REFUSED: Record<Exclude<PredictAnswer, { ok: true }>['reason'], string> = 
   gone: 'أُلغي التوقع لهذه المباراة.',
 };
 
-/** The rounds by the match they belong to. One look for the whole card. */
-export function usePredictions(enabled: boolean): Map<number, SubRound> {
+/** The look: one request for the home page's card and today's matches card. */
+export function usePredictLook(enabled = true) {
   const qc = useQueryClient();
   const q = useQuery({
     queryKey: PREDICT_KEY,
@@ -75,52 +126,74 @@ export function usePredictions(enabled: boolean): Map<number, SubRound> {
     refetchOnWindowFocus: true,
     retry: 1,
   });
-  // ask again a second after the next kickoff: its round closes (counted from the answer, not on this phone's clock)
-  const next = q.data?.status === 'active' ? Math.min(...q.data.rounds.filter((r) => r.state === 'open').map((r) => r.locksInS)) : Infinity;
+  // ask again a second after the next kickoff: its match closes (counted from the answer, not on this phone's clock)
+  const next = q.data?.status === 'active' ? Math.min(...q.data.matches.filter((m) => m.state === 'open').map((m) => m.locksInS)) : Infinity;
   useEffect(() => {
     if (!Number.isFinite(next)) return;
     const id = window.setTimeout(() => void qc.invalidateQueries({ queryKey: PREDICT_KEY }), (next + 1) * 1000);
     return () => window.clearTimeout(id);
   }, [next, q.dataUpdatedAt, qc]);
-  const out = new Map<number, SubRound>();
-  if (q.data?.status === 'active') for (const r of q.data.rounds) if (r.matchId !== null) out.set(r.matchId, r);
+  return q;
+}
+
+/** The matches by today's match they belong to, for today's matches card. */
+export function usePredictions(enabled: boolean): Map<number, SubMatch> {
+  const q = usePredictLook(enabled);
+  const out = new Map<number, SubMatch>();
+  if (q.data?.status === 'active') for (const m of q.data.matches) if (m.matchId !== null) out.set(m.matchId, m);
   return out;
 }
 
-/** The line under a match. */
-export function PredictBar({ round }: { round: SubRound }) {
+/** What a match says to this phone now: the offer, its prediction, or how it ended; and whether it opens the sheet. Only for a match with a line (hasLine). */
+export function MatchAction({ m, offer = 'توقّع واربح' }: { m: SubMatch; offer?: string }) {
   const [open, setOpen] = useState(false);
-  const r = round;
-  let body: ReactNode = null;
-  if (r.state === 'open')
-    body = r.mine ? (
-      <button type="button" onClick={() => setOpen(true)} aria-label={`توقعك: ${pickText(r, r.mine)}. تعديل`} className="text-start text-sm">
+  const won = wonTier(m);
+  const cards = m.tiers.reduce((n, t) => n + t.winners, 0);
+  let body: ReactNode;
+  if (m.state === 'open')
+    body = m.mine ? (
+      <button type="button" onClick={() => setOpen(true)} aria-label={`توقعك: ${pickText(m, m.mine)}. تعديل`} className="text-start text-sm">
         <span className="text-muted">توقعك: </span>
-        <span className="font-medium">{pickText(r, r.mine)}</span>
+        <span className="font-medium">{pickText(m, m.mine)}</span>
         <span className="ms-2 text-accent">تعديل</span>
       </button>
     ) : (
       <button type="button" onClick={() => setOpen(true)} className="rounded-full bg-accent/15 px-3 py-1 text-sm font-medium text-accent">
-        توقّع واربح · {counted(r.winners, CARDS)}
+        {offer} · {counted(cards, CARDS)}
       </button>
     );
-  else if (r.state === 'waiting') body = <p className="text-sm text-muted">{r.mine ? `توقعك: ${pickText(r, r.mine)} · بانتظار النتيجة` : 'أُقفل التوقع لهذه المباراة.'}</p>;
-  else if (r.state === 'cancelled') body = r.mine ? <p className="text-sm text-muted">أُلغي التوقع لهذه المباراة.</p> : null;
+  else if (m.state === 'waiting') body = <p className="text-sm text-muted">{m.mine ? `توقعك: ${pickText(m, m.mine)} · بانتظار النتيجة` : 'أُقفل التوقع لهذه المباراة.'}</p>;
+  else if (m.state === 'cancelled') body = m.mine ? <p className="text-sm text-muted">أُلغي التوقع لهذه المباراة.</p> : null;
   // won on this line by another phone that has cards of its own: its number is not shown here (ق-11.12)
-  else if (r.verdict === 'won' && !r.card) body = <p className="text-sm text-muted">أصاب توقع هذا الخط، وصُرف كرته لجهازه.</p>;
-  else if (r.verdict === 'won')
+  else if (won && !won.card) body = <p className="text-sm text-muted">أصاب توقع هذا الخط، وصُرف كرته لجهازه.</p>;
+  else if (won)
     body = (
       <button type="button" onClick={() => setOpen(true)} className="rounded-full bg-ok/15 px-3 py-1 text-sm font-medium text-ok">
-        مبروك! أصبت التوقع: اعرض كرتك
+        مبروك! {TIER_WON[won.kind]}: اعرض كرتك
       </button>
     );
-  else if (r.verdict === 'right') body = <p className="text-sm text-muted">أصبت التوقع، لكن سبقك غيرك إلى الكروت.</p>;
-  else if (r.verdict === 'wrong') body = <p className="text-sm text-muted">لم يصب توقعك هذه المرة.</p>;
+  // settled with this phone's prediction (hasLine: never shown without one or a card).
+  // Right but not among the winners: neutral, nothing of how they were chosen (ق-11.99)
+  else if (m.tiers.some((t) => t.verdict === 'right')) body = <p className="text-sm text-muted">أصبت التوقع، لكن الكروت ذهبت لغيرك هذه المرة.</p>;
+  else body = <p className="text-sm text-muted">لم يصب توقعك هذه المرة.</p>;
   if (!body) return null;
   return (
-    <div className="px-4 pb-3" aria-label="توقّع واربح">
+    <>
       {body}
-      {open && <PredictSheet round={r} close={() => setOpen(false)} />}
+      {open && <PredictSheet match={m} close={() => setOpen(false)} />}
+    </>
+  );
+}
+
+/** Whether a match has anything to say to this phone (a match cancelled or settled without it has not). */
+export const hasLine = (m: SubMatch): boolean => m.state === 'open' || m.state === 'waiting' || m.mine !== null || wonTier(m) !== undefined;
+
+/** The line under a match of today's card: a shortcut to the home page's card. */
+export function PredictBar({ match }: { match: SubMatch }) {
+  if (!hasLine(match)) return null;
+  return (
+    <div className="px-4 pb-3" aria-label="توقّع واربح">
+      <MatchAction m={match} />
     </div>
   );
 }
@@ -145,20 +218,29 @@ function Stepper({ team, value, set }: { team: string; value: number; set: (n: n
 }
 
 /** The sheet: the prediction to send or change, or the card won. */
-export function PredictSheet({ round, close }: { round: SubRound; close: () => void }) {
+export function PredictSheet({ match, close }: { match: SubMatch; close: () => void }) {
   const qc = useQueryClient();
-  const [home, setHome] = useState(round.mine?.home ?? 0);
-  const [away, setAway] = useState(round.mine?.away ?? 0);
-  const [outcome, setOutcome] = useState<Outcome | null>(round.mine?.outcome ?? null);
+  const m = match;
+  const hasScore = Boolean(scoreTier(m));
+  const hasOutcome = Boolean(outcomeTier(m));
+  const [outcome, setOutcome] = useState<Outcome | null>(m.mine?.outcome ?? null);
+  // the exact score: asked when it is the only prize; added by choice next to who wins (ق-11.90)
+  const [withScore, setWithScore] = useState(hasScore && (!hasOutcome || m.mine?.home != null));
+  const start = m.mine?.home != null && m.mine.away != null ? [m.mine.home, m.mine.away] : scoreFor(m.mine?.outcome ?? null);
+  const [home, setHome] = useState(start[0] as number);
+  const [away, setAway] = useState(start[1] as number);
+  const scored = hasScore && withScore;
+  // the score makes the winner: its buttons follow the numbers
+  const shownOutcome = scored ? outcomeOf(home, away) : outcome;
   const send = useMutation({
-    mutationFn: () => api.post<PredictAnswer>('/api/cards/predict', { deviceId: deviceId(), roundId: round.id, ...(round.kind === 'score' ? { home, away } : { outcome }) }),
+    mutationFn: () => api.post<PredictAnswer>('/api/cards/predict', { deviceId: deviceId(), roundId: m.id, ...(scored ? { home, away } : { outcome }) }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: PREDICT_KEY }),
   });
   const answer = send.data;
-  const r = answer?.round ?? round;
-  const won = round.state === 'settled' && round.card;
+  const now = answer?.match ?? m;
+  const won = m.state === 'settled' ? wonTier(m) : undefined;
   // the card shown here counts as seen: no congratulations panel for it later (ق-11.57)
-  const wonId = won && round.card ? round.card.id : null;
+  const wonId = won?.card ? won.card.id : null;
   useEffect(() => {
     if (wonId === null) return;
     void api
@@ -166,59 +248,79 @@ export function PredictSheet({ round, close }: { round: SubRound; close: () => v
       .then(() => qc.invalidateQueries({ queryKey: MY_CARDS_KEY }))
       .catch(() => undefined);
   }, [wonId, qc]);
+  const addScore = () => {
+    const [h, a] = scoreFor(outcome);
+    setHome(h);
+    setAway(a);
+    setWithScore(true);
+  };
+  const pickOutcome = (o: Outcome) => {
+    setOutcome(o);
+    // a winner the numbers do not make: the numbers go, the winner stays
+    if (scored && hasOutcome && outcomeOf(home, away) !== o) setWithScore(false);
+  };
 
   return (
     <CardDialog
-      title={won ? 'مبروك! أصبت التوقع' : 'توقّع واربح'}
+      title={won?.card ? 'مبروك! أصبت التوقع' : 'توقّع واربح'}
       subtitle={
         <>
-          {round.home} ضد {round.away} · {round.competition}
+          {m.home} ضد {m.away} · {m.competition}
         </>
       }
       close={close}
     >
-      {won && round.card ? (
+      {won?.card ? (
         <>
-          {round.result && <p className="text-sm">النتيجة: {resultText(round, round.result)}.</p>}
-          <p className="text-sm">كرتك المجاني. أدخله في صفحة دخول الشبكة.</p>
-          <CardCode code={round.card.code} />
+          {m.result && <p className="text-sm">النتيجة: {resultText(m, m.result)}.</p>}
+          <p className="text-sm">{TIER_WON[won.kind]}. كرتك المجاني: أدخله في صفحة دخول الشبكة.</p>
+          <CardCode code={won.card.code} />
         </>
       ) : answer?.ok ? (
         <p role="status" className="text-sm">
-          {answer.created ? 'وصل توقعك' : 'عُدّل توقعك'}: <span className="font-medium">{answer.round.mine ? pickText(answer.round, answer.round.mine) : ''}</span>. يُقفل التوقع عند صافرة البداية، والكروت لأسبق التوقعات الصحيحة.
+          {answer.created ? 'وصل توقعك' : 'عُدّل توقعك'}: <span className="font-medium">{answer.match.mine ? pickText(answer.match, answer.match.mine) : ''}</span>. يُقفل التوقع عند صافرة البداية.
         </p>
       ) : (
         <>
-          <p className="text-sm text-muted">
-            {counted(round.winners, CARDS)} لأسبق {round.winners === 1 ? 'توقع صحيح' : 'التوقعات الصحيحة'}. يُقفل عند صافرة البداية، ولك توقع واحد تعدّله حتى الصافرة (والتعديل يجعل وقته وقت التعديل).
-          </p>
-          {round.kind === 'score' ? (
-            <div className="space-y-3" role="group" aria-label="النتيجة المتوقعة">
-              <Stepper team={round.home} value={home} set={setHome} />
-              <Stepper team={round.away} value={away} set={setAway} />
-            </div>
-          ) : (
+          <OwnerNote text={m.note} />
+          <PrizeLines m={m} />
+          <p className="text-xs text-muted">يُقفل التوقع عند صافرة البداية.</p>
+          {hasOutcome && (
             <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="من يفوز؟">
-              {(
-                [
-                  ['home', `فوز ${round.home}`],
-                  ['draw', 'تعادل'],
-                  ['away', `فوز ${round.away}`],
-                ] as const
-              ).map(([v, label]) => (
+              {(['home', 'draw', 'away'] as const).map((v) => (
                 <button
                   key={v}
                   type="button"
                   role="radio"
-                  aria-checked={outcome === v}
-                  onClick={() => setOutcome(v)}
-                  className={`min-w-0 rounded-xl px-2 py-3 text-sm ${outcome === v ? 'bg-accent font-medium text-accent-ink' : 'bg-surface-2'}`}
+                  aria-checked={shownOutcome === v}
+                  onClick={() => pickOutcome(v)}
+                  className={`min-w-0 rounded-xl px-2 py-3 text-sm ${shownOutcome === v ? 'bg-accent font-medium text-accent-ink' : 'bg-surface-2'}`}
                 >
-                  {label}
+                  {outcomeText(m, v)}
                 </button>
               ))}
             </div>
           )}
+          {hasScore &&
+            (scored ? (
+              <div className="space-y-3 rounded-xl border border-line p-3" role="group" aria-label="النتيجة بالضبط">
+                <div className="flex items-center gap-2 text-sm">
+                  <span aria-hidden>🏆</span>
+                  <span className="font-medium">النتيجة بالضبط</span>
+                  {hasOutcome && (
+                    <button type="button" onClick={() => setWithScore(false)} className="ms-auto text-xs text-muted underline">
+                      بلا نتيجة
+                    </button>
+                  )}
+                </div>
+                <Stepper team={m.home} value={home} set={setHome} />
+                <Stepper team={m.away} value={away} set={setAway} />
+              </div>
+            ) : (
+              <button type="button" onClick={addScore} className="w-full rounded-xl border border-dashed border-accent/60 px-3 py-2.5 text-sm text-accent">
+                🏆 أضف النتيجة بالضبط (الجائزة الكبرى)
+              </button>
+            ))}
           {answer && !answer.ok && (
             <p role="alert" className="text-sm text-danger">
               {REFUSED[answer.reason]}
@@ -229,14 +331,9 @@ export function PredictSheet({ round, close }: { round: SubRound; close: () => v
               {send.error instanceof ApiError ? send.error.message : 'تعذّر الإرسال، حاول مرة أخرى.'}
             </p>
           )}
-          {r.state === 'open' && (
-            <button
-              type="button"
-              onClick={() => send.mutate()}
-              disabled={send.isPending || (round.kind === 'outcome' && outcome === null)}
-              className="w-full rounded-full bg-accent py-2.5 font-medium text-accent-ink disabled:opacity-50"
-            >
-              {send.isPending ? 'يُرسل…' : round.mine ? 'عدّل توقعي' : 'أرسل توقعي'}
+          {now.state === 'open' && (
+            <button type="button" onClick={() => send.mutate()} disabled={send.isPending || (!scored && outcome === null)} className="w-full rounded-full bg-accent py-2.5 font-medium text-accent-ink disabled:opacity-50">
+              {send.isPending ? 'يُرسل…' : m.mine ? 'عدّل توقعي' : 'أرسل توقعي'}
             </button>
           )}
         </>

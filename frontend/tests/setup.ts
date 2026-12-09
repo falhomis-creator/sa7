@@ -30,6 +30,8 @@ vi.mock('../src/components/LuckyHour', () => ({ LuckyHourCard: () => null, LUCKY
 // T129.6: the congratulations panel is in the frame of every page (/api/cards/mine); tested on its own.
 vi.mock('../src/components/WinNotice', () => ({ WinNotice: () => null }));
 vi.mock('../src/components/MatchPredict', () => ({ usePredictions: () => new Map(), PredictBar: () => null, PREDICT_KEY: ['cards', 'predict'] }));
+// T131.3: the home page's «توقّع واربح» card asks /api/cards/predict; tested on its own (predict-card.test.tsx).
+vi.mock('../src/components/PredictCard', () => ({ PredictCard: () => null }));
 
 // T129.4: the hidden treasure is in the frame of every page (/api/cards/treasure); tested on its own
 // (treasure-box.test.tsx, with vi.unmock).

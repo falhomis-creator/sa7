@@ -1,15 +1,19 @@
 // T129.5 — The owner's side of "توقّع المباراة واربح" (FR-1612; contract 6.11; decisions ق-11.17 to
-// ق-11.22 and from ق-11.47).
+// ق-11.22 and from ق-11.47). T131.3 (FR-1614; ق-11.85 to ق-11.95): two prizes a match (the exact
+// score, who wins), each drawn by lottery or to the earliest, the owner's texts, one approval.
 //
-//   PredictCard     in "طرق التوزيع": the switch, how many matches are open or wait for a result
-//   PredictionsTab  "التوقعات": open a coming match; the open rounds (change them before the
-//                   kickoff, or cancel), those waiting for the result (the result, how many win
-//                   with it, then "اعتمد النتيجة ووزّع الكروت"), the closed ones (the winners and
-//                   their cards; a match's own cards left: into a pool or deleted)
+//   PredictCard     in "طرق التوزيع": the switch, how many matches are open or wait for a result,
+//                   and the general text the subscribers read over the predictions
+//   PredictionsTab  "التوقعات": open a coming match (one prize or both); the open matches (change a
+//                   prize before the kickoff, or cancel it), those waiting for the result (the
+//                   result, how many win each prize with it, then one "اعتمد النتيجة ووزّع الكروت"),
+//                   the closed ones (the winners and their cards; a match's own cards left: into a
+//                   pool or deleted). The match's own text at any time.
 //   PredictSetup    the form that opens a match, here and from a row of "المباريات" (Matches.tsx)
 //
-// The cards come from a pool, held at once, or are pasted for this match alone, one winner for
-// each new card. A card's number shows in the winners' list only, as the winners' log shows it.
+// The cards of a prize come from a pool, held at once, or are pasted for it alone, one winner for
+// each new card. A card's number shows in the winners' list only, as the winners' log shows it. How
+// the cards are drawn is the owner's: the subscribers are never told (ق-11.99).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
@@ -22,9 +26,13 @@ import { CARD, CARDS, Code, CopyCode, DEVICE, INPUT, KEY, MAIN, Problem, ROUNDS_
 
 export type PredictKind = 'score' | 'outcome';
 export type Outcome = 'home' | 'draw' | 'away';
+export type DrawMode = 'lottery' | 'first';
 export interface PredictAdmin {
   enabled: boolean;
+  /** The general text over the predictions (cards.predict.note); null when empty. */
+  note: string | null;
   problem: 'system_off' | 'off' | null;
+  /** Matches, not rounds: a match with both prizes is one. */
   open: number;
   waiting: number;
 }
@@ -35,7 +43,8 @@ export interface UpcomingMatch {
   away: string;
   kickoff: string;
   hidden: boolean;
-  roundId: number | null;
+  /** Its rounds opened, by kind (null: that prize is still to open). */
+  rounds: { score: number | null; outcome: number | null };
 }
 export interface RoundAdmin {
   id: number;
@@ -45,6 +54,11 @@ export interface RoundAdmin {
   away: string;
   kickoff: string;
   kind: PredictKind;
+  draw: DrawMode;
+  /** The match's text, the same on its rounds. */
+  note: string | null;
+  /** The match's round of the other kind, not cancelled. */
+  pairId: number | null;
   pool: { id: number; name: string } | null;
   winners: number;
   state: 'open' | 'waiting' | 'settled' | 'cancelled';
@@ -76,12 +90,28 @@ export interface PoolChoice {
   available: number;
   archived: boolean;
 }
+export interface TierPreview {
+  roundId: number;
+  kind: PredictKind;
+  draw: DrawMode;
+  right: number;
+  excluded: number;
+  winners: number;
+  late: number;
+}
 
 /** The pasted cards as the backend takes them (the whole body under nginx's 1 MB). */
 const PASTE_MAX_BYTES = 1_000_000;
+/** The owner's texts (the backend's limit, counted after trimming). */
+export const PREDICT_NOTE_MAX = 300;
 const PREDICTIONS: CountForms = { none: 'لا توقعات', one: 'توقع واحد', two: 'توقعان', few: 'توقعات', many: 'توقعاً', unit: 'توقع' };
-export const KIND: Record<PredictKind, string> = { score: 'النتيجة بالأرقام', outcome: 'الفائز أو التعادل' };
+export const KIND: Record<PredictKind, string> = { score: 'النتيجة بالضبط', outcome: 'الفائز أو التعادل' };
+/** The prize, as the owner reads it in a form: the bigger first. */
+const PRIZE: Record<PredictKind, string> = { score: 'الجائزة الكبرى: النتيجة بالضبط', outcome: 'جائزة الفائز أو التعادل' };
+export const DRAW: Record<DrawMode, string> = { lottery: 'بالقرعة', first: 'للأسبق' };
+const DRAW_LONG: Record<DrawMode, string> = { lottery: 'القرعة بين التوقعات الصحيحة', first: 'الأسبقية: لأسبق التوقعات الصحيحة' };
 const CANCELLED: Record<NonNullable<RoundAdmin['cancelReason']>, string> = { owner: 'ألغيتَ التوقع.', postponed: 'أُجّلت المباراة، فأُلغي التوقع وحده.', cancelled: 'أُلغيت المباراة، فأُلغي التوقع وحده.' };
+const chars = (t: string): number => [...t.trim()].length;
 
 /** Why subscribers do not see the prediction (ق-11.48). */
 export function predictProblemText(p: PredictAdmin): string | null {
@@ -105,14 +135,42 @@ export function pickWords(r: Pick<RoundAdmin, 'home' | 'away' | 'kind'>, p: { ho
 
 const whole = (v: string, min: number, max: number): number | null => (/^\d{1,6}$/.test(v.trim()) && Number(v) >= min && Number(v) <= max ? Number(v) : null);
 
+/** A text of the owner's: a box, its count, and whether it is too long. */
+function NoteBox({ id, label, help, value, set }: { id: string; label: string; help: string; value: string; set: (v: string) => void }) {
+  const wrong = chars(value) > PREDICT_NOTE_MAX;
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <label htmlFor={id} className="text-xs text-muted">
+        {label}
+      </label>
+      <textarea id={id} rows={3} value={value} onChange={(e) => set(e.target.value)} aria-invalid={wrong} aria-describedby={`${id}-n`} className={`${INPUT} w-full`} />
+      <span id={`${id}-n`} className={`text-xs ${wrong ? 'text-danger' : 'text-muted'}`}>
+        {help} <span dir="ltr">{chars(value)}/{PREDICT_NOTE_MAX}</span>
+      </span>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- طرق التوزيع
 export function PredictCard({ predict, go }: { predict: PredictAdmin; go: () => void }) {
   const qc = useQueryClient();
+  const [note, setNote] = useState(predict.note ?? '');
+  const [ok, setOk] = useState(false);
+  const id = useId();
   const save = useMutation({
-    mutationFn: (enabled: boolean) => adminApi.put('/api/admin/settings', { changes: { 'cards.predict.enabled': enabled } }),
+    mutationFn: (changes: Record<string, unknown>) => adminApi.put('/api/admin/settings', { changes }),
     onSettled: () => void qc.invalidateQueries({ queryKey: KEY }),
   });
+  const saveNote = useMutation({
+    mutationFn: () => adminApi.put('/api/admin/settings', { changes: { 'cards.predict.note': note } }),
+    onSuccess: () => {
+      setOk(true);
+      void qc.invalidateQueries({ queryKey: KEY });
+    },
+  });
   const problem = predictProblemText(predict);
+  // the server keeps a text trimmed: spaces around it are no change
+  const changed = note.trim() !== (predict.note ?? '');
   return (
     <section aria-labelledby="predict-card" className={`${CARD} space-y-3`}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -125,18 +183,40 @@ export function PredictCard({ predict, go }: { predict: PredictAdmin; go: () => 
           aria-checked={predict.enabled}
           aria-label="تشغيل توقّع المباراة"
           disabled={save.isPending}
-          onClick={() => save.mutate(!predict.enabled)}
+          onClick={() => save.mutate({ 'cards.predict.enabled': !predict.enabled })}
           className={`ms-auto ${predict.enabled ? SOFT : MAIN}`}
         >
           {predict.enabled ? 'إيقاف' : 'تشغيل'}
         </button>
       </div>
-      <p className="text-sm text-muted">تفتح التوقع لمباراة بعينها: نوعه وعدد كروت الفائزين ومصدرها. يتوقع المشتركون في كارت «مباريات اليوم» حتى الصافرة، وبعد المباراة تعتمد النتيجة فتُوزَّع الكروت على أسبق التوقعات الصحيحة، خارج السقف اليومي ومنع التكرار.</p>
+      <p className="text-sm text-muted">
+        تفتح التوقع لمباراة بعينها: جائزة النتيجة بالضبط، أو جائزة الفائز أو التعادل، أو الاثنتين، ولكل جائزة كروتها وعدد فائزيها وطريقة توزيعها (القرعة أو الأسبقية؛ لا يراها المشترك). يتوقع المشتركون في بطاقة «توقّع واربح» في الرئيسية حتى الصافرة، وبعد المباراة تعتمد النتيجة مرة واحدة فتُوزَّع الجائزتان، خارج السقف اليومي ومنع التكرار، وكرت واحد للمشترك من المباراة.
+      </p>
       <p role="status" aria-label="حال توقّع المباراة" className="text-sm">
         مفتوحة للتوقع: {count(predict.open)} · تنتظر النتيجة: {count(predict.waiting)}
       </p>
       {problem && <p className="text-sm text-warn">{problem}</p>}
-      {save.isError && <Problem>{said(save.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (changed && chars(note) <= PREDICT_NOTE_MAX && !saveNote.isPending) saveNote.mutate();
+        }}
+        onChange={() => setOk(false)}
+        className="space-y-2"
+      >
+        <NoteBox id={id} label="النص العام فوق التوقعات" help="يظهر للمشتركين أعلى بطاقة «توقّع واربح» (ترحيب، شروط، تفاصيل الجوائز). فارغ: لا شيء." value={note} set={setNote} />
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="submit" disabled={!changed || chars(note) > PREDICT_NOTE_MAX || saveNote.isPending} className={MAIN}>
+            {saveNote.isPending ? 'يُحفظ…' : 'احفظ النص'}
+          </button>
+          {ok && (
+            <span role="status" className="text-sm text-ok">
+              حُفظ.
+            </span>
+          )}
+        </div>
+      </form>
+      {(save.isError || saveNote.isError) && <Problem>{said(save.error ?? saveNote.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
       <button type="button" onClick={go} className={SOFT}>
         إلى التوقعات
       </button>
@@ -169,45 +249,159 @@ function LookLines({ look }: { look: PastedLook }) {
   );
 }
 
-/** Opens a coming match for predictions. */
-/** `now`: when the list was read, for «اليوم» and «غداً». */
-export function PredictSetup({ match, pools, now, done }: { match: UpcomingMatch; pools: PoolChoice[]; now: number; done: () => void }) {
-  const qc = useQueryClient();
-  const [kind, setKind] = useState<PredictKind>('score');
-  const [source, setSource] = useState<'pool' | 'own'>('pool');
+/** One prize's choices in the setup form. */
+function useTierChoice(kind: PredictKind, matchId: number, pools: PoolChoice[], startOn: boolean) {
   const usable = pools.filter((p) => !p.archived);
+  const [on, setOn] = useState(startOn);
+  const [source, setSource] = useState<'pool' | 'own'>('pool');
   const [pool, setPool] = useState<string>(usable[0] ? String(usable[0].id) : '');
-  const [winners, setWinners] = useState('3');
+  const [winners, setWinners] = useState(kind === 'score' ? '1' : '3');
+  const [draw, setDraw] = useState<DrawMode>('lottery');
   const [text, setText] = useState('');
   const [look, setLook] = useState<PastedLook | null>(null);
-  const ids = { pool: useId(), winners: useId(), text: useId() };
   const n = whole(winners, 1, 10_000);
   const chosen = usable.find((p) => String(p.id) === pool);
   const pasted = text.replace(/\r\n?/g, '\n');
   const tooBig = new TextEncoder().encode(JSON.stringify(pasted)).length > PASTE_MAX_BYTES;
-  const body = (commit: boolean) => ({ matchId: match.matchId, kind, ...(source === 'pool' ? { poolId: Number(pool), winners: n } : { cards: pasted }), commit });
-
+  const body = (commit: boolean) => ({ matchId, kind, draw, ...(source === 'pool' ? { poolId: Number(pool), winners: n } : { cards: pasted }), commit });
   const check = useMutation({
     mutationFn: () => adminApi.post<{ look: PastedLook }>('/api/admin/cards/rounds', body(false)),
     onSuccess: (r) => setLook(r.look),
   });
-  const open = useMutation({
-    mutationFn: () => adminApi.post<{ round: RoundAdmin }>('/api/admin/cards/rounds', body(true)),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: KEY });
-      done();
-    },
-  });
-  const short = source === 'pool' && chosen && n !== null && n > chosen.available;
+  const short = source === 'pool' && chosen !== undefined && n !== null && n > chosen.available;
   const ready = source === 'pool' ? chosen !== undefined && n !== null && !short : look !== null && look.fresh > 0 && !tooBig;
-  const submit = (e: FormEvent) => {
+  return { kind, usable, on, setOn, source, setSource, pool, setPool, winners, setWinners, n, chosen, draw, setDraw, text, setText, look, setLook, tooBig, body, check, short, ready };
+}
+type TierChoice = ReturnType<typeof useTierChoice>;
+
+/** A prize's part of the setup form: on or off, its cards, its winners, how they are drawn. */
+function TierFields({ t, matchId, opened }: { t: TierChoice; matchId: number; opened: boolean }) {
+  const ids = { pool: useId(), winners: useId(), text: useId() };
+  const name = `${t.kind}-${matchId}`;
+  if (opened)
+    return (
+      <fieldset className="space-y-1 rounded-lg border border-line p-3">
+        <legend className="px-1 text-sm font-medium">{PRIZE[t.kind]}</legend>
+        <p className="text-sm text-muted">مفتوحة لهذه المباراة من قبل.</p>
+      </fieldset>
+    );
+  return (
+    <fieldset className="space-y-3 rounded-lg border border-line p-3">
+      <legend className="px-1 text-sm font-medium">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={t.on} onChange={(e) => t.setOn(e.target.checked)} />
+          {PRIZE[t.kind]}
+        </label>
+      </legend>
+      {t.on && (
+        <>
+          <div className="flex flex-wrap gap-3 text-sm" role="radiogroup" aria-label={`طريقة توزيع ${KIND[t.kind]}`}>
+            {(['lottery', 'first'] as const).map((d) => (
+              <label key={d} className="flex items-center gap-1.5">
+                <input type="radio" name={`draw-${name}`} checked={t.draw === d} onChange={() => t.setDraw(d)} />
+                {DRAW_LONG[d]}
+              </label>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-3 text-sm" role="radiogroup" aria-label={`كروت ${KIND[t.kind]}`}>
+            <label className="flex items-center gap-1.5">
+              <input type="radio" name={`source-${name}`} checked={t.source === 'pool'} onChange={() => t.setSource('pool')} />
+              من فئة (تُحجز الآن)
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="radio" name={`source-${name}`} checked={t.source === 'own'} onChange={() => t.setSource('own')} />
+              كروت خاصة لهذه المباراة
+            </label>
+          </div>
+          {t.source === 'pool' ? (
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="flex min-w-0 max-w-full flex-col gap-1">
+                <label htmlFor={ids.pool} className="text-xs text-muted">
+                  الفئة
+                </label>
+                <select id={ids.pool} value={t.pool} onChange={(e) => t.setPool(e.target.value)} className={`${INPUT} max-w-full`}>
+                  {t.usable.length === 0 && <option value="">لا فئة: أنشئ فئة أولاً</option>}
+                  {t.usable.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({count(p.available)} متاح)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor={ids.winners} className="text-xs text-muted">
+                  عدد الفائزين
+                </label>
+                <input id={ids.winners} inputMode="numeric" value={t.winners} onChange={(e) => t.setWinners(e.target.value)} aria-invalid={t.n === null} className={`${INPUT} w-24 max-w-full`} />
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <label htmlFor={ids.text} className="text-xs text-muted">
+                الصق الكروت، كرت في كل سطر. كل كرت جديد لفائز، ولا تدخل رصيد أي فئة.
+              </label>
+              <textarea
+                id={ids.text}
+                dir="ltr"
+                rows={4}
+                value={t.text}
+                onChange={(e) => {
+                  t.setText(e.target.value);
+                  t.setLook(null);
+                }}
+                className={`${INPUT} block w-full font-mono`}
+              />
+              {t.look && <LookLines look={t.look} />}
+              <button type="button" onClick={() => t.check.mutate()} disabled={t.check.isPending || !t.text.trim() || t.tooBig} className={SOFT}>
+                {t.check.isPending ? 'يُفحص…' : 'افحص الكروت'}
+              </button>
+            </div>
+          )}
+          {t.n === null && t.source === 'pool' && <Problem>عدد الفائزين صحيح من 1 إلى 10,000.</Problem>}
+          {t.short && t.chosen && <Problem>{`في «${t.chosen.name}» ${count(t.chosen.available)} كرت متاح فقط.`}</Problem>}
+          {t.tooBig && t.source === 'own' && <Problem>الكروت أكثر مما يُلصق مرة واحدة: الصقها على دفعتين، الثانية بعد فتح التوقع.</Problem>}
+          {t.check.error && <Problem>{said(t.check.error, 'تعذّر الفحص، حاول مرة أخرى.')}</Problem>}
+        </>
+      )}
+    </fieldset>
+  );
+}
+
+/**
+ * Opens a coming match for predictions: the exact score's prize, who wins, or both (ق-11.89), each
+ * drawn by lottery unless the owner says otherwise (ق-11.85). A prize already opened shows as such;
+ * the other can be added before the kickoff. `now`: when the list was read, for «اليوم» and «غداً».
+ */
+export function PredictSetup({ match, pools, now, done }: { match: UpcomingMatch; pools: PoolChoice[]; now: number; done: () => void }) {
+  const qc = useQueryClient();
+  const open = match.rounds;
+  // the score's prize on; who wins on too when it is the one left to add
+  const score = useTierChoice('score', match.matchId, pools, true);
+  const outcome = useTierChoice('outcome', match.matchId, pools, open.score !== null);
+  const [noteText, setNoteText] = useState('');
+  const noteId = useId();
+  const wanted = [score, outcome].filter((t) => t.on && open[t.kind] === null);
+  const submit = useMutation({
+    // the score's prize first: who wins opened next to it takes its predictions (none yet here)
+    mutationFn: async () => {
+      let id: number | null = open.score ?? open.outcome;
+      for (const t of wanted) {
+        const r = await adminApi.post<{ round: RoundAdmin }>('/api/admin/cards/rounds', t.body(true));
+        id = r.round.id;
+      }
+      if (noteText.trim() && id !== null) await adminApi.put('/api/admin/cards/rounds/' + id, { note: noteText });
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: KEY }),
+    onSuccess: done,
+  });
+  const ready = wanted.length > 0 && wanted.every((t) => t.ready) && chars(noteText) <= PREDICT_NOTE_MAX;
+  const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (ready && !open.isPending) open.mutate();
+    if (ready && !submit.isPending) submit.mutate();
   };
-  const error = open.error ?? check.error;
 
   return (
-    <form onSubmit={submit} aria-label={`فتح التوقع: ${match.home} ضد ${match.away}`} className="space-y-3">
+    <form onSubmit={onSubmit} aria-label={`فتح التوقع: ${match.home} ضد ${match.away}`} className="space-y-3">
       <p className="text-sm">
         <span className="font-medium">
           {match.home} ضد {match.away}
@@ -216,81 +410,16 @@ export function PredictSetup({ match, pools, now, done }: { match: UpcomingMatch
           · {match.competition} · {whenText(match.kickoff, now)}
         </span>
       </p>
-      <fieldset className="space-y-1">
-        <legend className="text-xs text-muted">نوع التوقع</legend>
-        <div className="flex flex-wrap gap-3 text-sm">
-          {(['score', 'outcome'] as const).map((k) => (
-            <label key={k} className="flex items-center gap-1.5">
-              <input type="radio" name={`kind-${match.matchId}`} checked={kind === k} onChange={() => setKind(k)} />
-              {KIND[k]}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <fieldset className="space-y-1">
-        <legend className="text-xs text-muted">الكروت</legend>
-        <div className="flex flex-wrap gap-3 text-sm">
-          <label className="flex items-center gap-1.5">
-            <input type="radio" name={`source-${match.matchId}`} checked={source === 'pool'} onChange={() => setSource('pool')} />
-            من فئة (تُحجز الآن)
-          </label>
-          <label className="flex items-center gap-1.5">
-            <input type="radio" name={`source-${match.matchId}`} checked={source === 'own'} onChange={() => setSource('own')} />
-            كروت خاصة لهذه المباراة
-          </label>
-        </div>
-      </fieldset>
-      {source === 'pool' ? (
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex min-w-0 max-w-full flex-col gap-1">
-            <label htmlFor={ids.pool} className="text-xs text-muted">
-              الفئة
-            </label>
-            <select id={ids.pool} value={pool} onChange={(e) => setPool(e.target.value)} className={`${INPUT} max-w-full`}>
-              {usable.length === 0 && <option value="">لا فئة: أنشئ فئة أولاً</option>}
-              {usable.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({count(p.available)} متاح)
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-col gap-1">
-            <label htmlFor={ids.winners} className="text-xs text-muted">
-              عدد الفائزين
-            </label>
-            <input id={ids.winners} inputMode="numeric" value={winners} onChange={(e) => setWinners(e.target.value)} aria-invalid={n === null} className={`${INPUT} w-24 max-w-full`} />
-          </div>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          <label htmlFor={ids.text} className="text-xs text-muted">
-            الصق الكروت، كرت في كل سطر. كل كرت جديد لفائز، ولا تدخل رصيد أي فئة.
-          </label>
-          <textarea
-            id={ids.text}
-            dir="ltr"
-            rows={5}
-            value={text}
-            onChange={(e) => {
-              setText(e.target.value);
-              setLook(null);
-            }}
-            className={`${INPUT} block w-full font-mono`}
-          />
-          {look && <LookLines look={look} />}
-          <button type="button" onClick={() => check.mutate()} disabled={check.isPending || !text.trim() || tooBig} className={SOFT}>
-            {check.isPending ? 'يُفحص…' : 'افحص الكروت'}
-          </button>
-        </div>
+      <TierFields t={score} matchId={match.matchId} opened={open.score !== null} />
+      <TierFields t={outcome} matchId={match.matchId} opened={open.outcome !== null} />
+      {open.score === null && open.outcome === null && (
+        <NoteBox id={noteId} label="نص هذه المباراة (اختياري)" help="يظهر للمشتركين مع المباراة، مثل تفاصيل الجوائز. تعدّله لاحقاً في أي وقت." value={noteText} set={setNoteText} />
       )}
-      {n === null && source === 'pool' && <Problem>عدد الفائزين صحيح من 1 إلى 10,000.</Problem>}
-      {short && chosen && <Problem>{`في «${chosen.name}» ${count(chosen.available)} كرت متاح فقط.`}</Problem>}
-      {tooBig && source === 'own' && <Problem>الكروت أكثر مما يُلصق مرة واحدة: الصقها على دفعتين، الثانية بعد فتح التوقع.</Problem>}
-      {error && <Problem>{said(error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
+      {wanted.length === 0 && <p className="text-sm text-muted">اختر جائزة واحدة على الأقل.</p>}
+      {submit.error && <Problem>{said(submit.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
       <div className="flex flex-wrap gap-2">
-        <button type="submit" disabled={!ready || open.isPending} className={MAIN}>
-          {open.isPending ? 'يُفعَّل…' : 'فعّل التوقع'}
+        <button type="submit" disabled={!ready || submit.isPending} className={MAIN}>
+          {submit.isPending ? 'يُفعَّل…' : 'فعّل التوقع'}
         </button>
         <button type="button" onClick={done} className={SOFT}>
           إلغاء
@@ -300,18 +429,27 @@ export function PredictSetup({ match, pools, now, done }: { match: UpcomingMatch
   );
 }
 
-// ---------------------------------------------------------------- one round
+// ---------------------------------------------------------------- one prize of a match
 function ChangeOpen({ round }: { round: RoundAdmin }) {
   const qc = useQueryClient();
   const [kind, setKind] = useState(round.kind);
+  const [draw, setDraw] = useState(round.draw);
   const [winners, setWinners] = useState(String(round.winners));
   const [text, setText] = useState('');
   const [look, setLook] = useState<PastedLook | null>(null);
   const [cancelling, setCancelling] = useState(false);
-  const ids = { kind: useId(), winners: useId(), text: useId() };
+  const ids = { kind: useId(), draw: useId(), winners: useId(), text: useId() };
   const n = whole(winners, 1, 10_000);
   const refresh = () => void qc.invalidateQueries({ queryKey: KEY });
-  const change = useMutation({ mutationFn: () => adminApi.put('/api/admin/cards/rounds/' + round.id, { ...(kind !== round.kind ? { kind } : {}), ...(n !== null && n !== round.winners ? { winners: n } : {}) }), onSuccess: refresh });
+  const change = useMutation({
+    mutationFn: () =>
+      adminApi.put('/api/admin/cards/rounds/' + round.id, {
+        ...(kind !== round.kind ? { kind } : {}),
+        ...(draw !== round.draw ? { draw } : {}),
+        ...(n !== null && n !== round.winners ? { winners: n } : {}),
+      }),
+    onSuccess: refresh,
+  });
   const pasted = text.replace(/\r\n?/g, '\n');
   const check = useMutation({ mutationFn: () => adminApi.post<{ look: PastedLook }>(`/api/admin/cards/rounds/${round.id}/cards`, { cards: pasted, commit: false }), onSuccess: (r) => setLook(r.look) });
   const add = useMutation({
@@ -323,20 +461,36 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
     },
   });
   const cancel = useMutation({ mutationFn: () => adminApi.post(`/api/admin/cards/rounds/${round.id}/cancel`), onSuccess: refresh });
-  const changed = kind !== round.kind || (round.pool !== null && n !== null && n !== round.winners);
+  const predicted = round.predictions > 0;
+  const changed = kind !== round.kind || draw !== round.draw || (round.pool !== null && n !== null && n !== round.winners);
   const error = change.error ?? check.error ?? add.error ?? cancel.error;
 
   return (
-    <div className="space-y-3 border-t border-line pt-3">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-end gap-3">
+        {/* a match with both prizes keeps its two kinds */}
+        {round.pairId === null && (
+          <div className="flex flex-col gap-1">
+            <label htmlFor={ids.kind} className="text-xs text-muted">
+              نوع التوقع
+            </label>
+            <select id={ids.kind} value={kind} onChange={(e) => setKind(e.target.value as PredictKind)} disabled={predicted} className={INPUT}>
+              {(['score', 'outcome'] as const).map((k) => (
+                <option key={k} value={k}>
+                  {KIND[k]}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="flex flex-col gap-1">
-          <label htmlFor={ids.kind} className="text-xs text-muted">
-            نوع التوقع
+          <label htmlFor={ids.draw} className="text-xs text-muted">
+            طريقة التوزيع
           </label>
-          <select id={ids.kind} value={kind} onChange={(e) => setKind(e.target.value as PredictKind)} disabled={round.predictions > 0} className={INPUT}>
-            {(['score', 'outcome'] as const).map((k) => (
-              <option key={k} value={k}>
-                {KIND[k]}
+          <select id={ids.draw} value={draw} onChange={(e) => setDraw(e.target.value as DrawMode)} disabled={predicted} className={INPUT}>
+            {(['lottery', 'first'] as const).map((d) => (
+              <option key={d} value={d}>
+                {DRAW_LONG[d]}
               </option>
             ))}
           </select>
@@ -353,12 +507,12 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
           {change.isPending ? 'يُحفظ…' : 'احفظ'}
         </button>
       </div>
-      {round.predictions > 0 && <p className="text-xs text-muted">لا يتغيّر النوع بعد أول توقع.</p>}
+      {predicted && <p className="text-xs text-muted">لا يتغيّر النوع ولا طريقة التوزيع بعد أول توقع.</p>}
       {round.pool && n === null && <Problem>عدد الفائزين صحيح من 1 إلى 10,000.</Problem>}
       {!round.pool && (
         <div className="space-y-2">
           <label htmlFor={ids.text} className="text-xs text-muted">
-            كروت خاصة أخرى لهذه المباراة (كل كرت جديد فائز آخر)
+            كروت خاصة أخرى لهذه الجائزة (كل كرت جديد فائز آخر)
           </label>
           <textarea
             id={ids.text}
@@ -383,10 +537,10 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
         </div>
       )}
       {cancelling ? (
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="تأكيد إلغاء التوقع">
-          <span className="text-sm">{round.pool ? 'يُلغى التوقع وتعود الكروت المحجوزة إلى فئتها.' : 'يُلغى التوقع، وتبقى كروت المباراة لتنقلها إلى فئة أو تحذفها.'}</span>
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="تأكيد إلغاء الجائزة">
+          <span className="text-sm">{round.pool ? 'تُلغى هذه الجائزة وتعود كروتها المحجوزة إلى فئتها.' : 'تُلغى هذه الجائزة، وتبقى كروتها لتنقلها إلى فئة أو تحذفها.'}</span>
           <button type="button" onClick={() => cancel.mutate()} disabled={cancel.isPending} className={MAIN}>
-            ألغِ التوقع
+            ألغِ الجائزة
           </button>
           <button type="button" onClick={() => setCancelling(false)} className={SOFT}>
             تراجع
@@ -394,7 +548,7 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
         </div>
       ) : (
         <button type="button" onClick={() => setCancelling(true)} className={SOFT}>
-          ألغِ التوقع لهذه المباراة
+          ألغِ هذه الجائزة
         </button>
       )}
       {error && <Problem>{said(error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
@@ -402,27 +556,39 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
   );
 }
 
-function Settle({ round }: { round: RoundAdmin }) {
+/** «النتيجة بالضبط: أصاب 4 توقعات، ويفوز 2 من 2.» for each prize of the match (ق-11.92). */
+function previewLine(t: TierPreview, r: RoundAdmin | undefined): string {
+  const cards = r?.winners ?? t.winners;
+  let line = `${KIND[t.kind]} (${DRAW[t.draw]}): أصاب ${counted(t.right, PREDICTIONS)}`;
+  if (t.excluded > 0) line += `، يخرج منها ${count(t.excluded)} لأن أصحابها أخذوا كرت النتيجة`;
+  line += `، ويفوز ${count(t.winners)} من ${count(cards)}.`;
+  if (r && t.winners < cards) line += r.pool ? ` يعود ${count(cards - t.winners)} إلى «${r.pool.name}».` : ` ويبقى ${count(cards - t.winners)} من كروتها لتنقلها أو تحذفها.`;
+  if (t.late > 0) line += ` ولا يُحسب ما أُرسل بعد الصافرة: ${count(t.late)}.`;
+  return line;
+}
+
+/** The result of a match, once for its prizes (ق-11.92). */
+function Settle({ rounds }: { rounds: RoundAdmin[] }) {
   const qc = useQueryClient();
-  const [home, setHome] = useState(round.sourceResult ? String(round.sourceResult.home) : '');
-  const [away, setAway] = useState(round.sourceResult ? String(round.sourceResult.away) : '');
-  const [cancelling, setCancelling] = useState(false);
+  const first = rounds[0] as RoundAdmin;
+  const src = rounds.find((r) => r.sourceResult)?.sourceResult ?? null;
+  const [home, setHome] = useState(src ? String(src.home) : '');
+  const [away, setAway] = useState(src ? String(src.away) : '');
   const ids = { home: useId(), away: useId() };
   const h = whole(home, 0, 99);
   const a = whole(away, 0, 99);
   const preview = useQuery({
-    queryKey: [...ROUNDS_KEY, 'preview', round.id, h, a],
-    queryFn: () => adminApi.post<{ right: number; winners: number; late: number }>(`/api/admin/cards/rounds/${round.id}/preview`, { home: h, away: a }),
+    queryKey: [...ROUNDS_KEY, 'preview', first.id, h, a],
+    queryFn: () => adminApi.post<{ tiers: TierPreview[] }>(`/api/admin/cards/rounds/${first.id}/preview`, { home: h, away: a }),
     enabled: h !== null && a !== null,
     staleTime: 0,
   });
   const settle = useMutation({
-    mutationFn: () => adminApi.post<{ given: number; returned: number; leftover: number }>(`/api/admin/cards/rounds/${round.id}/settle`, { home: h, away: a }),
+    mutationFn: () => adminApi.post<{ rounds: { given: number; returned: number; leftover: number }[] }>(`/api/admin/cards/rounds/${first.id}/settle`, { home: h, away: a }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: KEY }),
   });
-  const cancel = useMutation({ mutationFn: () => adminApi.post(`/api/admin/cards/rounds/${round.id}/cancel`), onSuccess: () => void qc.invalidateQueries({ queryKey: KEY }) });
   const p = preview.data;
-  const error = settle.error ?? cancel.error ?? preview.error;
+  const error = settle.error ?? preview.error;
 
   return (
     <form
@@ -430,15 +596,17 @@ function Settle({ round }: { round: RoundAdmin }) {
         e.preventDefault();
         if (p && !settle.isPending) settle.mutate();
       }}
-      aria-label={`نتيجة ${round.home} ضد ${round.away}`}
+      aria-label={`نتيجة ${first.home} ضد ${first.away}`}
       className="space-y-3 border-t border-line pt-3"
     >
-      <p className="text-sm text-muted">{round.sourceResult ? 'النتيجة كما جاءت من المصدر: راجعها ثم اعتمدها.' : 'اكتب النتيجة النهائية.'} بعد الاعتماد لا تتغيّر.</p>
+      <p className="text-sm text-muted">
+        {src ? 'النتيجة كما جاءت من المصدر: راجعها ثم اعتمدها.' : 'اكتب النتيجة النهائية.'} بعد الاعتماد لا تتغيّر.{rounds.length > 1 && ' تُوزَّع الجائزتان معاً: النتيجة بالضبط أولاً، ثم الفائز على من لم يأخذ كرتها.'}
+      </p>
       <div className="flex flex-wrap items-end gap-3">
         {(
           [
-            [ids.home, round.home, home, setHome],
-            [ids.away, round.away, away, setAway],
+            [ids.home, first.home, home, setHome],
+            [ids.away, first.away, away, setAway],
           ] as const
         ).map(([id, team, v, set]) => (
           <div key={id} className="flex flex-col gap-1">
@@ -450,34 +618,139 @@ function Settle({ round }: { round: RoundAdmin }) {
         ))}
       </div>
       {p && (
-        <p role="status" aria-label="من يفوز بهذه النتيجة" className="text-sm">
-          أصاب {counted(p.right, PREDICTIONS)}، ويفوز {count(p.winners)} من {count(round.winners)}.
-          {p.winners < round.winners && round.pool && ` يعود ${count(round.winners - p.winners)} إلى «${round.pool.name}».`}
-          {p.winners < round.winners && !round.pool && ` ويبقى ${count(round.winners - p.winners)} من كروت المباراة لتنقلها أو تحذفها.`}
-          {p.late > 0 && ` ولا يُحسب ما أُرسل بعد الصافرة من التوقعات الصحيحة: ${count(p.late)}.`}
-        </p>
+        <ul role="status" aria-label="من يفوز بهذه النتيجة" className="space-y-1 text-sm">
+          {p.tiers.map((t) => (
+            <li key={t.roundId}>{previewLine(t, rounds.find((r) => r.id === t.roundId))}</li>
+          ))}
+        </ul>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="submit" disabled={!p || settle.isPending} className={MAIN}>
-          {settle.isPending ? 'يُوزَّع…' : 'اعتمد النتيجة ووزّع الكروت'}
-        </button>
-        {cancelling ? (
-          <>
-            <button type="button" onClick={() => cancel.mutate()} className={SOFT}>
-              تأكيد الإلغاء
-            </button>
-            <button type="button" onClick={() => setCancelling(false)} className={SOFT}>
-              تراجع
-            </button>
-          </>
-        ) : (
-          <button type="button" onClick={() => setCancelling(true)} className={SOFT}>
-            ألغِ التوقع
-          </button>
-        )}
-      </div>
+      <button type="submit" disabled={!p || settle.isPending} className={MAIN}>
+        {settle.isPending ? 'يُوزَّع…' : 'اعتمد النتيجة ووزّع الكروت'}
+      </button>
       {error && <Problem>{said(error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
     </form>
+  );
+}
+
+/** Cancels a prize waiting for its result (before the cards are given). */
+function CancelWaiting({ round }: { round: RoundAdmin }) {
+  const qc = useQueryClient();
+  const [asking, setAsking] = useState(false);
+  const cancel = useMutation({ mutationFn: () => adminApi.post(`/api/admin/cards/rounds/${round.id}/cancel`), onSuccess: () => void qc.invalidateQueries({ queryKey: KEY }) });
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {asking ? (
+        <>
+          <button type="button" onClick={() => cancel.mutate()} disabled={cancel.isPending} className={SOFT}>
+            تأكيد إلغاء الجائزة
+          </button>
+          <button type="button" onClick={() => setAsking(false)} className={SOFT}>
+            تراجع
+          </button>
+        </>
+      ) : (
+        <button type="button" onClick={() => setAsking(true)} className={SOFT}>
+          ألغِ هذه الجائزة
+        </button>
+      )}
+      {cancel.isError && <Problem>{said(cancel.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
+    </div>
+  );
+}
+
+/** The match's own text, at any time (ق-11.93): on all its prizes. */
+function MatchNote({ round }: { round: RoundAdmin }) {
+  const qc = useQueryClient();
+  const [text, setText] = useState(round.note ?? '');
+  const [ok, setOk] = useState(false);
+  const id = useId();
+  const save = useMutation({
+    mutationFn: () => adminApi.put('/api/admin/cards/rounds/' + round.id, { note: text }),
+    onSuccess: () => {
+      setOk(true);
+      void qc.invalidateQueries({ queryKey: KEY });
+    },
+  });
+  const changed = text.trim() !== (round.note ?? '');
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (changed && chars(text) <= PREDICT_NOTE_MAX && !save.isPending) save.mutate();
+      }}
+      onChange={() => setOk(false)}
+      className="space-y-2"
+    >
+      <NoteBox id={id} label="نص هذه المباراة" help="يظهر للمشتركين مع المباراة. فارغ: لا شيء." value={text} set={setText} />
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="submit" disabled={!changed || chars(text) > PREDICT_NOTE_MAX || save.isPending} className={SOFT}>
+          {save.isPending ? 'يُحفظ…' : 'احفظ النص'}
+        </button>
+        {ok && (
+          <span role="status" className="text-sm text-ok">
+            حُفظ.
+          </span>
+        )}
+      </div>
+      {save.isError && <Problem>{said(save.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
+    </form>
+  );
+}
+
+function Winners({ round: r, now }: { round: RoundAdmin; now: number }) {
+  if (r.winnersList.length === 0) return <p className="text-sm text-muted">لم يفز أحد بهذه الجائزة.</p>;
+  return (
+    <div className="relative overflow-x-auto">
+      <table className="w-full min-w-[30rem] text-sm">
+        <caption className="sr-only">الفائزون بكروت {KIND[r.kind]}</caption>
+        <thead className="text-xs text-muted">
+          <tr>
+            <th className="py-1 text-start font-normal">الكرت</th>
+            <th className="py-1 text-start font-normal">التوقع</th>
+            <th className="py-1 text-start font-normal">العنوان والجهاز</th>
+            <th className="py-1 text-start font-normal">وقته</th>
+          </tr>
+        </thead>
+        <tbody>
+          {r.winnersList.map((w) => (
+            <tr key={w.code} className="border-t border-line">
+              <td className="py-1.5">
+                <span className="flex items-center gap-2">
+                  <Code>{w.code}</Code>
+                  <CopyCode code={w.code} />
+                </span>
+              </td>
+              <td className="py-1.5">{pickWords(r, w.pick)}</td>
+              <td className="py-1.5">
+                <span dir="ltr">{w.ip}</span> · {DEVICE[w.device] ?? w.device}
+              </td>
+              <td className="py-1.5">{whenText(w.predictedAt, now)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** One prize: what it is, then what can be done with it in its state. */
+function TierBlock({ round: r, pools, now }: { round: RoundAdmin; pools: PoolChoice[]; now: number }) {
+  return (
+    <section aria-label={KIND[r.kind]} className="space-y-2 rounded-lg border border-line p-3">
+      <p className="text-sm">
+        <span className="font-medium">{r.kind === 'score' ? '🏆' : '⚽'} {KIND[r.kind]}</span>
+        <span className="text-muted">
+          {' '}
+          · {counted(r.winners, CARDS)} {r.pool ? `من «${r.pool.name}»` : 'خاصة بالمباراة'} · {DRAW[r.draw]} · {counted(r.predictions, PREDICTIONS)}
+          {r.state === 'settled' && ` · صُرف ${count(r.cards.given)}`}
+        </span>
+      </p>
+      {r.state === 'open' && <ChangeOpen round={r} />}
+      {r.state === 'waiting' && <CancelWaiting round={r} />}
+      {r.state === 'settled' && <Winners round={r} now={now} />}
+      {r.state === 'cancelled' && r.cancelReason && <p className="text-sm text-muted">{CANCELLED[r.cancelReason]}</p>}
+      {(r.state === 'settled' || r.state === 'cancelled') && <Leftover round={r} pools={pools} />}
+    </section>
   );
 }
 
@@ -519,10 +792,11 @@ function Leftover({ round, pools }: { round: RoundAdmin; pools: PoolChoice[] }) 
   );
 }
 
-function RoundCard({ round, pools, now }: { round: RoundAdmin; pools: PoolChoice[]; now: number }) {
-  const r = round;
+/** A match: its prizes in one card (the score's first), its text, and its one result. */
+function MatchCard({ rounds, pools, now }: { rounds: RoundAdmin[]; pools: PoolChoice[]; now: number }) {
+  const r = rounds[0] as RoundAdmin;
   return (
-    <article aria-label={`${r.home} ضد ${r.away}`} className={`${CARD} space-y-2`}>
+    <article aria-label={`${r.home} ضد ${r.away}`} className={`${CARD} space-y-3`}>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h3 className="font-medium">
           {r.home} ضد {r.away}
@@ -531,57 +805,32 @@ function RoundCard({ round, pools, now }: { round: RoundAdmin; pools: PoolChoice
           {r.competition} · {whenText(r.kickoff, now)}
         </span>
       </div>
-      <p className="text-sm text-muted">
-        {KIND[r.kind]} · {counted(r.winners, CARDS)} {r.pool ? `من «${r.pool.name}»` : 'خاصة بالمباراة'} · {counted(r.predictions, PREDICTIONS)}
-        {r.state === 'settled' && ` · صُرف ${count(r.cards.given)}`}
-      </p>
-      {r.state === 'open' && <ChangeOpen round={r} />}
-      {r.state === 'waiting' && <Settle round={r} />}
       {r.state === 'settled' && r.result && (
-        <>
-          <p className="text-sm">
-            النتيجة المعتمدة: {r.home} {count(r.result.home)}، {r.away} {count(r.result.away)}.
-          </p>
-          {r.winnersList.length > 0 ? (
-            <div className="relative overflow-x-auto">
-              <table className="w-full min-w-[30rem] text-sm">
-                <caption className="sr-only">الفائزون بكروت هذه المباراة</caption>
-                <thead className="text-xs text-muted">
-                  <tr>
-                    <th className="py-1 text-start font-normal">الكرت</th>
-                    <th className="py-1 text-start font-normal">التوقع</th>
-                    <th className="py-1 text-start font-normal">العنوان والجهاز</th>
-                    <th className="py-1 text-start font-normal">وقته</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {r.winnersList.map((w) => (
-                    <tr key={w.code} className="border-t border-line">
-                      <td className="py-1.5">
-                        <span className="flex items-center gap-2">
-                          <Code>{w.code}</Code>
-                          <CopyCode code={w.code} />
-                        </span>
-                      </td>
-                      <td className="py-1.5">{pickWords(r, w.pick)}</td>
-                      <td className="py-1.5">
-                        <span dir="ltr">{w.ip}</span> · {DEVICE[w.device] ?? w.device}
-                      </td>
-                      <td className="py-1.5">{whenText(w.predictedAt, now)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="text-sm text-muted">لم يصب أحد.</p>
-          )}
-        </>
+        <p className="text-sm">
+          النتيجة المعتمدة: {r.home} {count(r.result.home)}، {r.away} {count(r.result.away)}.
+        </p>
       )}
-      {r.state === 'cancelled' && r.cancelReason && <p className="text-sm text-muted">{CANCELLED[r.cancelReason]}</p>}
-      {(r.state === 'settled' || r.state === 'cancelled') && <Leftover round={r} pools={pools} />}
+      {rounds.map((x) => (
+        <TierBlock key={`${x.id}-${x.state}-${x.draw}`} round={x} pools={pools} now={now} />
+      ))}
+      {r.state === 'waiting' && <Settle rounds={rounds} />}
+      {r.state !== 'cancelled' && <MatchNote round={r} />}
     </article>
   );
+}
+
+/** The rounds by match: a round with its pair when they are in the same state (both prizes of a match), the score's first. */
+export function byMatch(rounds: RoundAdmin[]): RoundAdmin[][] {
+  const out: RoundAdmin[][] = [];
+  const taken = new Set<number>();
+  for (const r of rounds) {
+    if (taken.has(r.id)) continue;
+    const pair = r.pairId === null ? undefined : rounds.find((x) => x.id === r.pairId && x.state === r.state);
+    const group = pair ? [r, pair].sort((a, b) => (a.kind === b.kind ? a.id - b.id : a.kind === 'score' ? -1 : 1)) : [r];
+    for (const x of group) taken.add(x.id);
+    out.push(group);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- التوقعات
@@ -592,7 +841,8 @@ export function PredictionsTab({ pools, predict }: { pools: PoolChoice[]; predic
   if (q.isPending) return <p className="text-sm text-muted">يُحمَّل…</p>;
   if (q.isError) return <Problem>{q.error instanceof ApiError ? q.error.message : 'تعذّر التحميل، حاول مرة أخرى.'}</Problem>;
   const now = q.dataUpdatedAt;
-  const free = q.data.upcoming.filter((m) => m.roundId === null);
+  // a coming match with a prize still to open
+  const free = q.data.upcoming.filter((m) => m.rounds.score === null || m.rounds.outcome === null);
   const match = free.find((m) => String(m.matchId) === chosen);
   const groups = [
     { state: 'open', title: 'مفتوحة للتوقع' },
@@ -609,7 +859,7 @@ export function PredictionsTab({ pools, predict }: { pools: PoolChoice[]; predic
           افتح التوقع لمباراة
         </h2>
         {free.length === 0 ? (
-          <p className="text-sm text-muted">لا مباراة قادمة في الأيام السبعة إلا وفُتح لها التوقع. المباريات من صفحة «المباريات».</p>
+          <p className="text-sm text-muted">لا مباراة قادمة في الأيام السبعة إلا وفُتحت جائزتاها. المباريات من صفحة «المباريات».</p>
         ) : (
           <div className="flex min-w-0 max-w-full flex-col gap-1">
             <label htmlFor={id} className="text-xs text-muted">
@@ -620,6 +870,7 @@ export function PredictionsTab({ pools, predict }: { pools: PoolChoice[]; predic
               {free.map((m) => (
                 <option key={m.matchId} value={m.matchId}>
                   {m.home} ضد {m.away} · {whenText(m.kickoff, now)}
+                  {m.rounds.score !== null || m.rounds.outcome !== null ? ' · أضف جائزة' : ''}
                   {m.hidden ? ' · مخفية من الكارت' : ''}
                 </option>
               ))}
@@ -629,15 +880,15 @@ export function PredictionsTab({ pools, predict }: { pools: PoolChoice[]; predic
         {match && <PredictSetup key={match.matchId} match={match} pools={pools} now={now} done={() => setChosen('')} />}
       </section>
       {groups.map((g) => {
-        const list = q.data.rounds.filter((r) => (g.state === 'closed' ? r.state === 'settled' || r.state === 'cancelled' : r.state === g.state));
+        const list = byMatch(q.data.rounds.filter((r) => (g.state === 'closed' ? r.state === 'settled' || r.state === 'cancelled' : r.state === g.state)));
         if (!list.length) return null;
         return (
           <section key={g.state} aria-label={g.title} className="space-y-3">
             <h2 className="font-medium">
               {g.title} ({count(list.length)})
             </h2>
-            {list.map((r) => (
-              <RoundCard key={`${r.id}-${r.state}`} round={r} pools={pools} now={now} />
+            {list.map((rs) => (
+              <MatchCard key={rs.map((r) => `${r.id}-${r.state}`).join('+')} rounds={rs} pools={pools} now={now} />
             ))}
           </section>
         );
@@ -649,8 +900,8 @@ export function PredictionsTab({ pools, predict }: { pools: PoolChoice[]; predic
 // ---------------------------------------------------------------- a row of "المباريات"
 /**
  * "توقّع واربح" in a match's row of the matches page: for a coming match (not started, within the
- * next 7 days) the same setup as the tab; for one already opened, the way to it. One list for the
- * whole page (the rounds' query), and the pools only once the form opens.
+ * next 7 days) the same setup as the tab, while a prize is still to open; for one with both, the way
+ * to it. One list for the whole page (the rounds' query), and the pools only once the form opens.
  */
 export function MatchPredictButton({ matchId }: { matchId: number }) {
   const rounds = useQuery({ queryKey: ROUNDS_KEY, queryFn: () => adminApi.get<RoundsList>('/api/admin/cards/rounds'), staleTime: 30_000 });
@@ -658,18 +909,21 @@ export function MatchPredictButton({ matchId }: { matchId: number }) {
   const pools = useQuery({ queryKey: [...KEY, 'overview'], queryFn: () => adminApi.get<{ pools: PoolChoice[] }>('/api/admin/cards'), enabled: open });
   const m = rounds.data?.upcoming?.find((x) => x.matchId === matchId);
   if (!m) return null;
-  if (m.roundId !== null)
-    return (
-      <Link to="/admin/cards?tab=predictions" className="rounded-full bg-accent/15 px-3 py-1 text-xs font-medium text-accent">
-        التوقع مفعّل
-      </Link>
-    );
+  const some = m.rounds.score !== null || m.rounds.outcome !== null;
+  const both = m.rounds.score !== null && m.rounds.outcome !== null;
   return (
     <>
-      <button type="button" aria-expanded={open} onClick={() => setOpen((x) => !x)} className={SOFT}>
-        توقّع واربح
-      </button>
-      {open && (
+      {some && (
+        <Link to="/admin/cards?tab=predictions" className="rounded-full bg-accent/15 px-3 py-1 text-xs font-medium text-accent">
+          التوقع مفعّل
+        </Link>
+      )}
+      {!both && (
+        <button type="button" aria-expanded={open} onClick={() => setOpen((x) => !x)} className={SOFT}>
+          {some ? 'أضف جائزة' : 'توقّع واربح'}
+        </button>
+      )}
+      {open && !both && (
         <div className="basis-full space-y-2 border-t border-line pt-3">
           {pools.data ? <PredictSetup match={m} pools={pools.data.pools} now={rounds.dataUpdatedAt} done={() => setOpen(false)} /> : pools.isError ? <Problem>{said(pools.error, 'تعذّر التحميل، حاول مرة أخرى.')}</Problem> : <p className="text-sm text-muted">يُحمَّل…</p>}
         </div>

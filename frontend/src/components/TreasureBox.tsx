@@ -2,11 +2,11 @@
 // for watchers only since T130 (FR-1613; decisions ق-11.62 to ق-11.71, from ق-11.78). Shown to
 // subscribers and the owner as «هدية المشاهدة» since ق-11.84; "treasure" stays the code's name.
 //
-// In the frame of every page. Browsing counts for nothing: what counts is the time something plays
-// from the portal (a film or an episode in the player, a live channel, a song in the audio bar),
-// the page in view or not (the audio bar plays with the screen off). When it reaches the owner's
-// «مدة المشاهدة» and the subscriber is not on a player (they left it, or the audio bar plays while
-// they browse), the phone asks the server for a roll and counts again from nothing. The server
+// In the frame of every page. Browsing counts for nothing: what counts is the time a film, an episode
+// or a video plays in the player (/watch/…). T131.3 (decision ق-11.98, the owner's ask): a live
+// channel (/live/…) and a song in the audio bar count for nothing, as the server counts them. When
+// it reaches the owner's «مدة المشاهدة» and the subscriber left the player, the phone asks the server
+// for a roll and counts again from nothing. The server
 // decides on what it saw itself (backend stats/watch.ts): this count only saves asking for nothing.
 // On a box, a gift floats above the bottom bar until its ticket runs out (two minutes, from the
 // answer, not on this phone's clock). Never over a player. A press opens it: the card with
@@ -23,7 +23,6 @@ import { deviceId, markTreasureNotice, treasureNoticeShown } from '../device/sto
 import { api, ApiError } from '../lib/api';
 import { whenText } from '../lib/cardTime';
 import { excludedUntilMs, useTreasureLook } from '../lib/treasure';
-import { useAudioState } from '../player/AudioPlayer';
 import { CardCode } from './CardCode';
 import { CardDialog } from './CardDialog';
 
@@ -43,8 +42,12 @@ export const isPlayer = (path: string): boolean => /^\/(watch|live)\/[^/]+/.test
 /** A second of playing counts this much at most: a phone asleep for a while counts no more than a minute of it. */
 export const TICK_MAX_MS = 60_000;
 
-/** Something of the portal is playing in a page: a film, an episode, a live channel (the audio bar is told apart). An ended video is paused. */
+/** Something of the portal is playing in a page. An ended video is paused. */
 export const videoPlaying = (): boolean => [...document.querySelectorAll('video')].some((v) => !v.paused);
+/** The player of a film, an episode or a video: the only page whose playing counts (ق-11.98); never a live channel's. */
+export const isWatchPage = (path: string): boolean => /^\/watch\/[^/]+/.test(path);
+/** Watching that counts: a video playing on the player of a film, an episode or a video (ق-11.98). */
+export const watching = (path: string): boolean => isWatchPage(path) && videoPlaying();
 
 const SAID: Record<Exclude<OpenResult, { ok: true }>['reason'], string> = {
   closed: 'توقّفت هدية المشاهدة الآن.',
@@ -73,7 +76,6 @@ export function TreasureBox({ raised = false }: { raised?: boolean }) {
   const { pathname } = useLocation();
   const look = useTreasureLook();
   const active = look.data?.status === 'active' ? look.data : null;
-  const audioPlaying = useAudioState().playing;
 
   const [box, setBox] = useState<{ ticket: string; until: number } | null>(null);
   const [result, setResult] = useState<OpenResult | null>(null);
@@ -101,14 +103,12 @@ export function TreasureBox({ raised = false }: { raised?: boolean }) {
   const busy = useRef(false);
   const settings = useRef(active);
   const received = useRef(look.dataUpdatedAt);
-  const audio = useRef(audioPlaying);
   const ask = useRef(roll.mutate);
   /** When the strip goes by itself (this phone's clock): checked every second with the count. */
   const stripEnd = useRef(0);
   useEffect(() => {
     settings.current = active;
     received.current = look.dataUpdatedAt;
-    audio.current = audioPlaying;
     ask.current = roll.mutate;
     busy.current = roll.isPending || box !== null || result !== null;
   });
@@ -144,7 +144,7 @@ export function TreasureBox({ raised = false }: { raised?: boolean }) {
       const now = Date.now();
       const step = Math.min(Math.max(0, now - lastTick.current), TICK_MAX_MS);
       lastTick.current = now;
-      if (!busy.current && (audio.current || videoPlaying())) watched.current += step / 1000;
+      if (!busy.current && watching(here.current)) watched.current += step / 1000;
       if (stripEnd.current && now >= stripEnd.current) {
         stripEnd.current = 0;
         setStrip(null);

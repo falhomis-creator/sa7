@@ -10,12 +10,14 @@ import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router';
 import { deviceId } from '../device/store';
 import { api } from '../lib/api';
-import { METHOD_NAME, MY_CARDS_KEY, useMyCards, type MyCard } from '../lib/myCards';
+import { METHOD_NAME, MY_CARDS_KEY, TIER_WON, useMyCards, type MyCard } from '../lib/myCards';
 import { onPlayer } from './AnnouncementBar';
 import { CardCode } from './CardCode';
 import { CardDialog } from './CardDialog';
 
-export function winLine(c: Pick<MyCard, 'method' | 'match'>): string {
+export function winLine(c: Pick<MyCard, 'method' | 'match' | 'tier'>): string {
+  // T131.3 (ق-11.92): which prize: «أصبت النتيجة بالضبط في مباراة الهلال × النصر.»
+  if (c.method === 'prediction' && c.tier) return c.match ? `${TIER_WON[c.tier]} في مباراة ${c.match}.` : `${TIER_WON[c.tier]}.`;
   if (c.method === 'prediction') return c.match ? `أصبت توقع مباراة ${c.match}.` : 'أصبت توقع المباراة.';
   return `من ${METHOD_NAME[c.method]}.`;
 }

@@ -1,6 +1,7 @@
 // T129.4 — "هدية المشاهدة" for the subscriber (FR-1612; contract 3.12; decisions ق-11.42 to ق-11.46),
 // for watchers only since T130.2 (FR-1613; ق-11.62 to ق-11.71, from ق-11.78): the seconds counted
-// only while something plays (a video in a page, the audio bar), the roll when they reach the
+// only while a video plays on the player of a film, an episode or a video (T131.3, ق-11.98: not a
+// live channel, not the audio bar), the roll when they reach the
 // owner's number and the subscriber is off a player, the floating box and its end, opening it,
 // every reason a box gives no card, the owner's text, a phone left out for downloading told once,
 // nothing over a player and nothing at all while the treasure is hidden.
@@ -9,7 +10,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../src/app/router';
-import { isPlayer, STRIP_MS, TICK_MAX_MS, TreasureBox, type OpenResult } from '../src/components/TreasureBox';
+import { isPlayer, isWatchPage, STRIP_MS, TICK_MAX_MS, TreasureBox, type OpenResult } from '../src/components/TreasureBox';
 import { clearDevice, readDevice } from '../src/device/store';
 
 const myId = () => readDevice().id;
@@ -160,21 +161,21 @@ describe('the count and the roll', () => {
 
   it('the owner\'s seconds: one short, leaving asks nothing; back, one more second, leaving asks', async () => {
     rolled = () => json({ box: false });
-    const { go } = await onPlayer('/live/3');
+    const { go } = await onPlayer('/watch/a');
     const v = video();
     await seconds(9);
-    await go('/live');
+    await go('/title/a');
     expect(rolls()).toHaveLength(0);
-    await go('/live/3');
+    await go('/watch/a');
     await seconds(1);
     v.remove();
     await go('/');
     expect(rolls()).toHaveLength(1);
     // counted from zero again
-    await go('/live/4');
+    await go('/watch/b');
     video();
     await seconds(9);
-    await go('/live');
+    await go('/title/b');
     expect(rolls()).toHaveLength(1);
   });
 
@@ -191,20 +192,36 @@ describe('the count and the roll', () => {
     expect(rolls()).toHaveLength(0);
   });
 
-  it('the audio bar playing counts on any page, and the roll comes there (not on a player)', async () => {
+  it('T131.3 (ق-11.98): a live channel and the audio bar count nothing; a film does', async () => {
     rolled = () => json({ box: false });
     const { go } = await onPlayer('/live/3');
-    audio.playing = true;
-    await go('/watch/abc'); // a render that reads the audio bar's state
-    await seconds(15);
+    // a live channel playing ten minutes
+    const v = video();
+    await seconds(600);
+    v.remove();
+    await go('/live');
     expect(rolls()).toHaveLength(0);
+    // the audio bar playing ten minutes, browsing and on a film's page with nothing playing in it
+    audio.playing = true;
     await go('/tab/a');
+    await seconds(300);
+    await go('/watch/abc');
+    await seconds(300);
+    await go('/');
+    expect(rolls()).toHaveLength(0);
+    audio.playing = false;
+    // a film: the owner's seconds, then leaving asks
+    await go('/watch/abc');
+    video();
+    await seconds(10);
+    document.querySelectorAll('video').forEach((x) => x.remove());
+    await go('/');
     expect(rolls()).toHaveLength(1);
-    // browsing while it plays: the next roll after the owner's seconds, where the subscriber is
-    await seconds(9);
-    expect(rolls()).toHaveLength(1);
-    await seconds(1);
-    expect(rolls()).toHaveLength(2);
+  });
+
+  it('only the player of a film, an episode or a video is watching', () => {
+    for (const p of ['/watch/abc', '/watch/42']) expect(isWatchPage(p), p).toBe(true);
+    for (const p of ['/live/7', '/live', '/watch', '/title/abc', '/', '/watching']) expect(isWatchPage(p), p).toBe(false);
   });
 
   it('a phone asleep a long while counts a minute of it at most', async () => {
@@ -323,15 +340,26 @@ describe('the box', () => {
     await act(async () => {});
     expect(box()).not.toBeNull();
     expect(screen.getByRole('button', { name: 'إخفاء الصندوق' })).toBeTruthy();
-    audio.playing = true;
-    await m.go('/tab/b');
+    // a film a minute while it waits: nothing counted
+    await m.go('/watch/b');
+    const w = video();
     await seconds(60);
+    w.remove();
+    await m.go('/tab/b');
     expect(rolls()).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'إخفاء الصندوق' }));
     expect(box()).toBeNull();
+    await m.go('/watch/b');
+    const x = video();
     await seconds(9);
+    x.remove();
+    await m.go('/tab/c');
     expect(rolls()).toHaveLength(1);
+    await m.go('/watch/b');
+    video();
     await seconds(1);
+    document.querySelectorAll('video').forEach((y) => y.remove());
+    await m.go('/tab/d');
     expect(rolls()).toHaveLength(2);
   });
 
@@ -354,14 +382,23 @@ describe('the box', () => {
     fireEvent.click(box()!);
     await flush();
     expect(screen.getByRole('dialog')).toBeTruthy();
-    audio.playing = true;
-    await m.go('/tab/b');
+    // a film playing a minute behind it: nothing counted
+    const w = video();
     await seconds(60);
+    w.remove();
     expect(rolls()).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'إغلاق' }));
+    await m.go('/watch/b');
+    const x = video();
     await seconds(9);
+    x.remove();
+    await m.go('/tab/c');
     expect(rolls()).toHaveLength(1);
+    await m.go('/watch/b');
+    video();
     await seconds(1);
+    document.querySelectorAll('video').forEach((y) => y.remove());
+    await m.go('/tab/d');
     expect(rolls()).toHaveLength(2);
   });
 

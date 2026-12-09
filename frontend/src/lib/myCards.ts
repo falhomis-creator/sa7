@@ -13,6 +13,8 @@ export interface MyCard {
   code: string;
   method: CardMethod;
   match: string | null;
+  /** T131.2: the prize of a prediction's card (ق-11.92); null for the other ways, absent in a card kept before. */
+  tier?: 'score' | 'outcome' | null;
   wonAt: string;
   seen: boolean;
 }
@@ -23,6 +25,8 @@ export interface MyCards {
 
 export const MY_CARDS_KEY = ['cards', 'mine'] as const;
 export const METHOD_NAME: Record<CardMethod, string> = { lucky: 'ساعة الحظ', treasure: 'هدية المشاهدة', prediction: 'توقّع المباراة' };
+/** What a prediction's winner got right (T131.3, ق-11.92): the card of the match, «كروتي» and the congratulations panel. */
+export const TIER_WON: Record<'score' | 'outcome', string> = { score: 'أصبت النتيجة بالضبط', outcome: 'أصبت الفائز' };
 
 /** Asked when the portal opens and when the subscriber comes back to it; never every few minutes. */
 export function useMyCards() {

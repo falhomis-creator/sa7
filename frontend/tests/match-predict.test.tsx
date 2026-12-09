@@ -1,13 +1,15 @@
 // T129.5 — "توقّع واربح" in today's matches card (FR-1612; contract 3.12; decisions ق-11.17 to
 // ق-11.23, from ق-11.47): the offer under an opened match, the sheet, the score or who wins, the
-// answer, the line until the kickoff and after the result, the winner's card.
+// answer, the line until the kickoff and after the result, the winner's card. T131.3 (ق-11.88 to
+// ق-11.95, ق-11.99): a match with its prizes; one prediction for both; never how cards are drawn.
+// The tests of one prize build a match of one tier (`round`).
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../src/app/router';
 import type { TodayMatch } from '../src/components/MatchesCard';
-import { pickText, resultText, type SubRound } from '../src/components/MatchPredict';
+import { pickText, resultText, type SubMatch, type SubTier } from '../src/components/MatchPredict';
 import { clearDevice, readDevice } from '../src/device/store';
 import { makeQueryClient } from '../src/lib/queryClient';
 import type { HomeResponse } from '../src/lib/types';
@@ -18,23 +20,14 @@ vi.unmock('../src/components/MatchPredict');
 const HOME = { announcements: [], matches: null, trending: null, suggestEnabled: false, tabs: [], rows: [] } as unknown as HomeResponse;
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
 const m = (id: number, home: string, away: string): TodayMatch => ({ id, competition: 'دوري روشن', home, away, kickoff: '2026-12-07T18:00:00Z', kickoffLocal: '21:00', status: 'scheduled', score: null, channelId: null });
-const round = (more: Partial<SubRound> = {}): SubRound => ({
-  id: 4,
-  matchId: 1,
-  competition: 'دوري روشن',
-  home: 'الهلال',
-  away: 'النصر',
-  kind: 'score',
-  winners: 2,
-  kickoff: '2026-12-07T18:00:00Z',
-  locksInS: 3600,
-  state: 'open',
-  mine: null,
-  result: null,
-  verdict: null,
-  card: null,
-  ...more,
-});
+type One = Omit<SubMatch, 'tiers'> & Pick<SubTier, 'kind' | 'winners' | 'verdict' | 'card'> & { tiers?: SubTier[] };
+/** A match of one prize (unless `tiers` is given): its kind, cards, verdict and card are the prize's. */
+const round = (more: Partial<One> = {}): SubMatch => {
+  const o: One = { id: 4, matchId: 1, competition: 'دوري روشن', home: 'الهلال', away: 'النصر', kind: 'score', winners: 2, kickoff: '2026-12-07T18:00:00Z', locksInS: 3600, state: 'open', note: null, mine: null, result: null, verdict: null, card: null, ...more };
+  const { kind, winners, verdict, card, tiers, ...rest } = o;
+  return { ...rest, tiers: tiers ?? [{ roundId: o.id, kind, winners, state: o.state, verdict, card }] };
+};
+const look = (...matches: SubMatch[]) => json({ status: 'active', note: null, matches });
 
 interface Call {
   method: string;
@@ -50,8 +43,8 @@ beforeEach(() => {
   clearDevice();
   localStorage.clear();
   calls = [];
-  looked = () => json({ status: 'active', rounds: [round()] });
-  sent = (b) => json({ ok: true, created: true, round: round({ mine: { home: (b.home as number) ?? null, away: (b.away as number) ?? null, outcome: 'home', at: '2026-12-07T15:00:00Z' } }) }, 201);
+  looked = () => look(round());
+  sent = (b) => json({ ok: true, created: true, match: round({ mine: { home: (b.home as number) ?? null, away: (b.away as number) ?? null, outcome: 'home', at: '2026-12-07T15:00:00Z' } }) }, 201);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -77,6 +70,7 @@ function openHome() {
   );
 }
 const line = async (name: string) => within(await screen.findByRole('listitem', { name }));
+const cleanupAll = () => cleanup();
 const looks = () => calls.filter((c) => c.url === '/api/cards/predict' && c.method === 'GET');
 const posts = () => calls.filter((c) => c.url === '/api/cards/predict' && c.method === 'POST');
 
@@ -84,8 +78,8 @@ describe('the words', () => {
   it('names with the numbers; who wins; a result', () => {
     const r = round();
     expect(pickText(r, { home: 2, away: 1, outcome: 'home' })).toBe('الهلال 2، النصر 1');
-    expect(pickText({ ...r, kind: 'outcome' }, { home: null, away: null, outcome: 'away' })).toBe('فوز النصر');
-    expect(pickText({ ...r, kind: 'outcome' }, { home: null, away: null, outcome: 'draw' })).toBe('تعادل');
+    expect(pickText(r, { home: null, away: null, outcome: 'away' })).toBe('فوز النصر');
+    expect(pickText(r, { home: null, away: null, outcome: 'draw' })).toBe('تعادل');
     expect(resultText(r, { home: 0, away: 3 })).toBe('الهلال 0، النصر 3');
   });
 });
@@ -116,7 +110,7 @@ describe('the offer', () => {
         calls.push({ method: init?.method ?? 'GET', url: u.pathname, body: undefined, device: null });
         if (u.pathname === '/api/home') return json(HOME);
         if (u.pathname === '/api/matches/today') return json({ hidden: false, updatedAt: null, stale: false, matches: [] });
-        return json({ status: 'active', rounds: [] });
+        return look();
       }),
     );
     openHome();
@@ -126,7 +120,7 @@ describe('the offer', () => {
   });
 
   it('a round whose match is gone from the card is not shown', async () => {
-    looked = () => json({ status: 'active', rounds: [round({ matchId: null })] });
+    looked = () => look(round({ matchId: null }));
     openHome();
     await line('الهلال ضد النصر');
     await waitFor(() => expect(looks()).toHaveLength(1));
@@ -139,7 +133,12 @@ describe('the sheet', () => {
     openHome();
     fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: 'توقّع واربح · كرتان' }));
     const sheet = within(await screen.findByRole('dialog', { name: 'توقّع واربح' }));
-    expect(sheet.getByText(/كرتان لأسبق التوقعات الصحيحة/)).toBeTruthy();
+    // the prize and its cards; nothing of how they are drawn (ق-11.99)
+    expect(sheet.getByRole('list', { name: 'الجوائز' }).textContent).toBe('🏆النتيجة بالضبط:كرتان');
+    expect(sheet.queryByText(/أسبق|قرعة|وقت التعديل/)).toBeNull();
+    // the score alone: asked, never taken away, no winner's buttons
+    expect(sheet.queryByRole('button', { name: 'بلا نتيجة' })).toBeNull();
+    expect(sheet.queryByRole('radio')).toBeNull();
     const minus = sheet.getByRole('button', { name: 'أنقص أهداف الهلال' }) as HTMLButtonElement;
     expect(minus.disabled).toBe(true);
     fireEvent.click(sheet.getByRole('button', { name: 'زد أهداف الهلال' }));
@@ -148,7 +147,7 @@ describe('the sheet', () => {
     expect(sheet.getByRole('status', { name: 'أهداف الهلال' }).textContent).toBe('2');
     expect(minus.disabled).toBe(false);
     // what the server answers after this send
-    looked = () => json({ status: 'active', rounds: [round({ mine: { home: 2, away: 1, outcome: 'home', at: '2026-12-07T15:00:00Z' } })] });
+    looked = () => look(round({ mine: { home: 2, away: 1, outcome: 'home', at: '2026-12-07T15:00:00Z' } }));
     fireEvent.click(sheet.getByRole('button', { name: 'أرسل توقعي' }));
     expect((await sheet.findByRole('status', { name: '' })).textContent).toMatch(/^وصل توقعك: الهلال 2، النصر 1\./);
     expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, home: 2, away: 1 });
@@ -160,7 +159,7 @@ describe('the sheet', () => {
   });
 
   it('the plus stops at 20', async () => {
-    looked = () => json({ status: 'active', rounds: [round({ mine: { home: 19, away: 0, outcome: 'home', at: '2026-12-07T15:00:00Z' } })] });
+    looked = () => look(round({ mine: { home: 19, away: 0, outcome: 'home', at: '2026-12-07T15:00:00Z' } }));
     openHome();
     fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: /\. تعديل$/ }));
     const sheet = within(await screen.findByRole('dialog'));
@@ -172,12 +171,14 @@ describe('the sheet', () => {
   });
 
   it('who wins: three choices, nothing sent until one is chosen', async () => {
-    looked = () => json({ status: 'active', rounds: [round({ kind: 'outcome', winners: 1 })] });
-    sent = () => json({ ok: true, created: true, round: round({ kind: 'outcome', mine: { home: null, away: null, outcome: 'draw', at: '2026-12-07T15:00:00Z' } }) }, 201);
+    looked = () => look(round({ kind: 'outcome', winners: 1 }));
+    sent = () => json({ ok: true, created: true, match: round({ kind: 'outcome', mine: { home: null, away: null, outcome: 'draw', at: '2026-12-07T15:00:00Z' } }) }, 201);
     openHome();
     fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: 'توقّع واربح · كرت واحد' }));
     const sheet = within(await screen.findByRole('dialog'));
-    expect(sheet.getByText(/كرت واحد لأسبق توقع صحيح/)).toBeTruthy();
+    expect(sheet.getByRole('list', { name: 'الجوائز' }).textContent).toBe('⚽الفائز أو التعادل:كرت واحد');
+    // who wins alone: no score to add
+    expect(sheet.queryByRole('button', { name: /أضف النتيجة/ })).toBeNull();
     expect(sheet.getAllByRole('radio').map((r) => r.textContent)).toEqual(['فوز الهلال', 'تعادل', 'فوز النصر']);
     expect((sheet.getByRole('button', { name: 'أرسل توقعي' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(sheet.getByRole('radio', { name: 'تعادل' }));
@@ -188,7 +189,7 @@ describe('the sheet', () => {
   });
 
   it('refused: the reason, and no send button once locked; an error without an answer says why', async () => {
-    sent = () => json({ ok: false, reason: 'locked', round: round({ state: 'waiting', locksInS: 0 }) });
+    sent = () => json({ ok: false, reason: 'locked', match: round({ state: 'waiting', locksInS: 0 }) });
     openHome();
     fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: /توقّع واربح/ }));
     let sheet = within(await screen.findByRole('dialog'));
@@ -223,8 +224,8 @@ describe('the sheet', () => {
 });
 
 describe('the line after the kickoff', () => {
-  const after = (r: SubRound) => {
-    looked = () => json({ status: 'active', rounds: [r] });
+  const after = (r: SubMatch) => {
+    looked = () => look(r);
     openHome();
     return line('الهلال ضد النصر');
   };
@@ -237,7 +238,7 @@ describe('the line after the kickoff', () => {
     expect(await (await after(round({ state: 'waiting', locksInS: 0 }))).findByText('أُقفل التوقع لهذه المباراة.')).toBeTruthy();
   });
   it('right but late; not right; cancelled', async () => {
-    expect(await (await after(round({ state: 'settled', locksInS: 0, mine, result: { home: 2, away: 1 }, verdict: 'right' }))).findByText('أصبت التوقع، لكن سبقك غيرك إلى الكروت.')).toBeTruthy();
+    expect(await (await after(round({ state: 'settled', locksInS: 0, mine, result: { home: 2, away: 1 }, verdict: 'right' }))).findByText('أصبت التوقع، لكن الكروت ذهبت لغيرك هذه المرة.')).toBeTruthy();
   });
   it('not right', async () => {
     expect(await (await after(round({ state: 'settled', locksInS: 0, mine, result: { home: 0, away: 0 }, verdict: 'wrong' }))).findByText('لم يصب توقعك هذه المرة.')).toBeTruthy();
@@ -261,9 +262,10 @@ describe('the line after the kickoff', () => {
 
   it('won: the card in the sheet, with the result and "نسخ الكرت"', async () => {
     const l = await after(round({ state: 'settled', locksInS: 0, mine, result: { home: 2, away: 1 }, verdict: 'won', card: { id: 12, code: '48217731', wonAt: '2026-12-07T20:10:00Z' } }));
-    fireEvent.click(await l.findByRole('button', { name: 'مبروك! أصبت التوقع: اعرض كرتك' }));
+    fireEvent.click(await l.findByRole('button', { name: 'مبروك! أصبت النتيجة بالضبط: اعرض كرتك' }));
     const sheet = within(await screen.findByRole('dialog', { name: 'مبروك! أصبت التوقع' }));
     expect(sheet.getByText('النتيجة: الهلال 2، النصر 1.')).toBeTruthy();
+    expect(sheet.getByText('أصبت النتيجة بالضبط. كرتك المجاني: أدخله في صفحة دخول الشبكة.')).toBeTruthy();
     expect(sheet.getByText('48217731').getAttribute('dir')).toBe('ltr');
     expect(sheet.getByRole('button', { name: 'نسخ الكرت' })).toBeTruthy();
     expect(sheet.queryByRole('button', { name: /أرسل|عدّل/ })).toBeNull();
@@ -274,7 +276,7 @@ describe('the line after the kickoff', () => {
 
 describe('the kickoff', () => {
   it('a round already closed does not make the card ask again', async () => {
-    looked = () => json({ status: 'active', rounds: [round({ state: 'waiting', locksInS: 0 }), round({ id: 5, matchId: 2, locksInS: 900 })] });
+    looked = () => look(round({ state: 'waiting', locksInS: 0 }), round({ id: 5, matchId: 2, locksInS: 900 }));
     openHome();
     await waitFor(() => expect(looks()).toHaveLength(1));
     await new Promise((r) => setTimeout(r, 2500));
@@ -282,11 +284,121 @@ describe('the kickoff', () => {
   });
 
   it('the card asks again a second after the next round closes (the server\'s seconds)', async () => {
-    looked = () => json({ status: 'active', rounds: [round({ locksInS: 1 }), round({ id: 5, matchId: 2, locksInS: 900 })] });
+    looked = () => look(round({ locksInS: 1 }), round({ id: 5, matchId: 2, locksInS: 900 }));
     openHome();
     await waitFor(() => expect(looks()).toHaveLength(1));
-    looked = () => json({ status: 'active', rounds: [round({ state: 'waiting', locksInS: 0 }), round({ id: 5, matchId: 2, locksInS: 898 })] });
+    looked = () => look(round({ state: 'waiting', locksInS: 0 }), round({ id: 5, matchId: 2, locksInS: 898 }));
     await waitFor(() => expect(looks()).toHaveLength(2), { timeout: 3500 });
     expect(await (await line('الهلال ضد النصر')).findByText('أُقفل التوقع لهذه المباراة.')).toBeTruthy();
+  });
+});
+
+describe('two prizes for a match (T131.3, ق-11.90 to ق-11.95)', () => {
+  const both = (more: Partial<One> = {}) =>
+    round({
+      note: 'الجائزة الكبرى كرت 500\nوالفائز كرت 200',
+      tiers: [
+        { roundId: 4, kind: 'score', winners: 2, state: more.state ?? 'open', verdict: null, card: null },
+        { roundId: 5, kind: 'outcome', winners: 10, state: more.state ?? 'open', verdict: null, card: null },
+      ],
+      ...more,
+    });
+  const openSheet = async () => {
+    fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: /توقّع واربح|تعديل$/ }));
+    return within(await screen.findByRole('dialog'));
+  };
+  const checked = (sheet: ReturnType<typeof within>) =>
+    sheet
+      .getAllByRole('radio')
+      .filter((r: HTMLElement) => r.getAttribute('aria-checked') === 'true')
+      .map((r: HTMLElement) => r.textContent);
+
+  it('the offer counts both prizes; the sheet shows each, the owner\'s text, who wins, and the score to add', async () => {
+    looked = () => look(both());
+    openHome();
+    expect(await (await line('الهلال ضد النصر')).findByRole('button', { name: 'توقّع واربح · 12 كرتاً' })).toBeTruthy();
+    const sheet = await openSheet();
+    expect(sheet.getByRole('list', { name: 'الجوائز' }).textContent).toBe('🏆النتيجة بالضبط:كرتان⚽الفائز أو التعادل:10 كروت');
+    expect(sheet.getByText(/الجائزة الكبرى كرت 500/).textContent).toBe('الجائزة الكبرى كرت 500\nوالفائز كرت 200');
+    expect(sheet.queryByText(/أسبق|قرعة|وقت التعديل/)).toBeNull();
+    expect(sheet.getAllByRole('radio').map((r) => r.textContent)).toEqual(['فوز الهلال', 'تعادل', 'فوز النصر']);
+    expect(sheet.queryByRole('group', { name: 'النتيجة بالضبط' })).toBeNull();
+    expect((sheet.getByRole('button', { name: 'أرسل توقعي' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('who wins alone: sent as the winner, to the match\'s first round', async () => {
+    looked = () => look(both());
+    sent = () => json({ ok: true, created: true, match: both({ mine: { home: null, away: null, outcome: 'away', at: '2026-12-07T15:00:00Z' } }) }, 201);
+    openHome();
+    const sheet = await openSheet();
+    fireEvent.click(sheet.getByRole('radio', { name: 'فوز النصر' }));
+    fireEvent.click(sheet.getByRole('button', { name: 'أرسل توقعي' }));
+    expect((await sheet.findByRole('status')).textContent).toMatch(/^وصل توقعك: فوز النصر\. يُقفل التوقع عند صافرة البداية\.$/);
+    expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'away' });
+  });
+
+  it('the score added starts from the winner chosen; the winner follows the numbers; sent as the score alone', async () => {
+    looked = () => look(both());
+    openHome();
+    const sheet = await openSheet();
+    fireEvent.click(sheet.getByRole('radio', { name: 'فوز الهلال' }));
+    fireEvent.click(sheet.getByRole('button', { name: '🏆 أضف النتيجة بالضبط (الجائزة الكبرى)' }));
+    const score = within(sheet.getByRole('group', { name: 'النتيجة بالضبط' }));
+    expect([score.getByRole('status', { name: 'أهداف الهلال' }).textContent, score.getByRole('status', { name: 'أهداف النصر' }).textContent]).toEqual(['1', '0']);
+    fireEvent.click(score.getByRole('button', { name: 'زد أهداف النصر' }));
+    expect(checked(sheet)).toEqual(['تعادل']);
+    fireEvent.click(score.getByRole('button', { name: 'زد أهداف النصر' }));
+    expect(checked(sheet)).toEqual(['فوز النصر']);
+    fireEvent.click(sheet.getByRole('button', { name: 'أرسل توقعي' }));
+    await waitFor(() => expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, home: 1, away: 2 }));
+  });
+
+  it('a winner the numbers do not make takes the score away; «بلا نتيجة» too', async () => {
+    looked = () => look(both({ mine: { home: 3, away: 1, outcome: 'home', at: '2026-12-07T15:00:00Z' } }));
+    openHome();
+    let sheet = await openSheet();
+    // its score comes back with the sheet
+    expect(within(sheet.getByRole('group', { name: 'النتيجة بالضبط' })).getByRole('status', { name: 'أهداف الهلال' }).textContent).toBe('3');
+    expect(checked(sheet)).toEqual(['فوز الهلال']);
+    // the same winner keeps the numbers
+    fireEvent.click(sheet.getByRole('radio', { name: 'فوز الهلال' }));
+    expect(sheet.queryByRole('group', { name: 'النتيجة بالضبط' })).not.toBeNull();
+    fireEvent.click(sheet.getByRole('radio', { name: 'تعادل' }));
+    expect(sheet.queryByRole('group', { name: 'النتيجة بالضبط' })).toBeNull();
+    expect(checked(sheet)).toEqual(['تعادل']);
+    fireEvent.click(sheet.getByRole('button', { name: 'عدّل توقعي' }));
+    await waitFor(() => expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'draw' }));
+    fireEvent.click(sheet.getByRole('button', { name: 'إغلاق' }));
+    sheet = await openSheet();
+    fireEvent.click(sheet.getByRole('button', { name: 'بلا نتيجة' }));
+    expect(sheet.queryByRole('group', { name: 'النتيجة بالضبط' })).toBeNull();
+    expect(checked(sheet)).toEqual(['فوز الهلال']);
+  });
+
+  it('the score\'s card: said as the exact score; who wins as the winner; right without a card, neutrally', async () => {
+    const card = { id: 12, code: '48217731', wonAt: '2026-12-07T20:10:00Z' };
+    const settled = (score: SubTier['verdict'], winner: SubTier['verdict'], withCard: 'score' | 'outcome' | null) =>
+      both({
+        state: 'settled',
+        locksInS: 0,
+        result: { home: 2, away: 1 },
+        mine: { home: 2, away: 1, outcome: 'home', at: '2026-12-07T15:00:00Z' },
+        tiers: [
+          { roundId: 4, kind: 'score', winners: 2, state: 'settled', verdict: score, card: withCard === 'score' ? card : null },
+          { roundId: 5, kind: 'outcome', winners: 10, state: 'settled', verdict: winner, card: withCard === 'outcome' ? card : null },
+        ],
+      });
+    looked = () => look(settled('won', 'won_other', 'score'));
+    openHome();
+    expect(await (await line('الهلال ضد النصر')).findByRole('button', { name: 'مبروك! أصبت النتيجة بالضبط: اعرض كرتك' })).toBeTruthy();
+    cleanupAll();
+    looked = () => look(settled('right', 'won', 'outcome'));
+    openHome();
+    fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: 'مبروك! أصبت الفائز: اعرض كرتك' }));
+    expect(within(await screen.findByRole('dialog')).getByText('أصبت الفائز. كرتك المجاني: أدخله في صفحة دخول الشبكة.')).toBeTruthy();
+    cleanupAll();
+    looked = () => look(settled('wrong', 'right', null));
+    openHome();
+    expect(await (await line('الهلال ضد النصر')).findByText('أصبت التوقع، لكن الكروت ذهبت لغيرك هذه المرة.')).toBeTruthy();
   });
 });

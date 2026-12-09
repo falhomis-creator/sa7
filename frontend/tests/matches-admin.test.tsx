@@ -32,7 +32,7 @@ let names: { id: number; kind: 'team' | 'competition'; source: string; nameAr: s
 let rules: { id: number; competitionId: number; channelId: number; priority: number; active: boolean }[];
 let builtin: BuiltinEntry[];
 /** T129.5: what the cards page says can be opened for predictions. */
-let rounds: { rounds: unknown[]; upcoming: { matchId: number; competition: string; home: string; away: string; kickoff: string; hidden: boolean; roundId: number | null }[] };
+let rounds: { rounds: unknown[]; upcoming: { matchId: number; competition: string; home: string; away: string; kickoff: string; hidden: boolean; rounds: { score: number | null; outcome: number | null } }[] };
 const b = (source: string, nameAr: string, more: Partial<BuiltinEntry> = {}): BuiltinEntry => ({ kind: 'team', source, nameAr, original: null, ...more });
 
 beforeEach(() => {
@@ -49,7 +49,7 @@ beforeEach(() => {
     competitions: COMPS,
     missing: { team: ['Man City'], competition: [] },
   };
-  rounds = { rounds: [], upcoming: [{ matchId: 10, competition: 'دوري الأبطال', home: 'ريال مدريد', away: 'مانشستر سيتي', kickoff: new Date((T + 7200) * 1000).toISOString(), hidden: false, roundId: null }] };
+  rounds = { rounds: [], upcoming: [{ matchId: 10, competition: 'دوري الأبطال', home: 'ريال مدريد', away: 'مانشستر سيتي', kickoff: new Date((T + 7200) * 1000).toISOString(), hidden: false, rounds: { score: null, outcome: null } }] };
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -258,13 +258,17 @@ describe('a day\'s matches', () => {
     const form = await within(coming).findByRole('form', { name: 'فتح التوقع: ريال مدريد ضد مانشستر سيتي' });
     // the archived pool is not offered
     expect(within(within(form).getByLabelText('الفئة')).getAllByRole('option').map((o) => o.textContent)).toEqual(['عادي 200 (40 متاح)']);
-    fireEvent.click(within(form).getByRole('radio', { name: 'الفائز أو التعادل' }));
+    // T131.3: who wins alone this time
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'الجائزة الكبرى: النتيجة بالضبط' }));
+    fireEvent.click(within(form).getByRole('checkbox', { name: 'جائزة الفائز أو التعادل' }));
     change(within(form).getByLabelText('عدد الفائزين'), '5');
-    rounds = { ...rounds, upcoming: [{ ...rounds.upcoming[0]!, roundId: 3 }] };
+    rounds = { ...rounds, upcoming: [{ ...rounds.upcoming[0]!, rounds: { score: null, outcome: 4 } }] };
     fireEvent.click(within(form).getByRole('button', { name: 'فعّل التوقع' }));
-    await waitFor(() => expect(last()).toEqual({ method: 'POST', url: '/api/admin/cards/rounds', body: { matchId: 10, kind: 'outcome', poolId: 1, winners: 5, commit: true } }));
+    await waitFor(() => expect(last()).toEqual({ method: 'POST', url: '/api/admin/cards/rounds', body: { matchId: 10, kind: 'outcome', draw: 'lottery', poolId: 1, winners: 5, commit: true } }));
+    // one prize open: the way to it, and the other still to add
     const opened = await within(row('ريال مدريد - Man City')).findByRole('link', { name: 'التوقع مفعّل' });
     expect(opened.getAttribute('href')).toBe('/admin/cards?tab=predictions');
+    expect(within(row('ريال مدريد - Man City')).getByRole('button', { name: 'أضف جائزة' })).toBeTruthy();
   });
 
   it('the channel: by the rule, another one, none, back to the rule', async () => {

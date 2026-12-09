@@ -16,7 +16,7 @@ import { Link } from 'react-router';
 import { matchesCollapsed, setMatchesCollapsed } from '../device/store';
 import { useDevice } from '../device/useDevice';
 import { api } from '../lib/api';
-import { PredictBar, usePredictions, type SubRound } from './MatchPredict';
+import { PredictBar, usePredictions, type SubMatch } from './MatchPredict';
 
 export type MatchStatus = 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled';
 export interface TodayMatch {
@@ -79,7 +79,7 @@ export function MatchesCard() {
     retry: 1,
   });
   const collapsed = useDevice(matchesCollapsed);
-  // T129.5: the rounds the owner opened, by match; asked only while the card shows
+  // T129.5: the matches the owner opened for predictions (T131.3: the same look as the home page's card)
   const rounds = usePredictions(Boolean(q.data && !q.data.hidden && q.data.matches.length));
   const [all, setAll] = useState(false);
   const data = q.data;
@@ -117,7 +117,7 @@ export function MatchesCard() {
             {shown.map((m) => (
               <li key={m.id} aria-label={`${m.home} ضد ${m.away}`}>
                 <MatchLine m={m} />
-                {rounds.has(m.id) && <PredictBar round={rounds.get(m.id) as SubRound} />}
+                {rounds.has(m.id) && <PredictBar match={rounds.get(m.id) as SubMatch} />}
               </li>
             ))}
           </ul>

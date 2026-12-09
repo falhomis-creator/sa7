@@ -33,7 +33,7 @@ beforeEach(() => {
   localStorage.clear();
   calls = [];
   treasure = () => json({ status: 'hidden' });
-  mine = () => json({ keepDays: 30, items: [card(2, { method: 'prediction', match: 'الهلال × النصر', wonAt: '2026-12-07T14:00:00Z' }), card(1)] });
+  mine = () => json({ keepDays: 30, items: [card(2, { method: 'prediction', match: 'الهلال × النصر', tier: 'score', wonAt: '2026-12-07T14:00:00Z' }), card(1)] });
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -75,7 +75,7 @@ describe('the copy on the phone', () => {
     updateDevice((d) => ({ ...d, cards: [...(d.cards as unknown[])].reverse() }));
     expect(keptCards(NOW).map((c) => c.id)).toEqual([3, 1, 2]);
     // something odd in the storage is passed over
-    updateDevice((d) => ({ ...d, cards: [...(d.cards as unknown[]), { id: 'x' }, null, { ...keptCards(NOW)[0], code: '' }] }));
+    updateDevice((d) => ({ ...d, cards: [...(d.cards as unknown[]), { id: 'x' }, null, { ...keptCards(NOW)[0], code: '' }, { ...keptCards(NOW)[0], id: 99, tier: 'jackpot' }] }));
     expect(keptCards(NOW).map((c) => c.id)).toEqual([3, 1, 2]);
     // "امسح بياناتي": gone
     clearDevice();
@@ -111,12 +111,14 @@ describe('«كروتي»', () => {
     expect(await screen.findByRole('heading', { name: 'كروتي' })).toBeTruthy();
     const list = await screen.findByRole('list', { name: 'كروتي' });
     const items = within(list).getAllByRole('listitem');
-    expect(items.map((i) => i.querySelector('p')?.textContent)).toEqual(['توقّع المباراة · الهلال × النصر · اليوم 5:00 م', 'ساعة الحظ · 6 ديسمبر 9:10 م']);
+    expect(items.map((i) => i.querySelector('p')?.textContent)).toEqual(['توقّع المباراة · الهلال × النصر · أصبت النتيجة بالضبط · اليوم 5:00 م', 'ساعة الحظ · 6 ديسمبر 9:10 م']);
     expect(within(items[0] as HTMLElement).getByText('48217732').getAttribute('dir')).toBe('ltr');
     expect(within(items[0] as HTMLElement).getByRole('button', { name: 'نسخ الكرت' })).toBeTruthy();
     expect(screen.getByText(/يبقى كل كرت هنا 30 يوماً من يوم ربحه/)).toBeTruthy();
     expect(looks()[0]?.device).toBe(readDevice().id);
     await waitFor(() => expect(keptCards().map((c) => c.id)).toEqual([2, 1]));
+    // the prize kept with it (T131.3)
+    expect(keptCards().map((c) => c.tier)).toEqual(['score', null]);
   });
 
   it('none yet: said where to win one', async () => {
@@ -162,6 +164,10 @@ describe('the congratulations panel', () => {
   it('the words', () => {
     expect(winLine({ method: 'prediction', match: 'الهلال × النصر' })).toBe('أصبت توقع مباراة الهلال × النصر.');
     expect(winLine({ method: 'prediction', match: null })).toBe('أصبت توقع المباراة.');
+    // T131.3 (ق-11.92): which prize
+    expect(winLine({ method: 'prediction', match: 'الهلال × النصر', tier: 'score' })).toBe('أصبت النتيجة بالضبط في مباراة الهلال × النصر.');
+    expect(winLine({ method: 'prediction', match: 'الهلال × النصر', tier: 'outcome' })).toBe('أصبت الفائز في مباراة الهلال × النصر.');
+    expect(winLine({ method: 'prediction', match: null, tier: 'outcome' })).toBe('أصبت الفائز.');
     expect(winLine({ method: 'lucky', match: null })).toBe('من ساعة الحظ.');
     expect(winLine({ method: 'treasure', match: null })).toBe('من هدية المشاهدة.');
   });
