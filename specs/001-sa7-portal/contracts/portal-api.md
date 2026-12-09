@@ -673,31 +673,38 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 | `POST /api/cards/treasure/roll` | `{ "deviceId": "<22 حرفاً>" \| null }` | `{ "box": false }`، أو `{ "box": true, "ticket": "<تذكرة>", "expiresAt": "…Z", "expiresInS": 120 }` |
 | `POST /api/cards/treasure/open` | `{ "deviceId", "ticket" }` | `201 { "result": { "ok": true, "card": { "code", "wonAt" } } }`، أو `200 { "result": { "ok": false, "reason", "earlier", "againAt" } }` |
 
-- *(T130، ق-11.62 إلى ق-11.76)* **المشاهدة وحدها تؤهّل:** الجوال يعدّ وقته في صفحة المشغّل ويطلب الرمية عند الخروج منه إن بلغ `seconds`، والخلفية لا ترمي إلا لعنوان شاهد عندها `seconds` (بهامش 10 ثوانٍ) منذ رميته السابقة، من طلبات `/s/` ونسخ قوائم البث (`GET /_sa7_live_seen`، داخلي، §5.7). **الرد `box: false` واحد** لكل سبب: الكنز موقوف، أو مشاهدة لم تكفِ، أو مستثنى لتحميله، أو لا كرت لهذا الشخص، أو لم يُصب الحظ (ق-11.43، ق-11.73).
+- *(T130، ق-11.62 إلى ق-11.76)* **المشاهدة وحدها تؤهّل:** الجوال يعدّ وقته في صفحة المشغّل ويطلب الرمية عند الخروج منه إن بلغ `seconds`، والخلفية لا ترمي إلا لعنوان شاهد عندها `seconds` (بهامش 10 ثوانٍ) منذ رميته السابقة، من طلبات `/s/`. *(T131.2، ق-11.98، بطلب المالك 2026-12-09)* **الأفلام والحلقات والمقاطع وحدها:** طلبات `/s/` لعمل صوتي (`titles.kind = 'audio'`) أو لصوت مُحوَّل إلى MP3 (`extra = 1`) لا تُعدّ، والبث المباشر لا يُعدّ (حُذفت نسخة قوائمه `/_sa7_live_seen` و`mirror`، §5.7). **الرد `box: false` واحد** لكل سبب: الكنز موقوف، أو مشاهدة لم تكفِ، أو مستثنى لتحميله، أو لا كرت لهذا الشخص، أو لم يُصب الحظ (ق-11.43، ق-11.73).
 - `note` شرح الكنز كما كتبه المالك (`cards.treasure.note`)، و`null` إن كان فارغاً. `excluded` لمن تجاوز تحميله الحد (ق-11.66، بقاعدة `cards.repeat_by`): `until` نهاية الاستثناء، و`untilInS` الثواني إليها من لحظة الرد (لا بساعة الجوال)، و`note` رسالة المالك (`cards.treasure.dl_note`) أو `null`. يُعرض نصاً خاماً.
 - `ticket` يُعاد كما هو مع `open`، من الجوال نفسه وعنوانه، قبل `expiresAt` (دقيقتان)، مرة واحدة (ق-11.44). `expiresInS` عمر الصندوق من لحظة الرد: به يُخفيه الجوال، لا بساعته.
 - `reason` عند الرفض: `bad_ticket` (ليست تذكرة هذا الجوال)، `expired`، `used`، `closed`، `repeat` (ومعه `earlier` و`againAt` كما في ساعة الحظ)، `quota` (حصة الكنز اليومية)، `empty`، `daily_cap`، و*(T130)* `downloads` (استُثني لتحميله بعد أن ظهر الصندوق؛ `againAt` نهاية الاستثناء).
 - **الأخطاء:** `422 VALIDATION` لجسم خاطئ، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 رمية أو 30 فتحاً في الدقيقة للعنوان.
 
-#### الكروت المجانية: توقّع المباراة — T129.5 · FR-1612 (القرار ق-11)
+#### الكروت المجانية: توقّع المباراة — T129.5 · FR-1612، وT131.2 · FR-1614 (القرار ق-11)
 
 | المسار | الطلب | الرد |
 |---|---|---|
-| `GET /api/cards/predict` | الرأس `X-Sa7-Device` | `{ "status": "hidden" }` أو `{ "status": "active", "rounds": [SubRound…] }` |
-| `POST /api/cards/predict` | `{ "deviceId", "roundId", "home", "away" }` للنتيجة بالأرقام، أو `{ "deviceId", "roundId", "outcome": "home" \| "draw" \| "away" }` | `201 { "ok": true, "created": true, "round" }` لأول توقع، و`200` لتعديله؛ أو `200 { "ok": false, "reason", "round" }` |
+| `GET /api/cards/predict` | الرأس `X-Sa7-Device` | `{ "status": "hidden" }` أو `{ "status": "active", "note": "…" \| null, "matches": [SubMatch…] }` |
+| `POST /api/cards/predict` | `{ "deviceId", "roundId", "outcome"?, "home"?, "away"? }` | `201 { "ok": true, "created": true, "match" }` لأول توقع، و`200` لتعديله؛ أو `200 { "ok": false, "reason", "match" }` |
 
 ```json
-{ "id": 4, "matchId": 31, "competition": "دوري روشن", "home": "الهلال", "away": "النصر", "kind": "score", "winners": 2,
-  "kickoff": "2026-12-07T18:00:00Z", "locksInS": 3600, "state": "open",
+{ "id": 4, "matchId": 31, "competition": "دوري روشن", "home": "الهلال", "away": "النصر",
+  "kickoff": "2026-12-07T18:00:00Z", "locksInS": 3600, "state": "open", "note": "الجائزة الكبرى كرت 500",
   "mine": { "home": 2, "away": 1, "outcome": "home", "at": "2026-12-07T15:00:00Z" },
-  "result": null, "verdict": null, "card": null }
+  "result": null,
+  "tiers": [
+    { "roundId": 4, "kind": "score", "winners": 2, "state": "open", "verdict": null, "card": null },
+    { "roundId": 5, "kind": "outcome", "winners": 10, "state": "open", "verdict": null, "card": null }
+  ] }
 ```
 
-- `rounds`: المفتوحة كلها وما كانت صافرته في اليومين الماضيين. `matchId` المباراة في `GET /api/matches/today`، و`null` إن لم تعد في القاعدة (ق-11.47). الجوال يعرضها تحت مباراتها في كارت «مباريات اليوم».
-- `state`: `open` (يُتوقع الآن)، `waiting` (بعد الصافرة وقبل اعتماد النتيجة)، `settled`، `cancelled`. `locksInS` الثواني من الرد إلى الصافرة: به يعرف الجوال متى يُقفل، لا بساعته.
-- `mine` توقع هذا الشخص (بقاعدة `cards.repeat_by`، ق-11.50)، و`at` وقت آخر تعديل. `verdict` بعد التوزيع: `won`، `right` (أصاب وسبقه غيره)، `wrong`؛ و`card` `{ "code", "wonAt" }` لصاحب الكرت (ق-11.52).
-- `home` و`away` في الطلب 0 إلى 20 (ق-11.54). `reason`: `closed` (الزر العام أو زر التوقع موقوف)، `locked` (بعد الصافرة)، `gone` (أُلغي التوقع أو لا جولة بهذا الرقم).
-- **الأخطاء:** `422 VALIDATION` لجسم لا يناسب نوع التوقع، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 إرسالاً في الدقيقة للعنوان. ردود هذه المسارات `no-store`، ولا يُكتب التوقع ولا الكرت في سجل.
+- `matches`: مباراة لكل عنصر *(T131.2، ق-11.89)*، فيها جوائزها `tiers` (النتيجة بالضبط أولاً، ثم الفائز أو التعادل)، لكل جائزة جولتها `roundId` وعدد كروتها `winners`. المفتوحة كلها وما كانت صافرته في اليومين الماضيين. جائزة أُلغيت لا تظهر ما دامت الأخرى قائمة، ومباراة أُلغيت جوائزها كلها لا يراها إلا من توقّع فيها. `id` جولتها الأولى، وإليه يُرسل التوقع. `matchId` المباراة في `GET /api/matches/today`، و`null` إن لم تعد في القاعدة (ق-11.47).
+- `note` العام نص المالك (`cards.predict.note`)، و`note` المباراة نصها (ق-11.93)؛ `null` إن لم يكن. نص خام.
+- `state` المباراة: `open` (يُتوقع الآن)، `waiting` (بعد الصافرة وقبل اعتماد النتيجة)، `settled`، `cancelled`. `locksInS` الثواني من الرد إلى الصافرة: به يعرف الجوال متى يُقفل، لا بساعته.
+- `mine` توقع هذا الشخص (بقاعدة `cards.repeat_by`، ق-11.50): `home` و`away` إن أدخل النتيجة، وإلا `null`؛ `outcome` الفائز؛ `at` آخر تعديل. `verdict` لكل جائزة بعد التوزيع: `won`، `right` (أصاب ولم يكن بين الفائزين)، `wrong`، أو `won_other` (أخذ كرت النتيجة فلا يدخل قرعة الفائز، ق-11.91)؛ و`card` `{ "id", "code", "wonAt" }` لصاحب الكرت (ق-11.52).
+- **لا يرسل الرد طريقة التوزيع** (القرعة أو الأسبقية) أبداً: قرار المالك (ق-11.99).
+- **الإرسال** *(ق-11.90)*: توقع واحد للمباراة إلى أي جولة منها. `home` و`away` (0 إلى 20، ق-11.54) معاً للنتيجة، فتحدد الفائز، ويُرسل `outcome` معها إن شاء الجوال ويجب أن يوافقها؛ فتُكتب في جولة النتيجة وجولة الفائز. `outcome` وحده يُكتب في جولة الفائز، ويُخرج صاحبه من جولة النتيجة إن كان فيها. تعديل يغيّر التوقع يجعل وقته وقت التعديل، والإرسال بلا تغيير يبقيه.
+- `reason`: `closed` (الزر العام أو زر التوقع موقوف)، `locked` (بعد الصافرة)، `gone` (أُلغي التوقع أو لا جولة بهذا الرقم).
+- **الأخطاء:** `422 VALIDATION` لجسم لا يناسب جوائز المباراة (نتيجة ولا جائزة لها، أو فائز وحده ولا جائزة له، أو نتيجة وفائز لا يتفقان)، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 إرسالاً في الدقيقة للعنوان. ردود هذه المسارات `no-store`، ولا يُكتب التوقع ولا الكرت في سجل.
 - *(T129.6)* `card` فيه `id` أيضاً (رقم الفوز): الجوال يرسله إلى `POST /api/cards/seen` حين يُظهر الكرت.
 
 #### الكروت المجانية: «كروتي» ولوحة التهنئة — T129.6 · FR-1612 (القرار ق-11)
@@ -871,7 +878,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 *(قرار l1، اعتمده المالك 2026-12-03)* **`/live/<رقم>` صفحة لا ملف.** عنوان صفحة القناة في الواجهة (`/live/3`) يقع تحت `/live/` نفسها، فكان فتحه برابطه أو تحديث الصفحة يردّ `404` من Nginx (الانتقال من قائمة القنوات وحده كان يعمل). الآن `^/live/[0-9]+/?$` يُعطى صفحة البوابة كأي صفحة أخرى (`location /`: الرؤوس نفسها و`no-cache`، و`503` في الصيانة مهما كان حال القنوات)، وكل ما عداه تحت `/live/` يبقى كما كان: `.m3u8` و`.ts` من مجلد البث، وغيرهما `404`. يمسكه `backend/tests/integration/nginx.test.ts`.
 
-*(T130، ق-11.64 وق-11.74، اعتمد المالك `mirror` 2026-12-08)* **نسخة من القائمة إلى الخلفية لإثبات المشاهدة:** موضع `.m3u8` فيه `mirror /_sa7_live_seen;`، فيرسل Nginx مع كل طلب قائمة طلباً فرعياً `GET /_sa7_live_seen` إلى الخلفية (بـ`X-Real-IP` كبقية الطلبات، و`X-Sa7-Live` عنوان القائمة المطلوبة `$request_uri`، وبلا جسم). المشاهد لا ينتظر جوابه، والقائمة تُقدَّم ولو كانت الخلفية متوقفة (مهلة الاتصال ثانية والرد 3 ثوانٍ). `/_sa7_live_seen` داخلي: من الخارج يرد `404` (`location /_`). الخلفية ترد `204` ولا تقبله إلا من `127.0.0.1`، وتضيفه إلى عدّاد مشاهدة العنوان (`stats/watch.ts`) **إن كانت القائمة لقناة من مجلد البوابة يراها المشتركون** (`source_type = 'local'` و`visible = 1`، تُقرأ كل 30 ثانية)؛ فقائمة غير موجودة لا تُعدّ مشاهدة، والقنوات ذات العنوان الخارجي لا تمر بهذا Nginx فلا إثبات لها ولا كنز. لا يُسجَّل شيء، ولا «مشاهدون الآن» منه. المقاطع `.ts` لا نسخة لها. يمسكه `backend/tests/integration/live.test.ts`.
+*(T130 أضاف `mirror /_sa7_live_seen` لإثبات مشاهدة البث للكنز (ق-11.64، ق-11.74)، و**حذفه T131.2** (ق-11.98، بطلب المالك 2026-12-09): البث المباشر لا يُعدّ لـ«هدية المشاهدة»، فلا نسخة ولا مسار `/_sa7_live_seen`، والقوائم تُقدَّم من مجلد البث وحده كما قبل T130.)* يمسكه `backend/tests/integration/live.test.ts`.
 
 ---
 
@@ -1547,7 +1554,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 }
 ```
 
-**`predict`** *(T129.5)*: `{ "enabled", "problem": "system_off" | "off" | null, "open", "waiting" }`: زر التوقع، ولماذا لا يراه المشتركون، وعدد المباريات المفتوحة للتوقع والتي تنتظر النتيجة.
+**`predict`** *(T129.5؛ `note` و«المباريات لا الجولات» من T131.2)*: `{ "enabled", "note", "problem": "system_off" | "off" | null, "open", "waiting" }`: زر التوقع، ولماذا لا يراه المشتركون، وعدد المباريات المفتوحة للتوقع والتي تنتظر النتيجة.
 
 **`treasure`** *(T129.4، وT130)*: `{ "settings": { "enabled", "seconds", "chance", "daily", "poolId", "dlBlock", "dlGb", "dlHours", "note", "dlNote" }, "pool", "problem" (كما في `lucky`), "givenToday", "stopped": "stock" | "daily_cap" | "share" | null, "excluded": { "devices", "addresses" } }`. `stopped` لماذا لا يعطي الصندوق أحداً الآن. `excluded` المستثنون الآن لتحميلهم (ق-11.77): أجهزة بمعرّف، وعناوين؛ أصفار والاستثناء معطَّل. الإعدادات تُحفظ بـ`PUT /api/admin/settings` بمفاتيحها `cards.treasure.*` (`dl_block`، `dl_gb`، `dl_hours`، `note`، `dl_note`)؛ و`cards.treasure.pages` حُذف (يُرفض حفظه «unknown setting»).
 
@@ -1617,21 +1624,21 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 
 | المسار | الجسم | الرد |
 |---|---|---|
-| `GET /api/admin/cards/rounds` | — | `{ "rounds": [RoundAdmin…], "upcoming": [{ "matchId", "competition", "home", "away", "kickoff", "hidden", "roundId" }] }` |
-| `POST /api/admin/cards/rounds` | `{ matchId, kind, poolId, winners, commit }` أو `{ matchId, kind, cards, commit }` | `commit: false`: `200 { "committed": false, "look", "round": null }`؛ `commit: true`: `201 { "committed": true, "look", "round" }` |
-| `PUT /api/admin/cards/rounds/{id}` | `{ kind?, winners? }` | `200` الجولة |
+| `GET /api/admin/cards/rounds` | — | `{ "rounds": [RoundAdmin…], "upcoming": [{ "matchId", "competition", "home", "away", "kickoff", "hidden", "rounds": { "score", "outcome" } }] }` |
+| `POST /api/admin/cards/rounds` | `{ matchId, kind, draw?, poolId, winners, commit }` أو `{ matchId, kind, draw?, cards, commit }` | `commit: false`: `200 { "committed": false, "look", "round": null }`؛ `commit: true`: `201 { "committed": true, "look", "round" }` |
+| `PUT /api/admin/cards/rounds/{id}` | `{ kind?, winners?, draw?, note? }` | `200` الجولة |
 | `POST /api/admin/cards/rounds/{id}/cards` | `{ cards, commit }` | `200 { "committed", "look", "round" }` |
-| `POST /api/admin/cards/rounds/{id}/preview` | `{ home, away }` | `200 { "right", "winners", "late" }` |
-| `POST /api/admin/cards/rounds/{id}/settle` | `{ home, away }` | `200 { "round", "given", "returned", "leftover" }` |
+| `POST /api/admin/cards/rounds/{id}/preview` | `{ home, away }` | `200 { "tiers": [{ "roundId", "kind", "draw", "right", "excluded", "winners", "late" }] }` |
+| `POST /api/admin/cards/rounds/{id}/settle` | `{ home, away }` | `200 { "rounds": [{ "round", "given", "returned", "leftover" }] }` |
 | `POST /api/admin/cards/rounds/{id}/cancel` | — | `200` الجولة |
 | `POST /api/admin/cards/rounds/{id}/leftover` | `{ action: "move", poolId }` أو `{ action: "delete" }` | `200 { "moved", "deleted", "round" }` |
 
-`RoundAdmin`: `{ id, matchId, competition, home, away, kickoff, kind, pool: { id, name } | null, winners, state, predictions, cards: { held, given, leftover }, sourceResult, result, closedAt, closedBy, cancelReason: "owner" | "postponed" | "cancelled" | null, winnersList: [{ code, ip, device, pick: { home, away, outcome }, predictedAt }], createdAt, createdBy }`.
+`RoundAdmin`: `{ id, matchId, competition, home, away, kickoff, kind, draw: "lottery" | "first", note, pairId, pool: { id, name } | null, winners, state, predictions, cards: { held, given, leftover }, sourceResult, result, closedAt, closedBy, cancelReason: "owner" | "postponed" | "cancelled" | null, winnersList: [{ code, ip, device, pick: { home, away, outcome }, predictedAt }], createdAt, createdBy }`.
 
-- `upcoming`: المباريات التي لم تبدأ في الأيام السبعة القادمة، و`roundId` جولتها إن فُتحت.
-- **الفتح:** `poolId` و`winners` (1 إلى 10000) تحجز أقدم ما في الفئة من كروت متاحة؛ فئة لا تكفي ← `409`. أو `cards` نص كالرفع (سطر لكل كرت)، وكل كرت جديد فائز؛ `look` كما في الرفع (`lines`، `fresh`، `duplicates`، `invalid`)، أو `{ "available" }` للفئة. مباراة بدأت أو أُجّلت، أو فُتحت من قبل ← `409`.
-- **التعديل قبل الصافرة فقط:** `kind` ما لم يتوقع أحد، و`winners` لجولة الفئة (يُحجز المزيد أو يعود الأحدث)؛ والكروت الخاصة تُزاد بـ`/cards`. بعد الصافرة ← `409`.
-- **`preview`:** كم يصيب بهذه النتيجة (`right`)، وكم يفوز (`winners`)، وكم أصاب بعد الصافرة فلا يُحسب (`late`، ق-11.51). **`settle`:** بعد الصافرة ومرة واحدة: النتيجة 0 إلى 99، ثم الكروت لأسبق التوقعات الصحيحة في معاملة واحدة، وما بقي من الفئة يعود إليها (`returned`)، وما بقي من الكروت الخاصة `leftover`.
+- `upcoming`: المباريات التي لم تبدأ في الأيام السبعة القادمة، و`rounds` جولتاها بالنوع إن فُتحتا (`null` للنوع غير المفتوح). `pairId` في `RoundAdmin` جولة النوع الآخر للمباراة نفسها (ق-11.89).
+- **الفتح:** `poolId` و`winners` (1 إلى 10000) تحجز أقدم ما في الفئة من كروت متاحة؛ فئة لا تكفي ← `409`. أو `cards` نص كالرفع (سطر لكل كرت)، وكل كرت جديد فائز؛ `look` كما في الرفع (`lines`، `fresh`، `duplicates`، `invalid`)، أو `{ "available" }` للفئة. مباراة بدأت أو أُجّلت، أو فُتح لها هذا النوع من قبل ← `409`. *(T131.2)* `draw` `lottery` (الافتراضي) أو `first` (ق-11.85). جولة الفائز تُفتح بجانب جولة النتيجة فتأخذ توقعاتها القائمة بالفائز الذي تحدده نتيجتها ووقتها، وتأخذ نص المباراة.
+- **التعديل قبل الصافرة فقط:** `kind` ما لم يتوقع أحد (ولا يصير نوعاً مفتوحاً للمباراة)، و`draw` ما لم يتوقع أحد (ق-11.87)، و`winners` لجولة الفئة (يُحجز المزيد أو يعود الأحدث)؛ والكروت الخاصة تُزاد بـ`/cards`. بعد الصافرة ← `409`. **`note` في أي وقت** ولو بعد التوزيع: نص المباراة على جولاتها كلها، حتى 300 حرف بعد القصّ، والفارغ أو `null` يحذفه (ق-11.93).
+- **`preview`** لكل جائزة مفتوحة من المباراة، النتيجة أولاً: كم يصيب بهذه النتيجة (`right`)، وكم منهم يخرج من قرعة الفائز لأنه أخذ كرت النتيجة (`excluded`، تقديراً حين تكون القرعة أكثر من الكروت)، وكم يفوز (`winners`)، وكم أصاب بعد الصافرة فلا يُحسب (`late`، ق-11.51). **`settle`** *(ق-11.92)*: بعد الصافرة ومرة واحدة **للمباراة كلها** من أي جولة منها: النتيجة 0 إلى 99، ثم في معاملة واحدة جائزة النتيجة أولاً ثم جائزة الفائز بلا من أخذ كرت النتيجة (ق-11.91)، كلٌّ بطريقته: القرعة بمولّد آمن (ق-11.86) أو الأسبق؛ وما بقي من الفئة يعود إليها (`returned`)، وما بقي من الكروت الخاصة `leftover`.
 - **`cancel`:** قبل التوزيع؛ كروت الفئة تعود. **`leftover`:** بعد التوزيع أو الإلغاء، للكروت الخاصة الباقية: إلى فئة غير مؤرشفة، أو تُحذف (فيُرفع رقمها من جديد إن شاء).
 - `match` في سجل الفائزين و«أين هذا الكرت؟»: «الهلال × النصر» لكرت مباراة، وإلا `null`. لا رقم كرت في سجل الخلفية: الجولة وعدد الكروت فقط.
 
@@ -1700,4 +1707,5 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `GET /api/cards/treasure`، `POST /api/cards/treasure/roll`، `POST /api/cards/treasure/open`، و`treasure` في `GET /api/admin/cards` | T129.4 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/predict`، `POST /api/cards/predict`، `/api/admin/cards/rounds` وما تحتها، و`predict` في `GET /api/admin/cards` | T129.5 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/mine`، `POST /api/cards/seen` | T129.6 (القرار ق-11) | FR-1612 |
-| `GET /api/cards/treasure` بشرط المشاهدة والاستثناء والرسالتين، و`GET /_sa7_live_seen` (داخلي، §5.7) | T130 (القرار ق-11) | FR-1613 |
+| `GET /api/cards/treasure` بشرط المشاهدة والاستثناء والرسالتين، و`GET /_sa7_live_seen` (داخلي، §5.7؛ حذفه T131.2) | T130 (القرار ق-11) | FR-1613 |
+| `GET /api/cards/predict` و`POST /api/cards/predict` بالمباريات وجوائزها، و`draw` و`note` و`pairId` في `/api/admin/cards/rounds` وما تحتها، و`note` في `predict` | T131.2 (القرار ق-11) | FR-1614 |

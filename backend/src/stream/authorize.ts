@@ -123,7 +123,12 @@ interface FileRow {
   size: number | null;
   bitrate: number | null;
   subtitle_tracks: string;
+  /** The title's kind: a song ('audio') is no proof of watching for the treasure (ق-11.98). */
+  title_kind: 'movie' | 'series' | 'video' | 'audio';
 }
+
+/** A film, an episode or a video, played as a picture: evidence of watching for the treasure (ق-11.98). */
+export const watchedPlay = (row: Pick<FileRow, 'title_kind'>, toMp3 = false): boolean => row.title_kind !== 'audio' && !toMp3;
 
 /** Converted sound for audio sections whose codec the browser cannot play (grant extra = 1). */
 const MP3_BITRATE = 192_000;
@@ -172,7 +177,9 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
 
   const fileById = (id: number): FileRow | undefined =>
     deps.db
-      .prepare('SELECT id, jf_item_id, jf_source_id, file_name, nas_path, size, bitrate, subtitle_tracks FROM media_files WHERE id = ?')
+      .prepare(
+        'SELECT f.id, f.jf_item_id, f.jf_source_id, f.file_name, f.nas_path, f.size, f.bitrate, f.subtitle_tracks, t.kind AS title_kind FROM media_files f JOIN titles t ON t.id = f.title_id WHERE f.id = ?',
+      )
       .get(id) as FileRow | undefined;
 
   function refuse(req: FastifyRequest, reply: FastifyReply, ip: string, reason: BlockedReason): FastifyReply {
@@ -206,7 +213,8 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
       return reply.code(503).header('Cache-Control', 'no-store').type('text/plain; charset=utf-8').send('unavailable');
     }
     if (text === null) return refuse(req, reply, c.ip, 'not_found');
-    deps.activity?.seen('play', c.ip);
+    const row = fileById(c.grant.id);
+    deps.activity?.seen('play', c.ip, null, undefined, row ? watchedPlay(row) : false);
     return reply.code(200).header('Cache-Control', 'no-cache').type('application/vnd.apple.mpegurl').send(text);
   });
 
@@ -222,7 +230,7 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
     // Segments are whole small files: the burst fills the buffer at the start only (first segment of the grant).
     const burst = req.method === 'HEAD' ? 0 : tracker.burst(req.params.grant, { start: 0, end: null }, { rate, burst: c.policy.rate.burstKb * 1024 });
     const contentType = /\.ts$/.test(req.params['*']) ? 'video/mp2t' : 'video/mp4';
-    deps.activity?.seen('play', c.ip);
+    deps.activity?.seen('play', c.ip, null, undefined, watchedPlay(row));
     return reply.code(200).headers(accelHeaders({ uri, rate, burst, contentType })).send('');
   });
 
@@ -237,7 +245,7 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
     if (!m || !row || !track) return refuse(req, reply, c.ip, 'not_found');
     const ext = m[2] as 'vtt' | 'srt';
     const uri = `/_jf/Videos/${row.jf_item_id}/${row.jf_source_id}/Subtitles/${index}/0/Stream.${ext}`;
-    deps.activity?.seen('play', c.ip);
+    deps.activity?.seen('play', c.ip, null, undefined, watchedPlay(row));
     return reply.code(200).headers(accelHeaders({ uri, rate: 0, burst: 0, contentType: contentTypeFor(`x.${ext}`) })).send('');
   });
 
@@ -261,7 +269,7 @@ export function streamRoutes(app: FastifyInstance, deps: StreamDeps): void {
       : ((row.nas_path ? nasAccelUri(row.nas_path, deps.nasHost) : null) ?? jfStaticUri(row.jf_item_id, row.jf_source_id));
     const contentType = toMp3 ? 'audio/mpeg' : contentTypeFor(row.file_name);
     // a file answer can last as long as the film: open until nginx logs its end (decision ن1)
-    deps.activity?.seen('play', c.ip, requestIdOf(req.headers));
+    deps.activity?.seen('play', c.ip, requestIdOf(req.headers), undefined, watchedPlay(row, toMp3));
     return reply.code(200).headers(accelHeaders({ uri, rate, burst, contentType })).send('');
   });
 }

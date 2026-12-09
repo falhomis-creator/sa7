@@ -32,6 +32,8 @@ export interface MyCard {
   method: WinMethod;
   /** The match of a prediction's card, «الهلال × النصر». */
   match: string | null;
+  /** The prize of a prediction's card: the exact score, or who wins (ق-11.92); null for the other ways. */
+  tier: 'score' | 'outcome' | null;
   wonAt: string;
   seen: boolean;
 }
@@ -50,6 +52,7 @@ interface Row {
   code: string;
   method: WinMethod;
   match: string | null;
+  tier: 'score' | 'outcome' | null;
   won_at: number;
   seen_at: number | null;
 }
@@ -60,12 +63,12 @@ export function myCards(db: Db, who: Person, nowS: number): MyCards {
   if (who.deviceId === null) return { keepDays: days, items: [] };
   const rows = db
     .prepare(
-      `SELECT w.id, c.code, w.method, r.home || ' × ' || r.away AS match, w.won_at, w.seen_at
+      `SELECT w.id, c.code, w.method, r.home || ' × ' || r.away AS match, r.kind AS tier, w.won_at, w.seen_at
          FROM card_wins w JOIN cards c ON c.id = w.card_id LEFT JOIN prediction_rounds r ON r.id = w.round_id
         WHERE w.device_id = ? AND w.won_at > ? ORDER BY w.won_at DESC, w.id DESC LIMIT ?`,
     )
     .all(who.deviceId, nowS - days * DAY_S, MINE_MAX) as unknown as Row[];
-  return { keepDays: days, items: rows.map((r) => ({ id: r.id, code: r.code, method: r.method, match: r.match, wonAt: iso(r.won_at), seen: r.seen_at !== null })) };
+  return { keepDays: days, items: rows.map((r) => ({ id: r.id, code: r.code, method: r.method, match: r.match, tier: r.tier, wonAt: iso(r.won_at), seen: r.seen_at !== null })) };
 }
 
 const seenBody = z.object({ ids: z.array(z.number().int().positive()).min(1).max(MINE_MAX) }).strict();

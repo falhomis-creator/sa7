@@ -15,8 +15,9 @@
 // the speed it was given and how much of the file was asked for), for "من يحمّل الآن" and so that
 // the line nginx writes at its end is counted for the right client and file (downloads/usage.ts).
 //
-// T130.1 (decision ق-11.72): every play answer is also evidence of watching for the hidden
-// treasure (stats/watch.ts): a short answer for its moment, a file answer until its line.
+// T130.1 (decision ق-11.72): a play answer is also evidence of watching for the hidden treasure
+// (stats/watch.ts): a short answer for its moment, a file answer until its line. T131.2 (decision
+// ق-11.98): only a film's, an episode's or a video's; a song's is not (the caller says, `watched`).
 
 import { WatchMeter } from './watch.js';
 
@@ -102,12 +103,15 @@ export class Activity {
     this.watch = o.watch ?? new WatchMeter({ now: this.now });
   }
 
-  /** An authorised /s/ or /dl/ answer. requestId: X-Sa7-Request of a file answer, or nothing. dl: who downloads what (ق-01). */
-  seen(kind: ActivityKind, ip: string, requestId?: string | null, dl?: DownloadInfo): void {
+  /**
+   * An authorised /s/ or /dl/ answer. requestId: X-Sa7-Request of a file answer, or nothing. dl: who
+   * downloads what (ق-01). watched: a play answer that counts for the treasure, a video's (ق-11.98).
+   */
+  seen(kind: ActivityKind, ip: string, requestId?: string | null, dl?: DownloadInfo, watched = true): void {
     const at = this.now();
     this.last[kind].set(ip, at);
     const fileAnswer = Boolean(requestId && REQUEST_ID.test(requestId));
-    if (kind === 'play') {
+    if (kind === 'play' && watched) {
       if (fileAnswer) this.watch.opened(ip, requestId as string, at);
       else this.watch.saw(ip, at);
     }

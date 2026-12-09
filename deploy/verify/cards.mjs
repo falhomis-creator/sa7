@@ -1,6 +1,6 @@
 // T129.6 — "الكروت المجانية" on the server (decision ق-11; run by verify-cards.ps1).
-// T130.2: the hidden treasure for watchers only (FR-1613): migration 015, its settings, nginx's copy
-// of the live playlists ("mirror"), and who is left out for downloading.
+// T130.2: the hidden treasure for watchers only (FR-1613): migration 015, its settings, and who is
+// left out for downloading. T131: films and series only, no copy of the live playlists (ق-11.98).
 //   node deploy\verify\cards.mjs [--port 80]
 //
 // It reads and asks only: it draws no card, opens no box, sends no prediction, changes no setting.
@@ -11,7 +11,7 @@
 //     upload LOOK (commit: false) of about 1 MB to a pool that does not exist (422), to see nginx
 //     let a whole cards file through
 //
-//   1. the database: migrations 013_free_cards, 014_predictions and 015_download_hours and the copy before them; the
+//   1. the database: migrations 013_free_cards, 014_predictions, 015_download_hours and 016_predict_tiers and the copy before them; the
 //      switches as set; the pools (free, held, given); the matches opened for predictions; the
 //      winners by way, today and in all; and the books balance: every card given has one winner
 //      and every winner a given card; no card held for a match that is closed; a match's own cards
@@ -20,9 +20,9 @@
 //      list of predictions; the owner's card routes refused from a phone and without a session;
 //      an upload of a whole file passes nginx
 //   3. as a phone through nginx: the lucky hour, the treasure, the predictions and «كروتي»
-//      answer, never cached; the refusals above. T130: the treasure's answer of a watcher (no pages),
-//      nginx's config with the copy of the live playlists, the copy's path refused from outside, a
-//      playlist of a channel asked and no error of the copy in nginx's error.log
+//      answer, never cached; the refusals above. T130: the treasure's answer of a watcher (no pages).
+//      T131: nginx's config without the copy of the live playlists (ق-11.98), its old path 404, the
+//      owner's text not naming live channels, a playlist of a channel still served
 //   4. no card number in the logs of nginx or of the backend (ق-11.24): the cards given and up to
 //      2000 others, looked for in the last 32 MB of each log; only how many are found is said,
 //      never a number
@@ -53,7 +53,6 @@ const DB = path.join(ROOT, 'data', 'sa7.db');
 const BACKUPS = path.join(ROOT, 'data', 'backups');
 const LOG_DIRS = [path.join(NGINX_DIR, 'logs'), path.join(ROOT, 'logs', 'services')];
 const LIVE_CONF = path.join(NGINX_DIR, 'conf', 'sa7-dynamic-live.conf');
-const ERROR_LOG = path.join(NGINX_DIR, 'logs', 'error.log');
 const LOG_TAIL = 32 * 1_048_576;
 const SAMPLE_OTHERS = 2000;
 const CHROME = 'Mozilla/5.0 (Linux; Android 14; SM-A546E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -78,7 +77,7 @@ const DEFAULTS = {
   'cards.treasure.dl_block': true,
   'cards.treasure.dl_gb': 2,
   'cards.treasure.dl_hours': 24,
-  'cards.treasure.note': 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.',
+  'cards.treasure.note': 'شاهد فيلماً أو حلقة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.',
   'cards.treasure.dl_note': 'هدية المشاهدة متوقفة مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. تعود تلقائياً بعد انتهاء المدة.',
   'cards.predict.enabled': false,
 };
@@ -145,7 +144,7 @@ const n = (sql, ...args) => Number(db.prepare(sql).get(...args)?.n ?? 0);
 
 // ---------------------------------------------------------------- 1. the database
 function database() {
-  heading('1. The database (migrations 013_free_cards, 014_predictions and 015_download_hours)');
+  heading('1. The database (migrations 013_free_cards, 014_predictions, 015_download_hours and 016_predict_tiers)');
   if (!fs.existsSync(DB)) {
     fail('data\\sa7.db', `${DB} not found`);
     return false;
@@ -169,9 +168,14 @@ function database() {
     return false;
   }
   pass('Migration 015_download_hours (T130)', `applied ${at(15)}`);
-  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[345]\.db$/.test(f)).sort() : [];
+  if (!at(16)) {
+    fail('Migration 016_predict_tiers (T131)', 'not applied: git pull, then deploy.ps1, then run this again');
+    return false;
+  }
+  pass('Migration 016_predict_tiers (T131)', `applied ${at(16)}`);
+  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[3456]\.db$/.test(f)).sort() : [];
   if (copies.length) pass('The copy before migrating', `data\\backups\\${copies.at(-1)}`);
-  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db, -014.db or -015.db: was the database new?');
+  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db to -016.db: was the database new?');
 
   // the switches as set
   const on = (k) => (setting(k) === true ? 'on' : 'off');
@@ -205,7 +209,9 @@ function database() {
   if (!pools.length) info('The pools', 'none yet: the checklist starts with one');
   else info('The pools', pools.map((p) => `«${p.name}»${p.archived ? ' (archived)' : ''}: ${Number(p.free ?? 0)} free, ${Number(p.held ?? 0)} held, ${Number(p.won ?? 0)} given`).join('; '));
   const now = nowS();
-  info('Matches opened for predictions', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at > ?", now)} open, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at <= ?", now)} waiting for a result, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'settled'")} given out, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'cancelled'")} cancelled`);
+  // T131: a match may have both prizes (a round each); the rounds are counted, and how they are drawn
+  info('Prediction rounds by draw', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND draw = 'lottery'")} open by lottery, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND draw = 'first'")} open to the earliest; ${n("SELECT count(DISTINCT provider || ' ' || provider_match_id) AS n FROM prediction_rounds WHERE status = 'open' AND kind = 'score' AND provider || ' ' || provider_match_id IN (SELECT provider || ' ' || provider_match_id FROM prediction_rounds WHERE status = 'open' AND kind = 'outcome')")} match(es) with both prizes`);
+  info('Prediction rounds', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at > ?", now)} open, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at <= ?", now)} waiting for a result, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'settled'")} given out, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'cancelled'")} cancelled`);
   const today = yemenDay(now);
   const by = (m, day) => n(`SELECT count(*) AS n FROM card_wins WHERE method = ?${day ? ' AND day = ?' : ''}`, ...(day ? [m, day] : [m]));
   info('Cards given', ['lucky', 'treasure', 'prediction'].map((m) => `${m} ${by(m, today)} today / ${by(m)} in all`).join('; '));
@@ -248,7 +254,7 @@ async function asOwner() {
     else fail('Its numbers', `the page says ${o?.totals?.available} free and ${o?.totals?.reserved} held, the database ${free} and ${held}`);
   }
   r = await admin('/api/admin/cards/rounds');
-  if (r.status === 200 && Array.isArray(r.json?.rounds) && Array.isArray(r.json?.upcoming)) pass('The predictions tab', `${r.json.rounds.length} round(s) listed, ${r.json.upcoming.filter((m) => m.roundId === null).length} coming match(es) that can be opened`);
+  if (r.status === 200 && Array.isArray(r.json?.rounds) && Array.isArray(r.json?.upcoming)) pass('The predictions tab', `${r.json.rounds.length} round(s) listed, ${r.json.upcoming.filter((m) => m.rounds?.score === null || m.rounds?.outcome === null).length} coming match(es) with a prize still to open`);
   else fail('GET /api/admin/cards/rounds', `HTTP ${r.status}`);
 
   // refused from a phone and without a session
@@ -280,7 +286,8 @@ async function asPhone() {
     ['/api/cards/lucky', (j) => typeof j?.status === 'string' && typeof j?.now === 'string'],
     // T130: a watcher's answer: the seconds, the owner's text, whether this phone is left out; no pages any more
     ['/api/cards/treasure', (j) => j?.status === 'hidden' || (j?.status === 'active' && typeof j.seconds === 'number' && 'note' in j && 'excluded' in j && !('pages' in j))],
-    ['/api/cards/predict', (j) => j?.status === 'hidden' || Array.isArray(j?.rounds)],
+    // T131: the matches, each with its prizes; never how the cards are drawn (ق-11.99)
+    ['/api/cards/predict', (j) => j?.status === 'hidden' || (Array.isArray(j?.matches) && 'note' in j && !/"draw":|lottery/.test(JSON.stringify(j)))],
     ['/api/cards/mine', (j) => Array.isArray(j?.items) && typeof j?.keepDays === 'number'],
   ]) {
     const r = await req(`${phone}${p}`, { headers: h });
@@ -299,45 +306,36 @@ async function asPhone() {
   r = await req(`${phone}/api/cards/seen`, { method: 'POST', body: { deviceId: MY_DEVICE, ids: [1] } });
   if (r.status === 200 && r.json?.marked === 0) pass('"seen" for a card that is not the phone\'s', 'nothing marked');
   else fail('"seen" for a card that is not the phone\'s', `HTTP ${r.status} ${JSON.stringify(r.json)}`);
-  await liveCopy();
+  await liveOut();
 }
 
-// ---------------------------------------------------------------- T130: nginx's copy of the live playlists
-async function liveCopy() {
+// ---------------------------------------------------------------- T131.2: live channels are not watching
+// The treasure is for films and series alone (decision ق-11.98): nginx no longer copies the live
+// playlists to the backend (T130's "mirror" went), and the owner's text no longer names them.
+async function liveOut() {
   if (!fs.existsSync(LIVE_CONF)) fail('nginx: sa7-dynamic-live.conf', `${LIVE_CONF} not found: deploy.ps1 writes it`);
   else {
     const conf = fs.readFileSync(LIVE_CONF, 'utf8');
-    if (/mirror\s+\/_sa7_live_seen;/.test(conf) && /location\s*=\s*\/_sa7_live_seen\s*\{[^}]*internal;/.test(conf)) pass('nginx: the copy of the live playlists', 'mirror /_sa7_live_seen, internal');
-    else fail('nginx: the copy of the live playlists', 'not in sa7-dynamic-live.conf: the file is from before T130; run deploy.ps1');
+    if (/mirror\s+\/_sa7_live_seen;/.test(conf) || /_sa7_live_seen/.test(conf)) fail('nginx: no copy of the live playlists', 'sa7-dynamic-live.conf still has "mirror /_sa7_live_seen": the file is from before T131; run deploy.ps1');
+    else pass('nginx: no copy of the live playlists', 'live channels do not count for the treasure (ق-11.98)');
   }
   const outside = await req(`${phone}/_sa7_live_seen`, { headers: { 'X-Sa7-Live': '/live/x.m3u8' } });
-  if (outside.status === 404) pass('The copy\'s path from a phone', '404: only nginx itself sends it');
-  else fail('The copy\'s path from a phone', `HTTP ${outside.status} (should be 404)`);
-  // a playlist of a channel of the portal's folder, as a phone asks it; then no error of the copy in nginx's log
+  if (outside.status === 404) pass('The old copy\'s path', '404');
+  else fail('The old copy\'s path', `HTTP ${outside.status} (should be 404)`);
+  const note = setting('cards.treasure.note');
+  if (typeof note === 'string' && /مباشر|البث|قناة|قنوات/.test(note)) warn('The treasure\'s text', 'the owner\'s text still names live channels: they no longer count (ق-11.98); change it from the cards page');
+  // a playlist of a channel of the portal's folder, as a phone asks it: served as before
   const ch = db.prepare("SELECT name, source FROM channels WHERE source_type = 'local' AND visible = 1 ORDER BY sort_order, id LIMIT 1").get();
   if (!ch) {
     info('A live playlist', 'no channel of the portal\'s folder shown to subscribers: nothing to ask');
     return;
   }
-  const before = fs.existsSync(ERROR_LOG) ? fs.statSync(ERROR_LOG).size : 0;
   const t = Date.now();
   const pl = await req(`${phone}/live/${encodeURIComponent(ch.source)}`);
   const ms = Date.now() - t;
   if (pl.status === 200) pass(`A live playlist («${ch.name}»)`, `HTTP 200 in ${ms} ms`);
-  else if (pl.status === 404) warn(`A live playlist («${ch.name}»)`, '404: the channel is not running now (Sa7Live): the copy is checked when it runs');
+  else if (pl.status === 404) warn(`A live playlist («${ch.name}»)`, '404: the channel is not running now (Sa7Live)');
   else warn(`A live playlist («${ch.name}»)`, `HTTP ${pl.status}`);
-  await new Promise((res) => setTimeout(res, 1500));
-  if (fs.existsSync(ERROR_LOG)) {
-    const size = fs.statSync(ERROR_LOG).size;
-    const fd = fs.openSync(ERROR_LOG, 'r');
-    const len = Math.min(Math.max(0, size - before), 65536);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    fs.closeSync(fd);
-    const bad = buf.toString('latin1').split('\n').filter((l) => l.includes('_sa7_live_seen'));
-    if (bad.length) fail('The copy reached the backend', `nginx error.log: ${bad.at(-1).slice(0, 200)}`);
-    else pass('The copy reached the backend', 'no error of /_sa7_live_seen in nginx\'s error.log');
-  }
 }
 
 // ---------------------------------------------------------------- 4. the logs

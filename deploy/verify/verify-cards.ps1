@@ -20,8 +20,8 @@
         3. as a phone through nginx: the lucky hour, the treasure, the predictions and "my cards"
            answer, never cached; a made-up treasure ticket, a wrong prediction and "seen" for a
            card that is not the phone's, all refused without writing anything; T130: the treasure
-           answers a watcher's way, nginx copies the live playlists to the backend (mirror), the
-           copy's path is refused from outside, and no error of it in nginx's error.log
+           answers a watcher's way; T131: films and series only, so nginx no longer copies the
+           live playlists to the backend (no mirror), and a live playlist is still served
         4. no card number in the logs of nginx and of the backend (the numbers are never shown)
 
   With the general switch off (the state after deploy) it only says so: nothing shows to a

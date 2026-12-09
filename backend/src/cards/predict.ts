@@ -1,21 +1,34 @@
 // T129.5 — "توقّع المباراة واربح" (FR-1612; data-model.md "014_predictions"; decisions ق-11.17 to
-// ق-11.24 and ق-11.47 onward).
+// ق-11.24 and ق-11.47 onward). T131.2 (FR-1614; "016_predict_tiers"; ق-11.85 to ق-11.95, ق-11.99):
+// by lottery, and in two kinds at once.
 //
 // The owner opens a match for predictions: the kind (the score, or who wins), and its cards: held
-// from a pool (ق-11.20) or pasted for this match alone (ق-11.19). A round knows its match by the
-// source and the source's id, and follows its kickoff while the match is there; a match postponed
-// or cancelled cancels its round and gives its pool's cards back. Subscribers predict until the
-// kickoff by the server's clock, once each (the repeat rule's idea of a person, cards.repeat_by),
-// and may change it, which makes it later. The owner approves the result; the cards go to the right
-// predictions, the earliest first, all in one transaction (ق-11.21, ق-11.22). Outside the day's cap
-// and the repeat rule. Card numbers are never logged: the callers log row ids and counts (ق-11.24).
+// from a pool (ق-11.20) or pasted for this match alone (ق-11.19). A match may have a round of each
+// kind at once (ق-11.89), each with its own cards, winners and draw: the lottery (the default) or
+// the earliest first (ق-11.85), the draw fixed once someone predicted (ق-11.87). A round knows its
+// match by the source and the source's id, and follows its kickoff while the match is there; a
+// match postponed or cancelled cancels its rounds and gives their pools' cards back.
+//
+// A subscriber makes one prediction for the match (ق-11.90): who wins, and the score if they like.
+// The score makes the winner, so the server writes the person's row in each round it fits: the
+// score's round gets the score, the winner's round the winner it makes; who wins alone goes to the
+// winner's round only. Until the kickoff by the server's clock, once each (the repeat rule's idea of
+// a person, cards.repeat_by), and may change it; a change makes the changed row later.
+//
+// The owner approves the result once for the match (ق-11.92): in one transaction the score's round
+// first, then the winner's round among those who did not win a card already (ق-11.91, one card a
+// person a match), each by its draw. Outside the day's cap and the repeat rule (ق-11.21). How the
+// cards are drawn is the owner's business and never in a subscriber's answer (ق-11.99). Card
+// numbers are never logged: the callers log row ids and counts (ق-11.24).
 
+import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
 import { displayStatus, loadNames, UNKNOWN_TEAM } from '../matches/store.js';
 import { yemenDay } from '../matches/time.js';
 import { readSetting } from '../settings/read.js';
+import { REGISTRY } from '../settings/registry.js';
 import { shownAgain, type Person } from './claim.js';
 import { parseCodes, SAMPLES_MAX, UPLOAD_MAX_CARDS } from './codes.js';
 import { readCardSettings } from './settings.js';
@@ -24,6 +37,9 @@ export type PredictKind = 'score' | 'outcome';
 export type Outcome = 'home' | 'draw' | 'away';
 export type RoundState = 'open' | 'waiting' | 'settled' | 'cancelled';
 export type CancelReason = 'owner' | 'postponed' | 'cancelled';
+export type DrawMode = 'lottery' | 'first';
+/** A whole number from 0 to n - 1, at random: the lottery's (crypto.randomInt unless a test fixes it). */
+export type Lottery = (n: number) => number;
 
 /** The most goals a subscriber can predict for one team. */
 export const PICK_MAX = 20;
@@ -39,6 +55,9 @@ export const UPCOMING_S = 7 * 86_400;
 export const PREDICTIONS_KEEP_DAYS = 90;
 /** Closed rounds on the owner's list. */
 export const CLOSED_SHOWN = 60;
+/** The owner's texts: the general one (cards.predict.note) and a match's own (ق-11.93). */
+export const NOTE_MAX = 300;
+export const DEFAULT_NOTE = 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!';
 
 const DAY_S = 86_400;
 const iso = (s: number): string => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
@@ -54,6 +73,14 @@ function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
 
 // ------------------------------------------------------------------ the switch
 export const readPredictEnabled = (db: Db): boolean => readSetting(db, 'cards.predict.enabled', false, isBool);
+
+/** The owner's general text, as the registry stores it (trimmed); null when empty (ق-11.93). */
+export function readPredictNote(db: Db): string | null {
+  const raw = readSetting<unknown>(db, 'cards.predict.note', DEFAULT_NOTE, (v): v is unknown => typeof v === 'string');
+  const r = REGISTRY.get('cards.predict.note')?.check(raw);
+  const text = r?.ok && typeof r.value === 'string' ? r.value : DEFAULT_NOTE;
+  return text || null;
+}
 
 /** Why subscribers see no prediction; null when they do. A round needs nothing more: its cards are its own. */
 export function predictProblem(db: Db): 'system_off' | 'off' | null {
@@ -81,6 +108,8 @@ interface RoundRow {
   cancel_reason: CancelReason | null;
   created_at: number;
   created_by: string | null;
+  draw: DrawMode;
+  note: string | null;
 }
 
 interface MatchRow {
@@ -104,6 +133,11 @@ const MATCH = `SELECT m.id, m.provider, m.provider_match_id, c.name AS competiti
   m.home_score, m.away_score, m.manual, m.hidden FROM matches m JOIN competitions c ON c.id = m.competition_id`;
 
 const roundRow = (db: Db, id: number): RoundRow | undefined => db.prepare('SELECT * FROM prediction_rounds WHERE id = ?').get(id) as RoundRow | undefined;
+/** The rounds of this round's match that are not cancelled: the score's first (ق-11.89). */
+const tiersOf = (db: Db, r: Pick<RoundRow, 'provider' | 'provider_match_id'>): RoundRow[] =>
+  db
+    .prepare("SELECT * FROM prediction_rounds WHERE provider = ? AND provider_match_id = ? AND status <> 'cancelled' ORDER BY CASE kind WHEN 'score' THEN 0 ELSE 1 END, id")
+    .all(r.provider, r.provider_match_id) as unknown as RoundRow[];
 const matchOf = (db: Db, r: Pick<RoundRow, 'provider' | 'provider_match_id'>): MatchRow | undefined =>
   db.prepare(`${MATCH} WHERE m.provider = ? AND m.provider_match_id = ?`).get(r.provider, r.provider_match_id) as MatchRow | undefined;
 
@@ -177,44 +211,61 @@ function mine(db: Db, roundId: number, who: Person): PredictionRow | undefined {
   return db.prepare(`SELECT * FROM predictions WHERE round_id = ? AND ${person} ORDER BY (device_id IS ?) DESC, id LIMIT 1`).get(roundId, ...args, who.deviceId) as PredictionRow | undefined;
 }
 
+/** Two predictions are one person's by the repeat rule (cards.repeat_by), as `mine` finds them: one card a person a match (ق-11.91). */
+const samePerson = (mode: 'either' | 'device', a: Pick<PredictionRow, 'ip' | 'device_id'>, b: Pick<PredictionRow, 'ip' | 'device_id'>): boolean =>
+  (a.device_id !== null && a.device_id === b.device_id) || ((mode === 'either' || (a.device_id === null && b.device_id === null)) && a.ip === b.ip);
+
 const right = (r: Pick<RoundRow, 'kind' | 'home_score' | 'away_score'>, p: Pick<PredictionRow, 'home' | 'away' | 'outcome'>): boolean =>
   r.home_score !== null && r.away_score !== null && (r.kind === 'score' ? p.home === r.home_score && p.away === r.away_score : p.outcome === outcomeOf(r.home_score, r.away_score));
 
 // ------------------------------------------------------------------ the subscriber
 export interface PickView {
+  /** The score, when the person gave one (the bigger prize); null: who wins alone. */
   home: number | null;
   away: number | null;
   outcome: Outcome;
   at: string;
 }
 
-export interface SubRound {
+/** One prize of the match as the subscriber sees it: its kind and how many cards, never how they are drawn (ق-11.99). */
+export interface SubTier {
+  roundId: number;
+  kind: PredictKind;
+  winners: number;
+  state: RoundState;
+  /** After the cards were given: won, right but not among the winners, not right, or not drawn here because the score's card is theirs (ق-11.91). */
+  verdict: 'won' | 'right' | 'wrong' | 'won_other' | null;
+  /** The card, for its winner (ق-11.12's rule for another browser on the winner's address); `id` is the win's, for "seen". */
+  card: { id: number; code: string; wonAt: string } | null;
+}
+
+export interface SubMatch {
+  /** The match's first round (the score's when there is one): what the phone sends a prediction to. */
   id: number;
   /** The match on today's card; null when the match is no longer in the database. */
   matchId: number | null;
   competition: string;
   home: string;
   away: string;
-  kind: PredictKind;
-  winners: number;
   kickoff: string;
   /** Seconds from this answer to the kickoff, 0 once it passed (counted on the phone, not its clock). */
   locksInS: number;
+  /** open before the kickoff; waiting for the owner's result; settled; cancelled when every prize was. */
   state: RoundState;
+  /** The owner's text for this match (ق-11.93). */
+  note: string | null;
   mine: PickView | null;
   result: { home: number; away: number } | null;
-  /** After the cards were given: won, right but others were earlier, or not right. */
-  verdict: 'won' | 'right' | 'wrong' | null;
-  /** The card, for its winner (ق-11.12's rule for another browser on the winner's address); `id` is the win's, for "seen". */
-  card: { id: number; code: string; wonAt: string } | null;
+  /** The score's prize first. */
+  tiers: SubTier[];
 }
 
-export type PredictLook = { status: 'hidden' } | { status: 'active'; rounds: SubRound[] };
+export type PredictLook = { status: 'hidden' } | { status: 'active'; note: string | null; matches: SubMatch[] };
 
-function subRound(db: Db, r: RoundRow, who: Person, nowS: number): SubRound {
-  const p = mine(db, r.id, who);
-  const m = matchOf(db, r);
-  let card: SubRound['card'] = null;
+const matchKey = (r: Pick<RoundRow, 'provider' | 'provider_match_id'>): string => `${r.provider}\u0000${r.provider_match_id}`;
+
+function subTier(db: Db, r: RoundRow, p: PredictionRow | undefined, wonOther: boolean, who: Person, nowS: number): SubTier {
+  let card: SubTier['card'] = null;
   if (p?.win_id) {
     const w = db.prepare('SELECT w.method, w.won_at, w.device_id, c.code FROM card_wins w JOIN cards c ON c.id = w.card_id WHERE w.id = ?').get(p.win_id) as
       | { method: 'prediction'; won_at: number; device_id: string | null; code: string }
@@ -226,29 +277,67 @@ function subRound(db: Db, r: RoundRow, who: Person, nowS: number): SubRound {
   }
   const settled = r.status === 'settled';
   return {
-    id: r.id,
-    matchId: m?.id ?? null,
-    competition: r.competition,
-    home: r.home,
-    away: r.away,
+    roundId: r.id,
     kind: r.kind,
     winners: r.winners,
-    kickoff: iso(r.kickoff_at),
-    locksInS: Math.max(0, r.kickoff_at - nowS),
     state: stateOf(r, nowS),
-    mine: p ? { home: p.home, away: p.away, outcome: p.outcome, at: iso(p.predicted_at) } : null,
-    result: settled ? { home: r.home_score as number, away: r.away_score as number } : null,
-    verdict: settled && p ? (p.win_id ? 'won' : right(r, p) ? 'right' : 'wrong') : null,
+    verdict: settled && p ? (p.win_id ? 'won' : wonOther ? 'won_other' : right(r, p) ? 'right' : 'wrong') : null,
     card,
   };
 }
 
-/** GET /api/cards/predict: the rounds of the last two days and the coming ones, as this person sees them. */
+/** A match as this person sees it, from its rounds (the score's first; the cancelled ones only when nothing else is left). */
+function subMatch(db: Db, rounds: RoundRow[], who: Person, nowS: number): SubMatch {
+  const first = rounds[0] as RoundRow;
+  const m = matchOf(db, first);
+  const picks = rounds.map((r) => mine(db, r.id, who));
+  const scoreAt = rounds.findIndex((r) => r.kind === 'score');
+  const scorePick = scoreAt >= 0 ? picks[scoreAt] : undefined;
+  const wonScore = Boolean(scorePick?.win_id);
+  const pick = picks.find((p) => p !== undefined);
+  const settledOne = rounds.find((r) => r.status === 'settled');
+  const states = rounds.map((r) => stateOf(r, nowS));
+  return {
+    id: first.id,
+    matchId: m?.id ?? null,
+    competition: first.competition,
+    home: first.home,
+    away: first.away,
+    kickoff: iso(first.kickoff_at),
+    locksInS: Math.max(0, first.kickoff_at - nowS),
+    state: states.includes('open') ? 'open' : states.includes('waiting') ? 'waiting' : states.includes('settled') ? 'settled' : 'cancelled',
+    note: rounds.find((r) => r.note !== null)?.note ?? null,
+    // the score's row first when there is one: its winner is the one the score makes, and it is the latest (a score changes it)
+    mine: pick ? { home: scorePick?.home ?? null, away: scorePick?.away ?? null, outcome: pick.outcome, at: iso(pick.predicted_at) } : null,
+    result: settledOne ? { home: settledOne.home_score as number, away: settledOne.away_score as number } : null,
+    tiers: rounds.map((r, i) => subTier(db, r, picks[i], r.kind === 'outcome' && wonScore, who, nowS)),
+  };
+}
+
+/** The rounds of the last two days and the coming ones, by match: the score's first; a match's cancelled rounds only when none is left that is not. */
+function groups(rows: RoundRow[]): RoundRow[][] {
+  const by = new Map<string, RoundRow[]>();
+  for (const r of rows) {
+    const k = matchKey(r);
+    by.set(k, [...(by.get(k) ?? []), r]);
+  }
+  return [...by.values()].map((rs) => {
+    const live = rs.filter((r) => r.status !== 'cancelled');
+    const shown = live.length ? live : rs.filter((r) => r.closed_at === Math.max(...rs.map((x) => x.closed_at ?? 0)));
+    return shown.sort((a, b) => (a.kind === b.kind ? a.id - b.id : a.kind === 'score' ? -1 : 1));
+  });
+}
+
+/** GET /api/cards/predict: the matches of the last two days and the coming ones, as this person sees them. */
 export function predictLook(db: Db, nowS: number, who: Person): PredictLook {
   if (predictProblem(db)) return { status: 'hidden' };
   refreshRounds(db, nowS);
   const rows = db.prepare("SELECT * FROM prediction_rounds WHERE status = 'open' OR kickoff_at >= ? ORDER BY kickoff_at, id").all(nowS - SHOWN_AFTER_S) as unknown as RoundRow[];
-  return { status: 'active', rounds: rows.map((r) => subRound(db, r, who, nowS)) };
+  const matches = groups(rows)
+    .map((rs) => subMatch(db, rs, who, nowS))
+    // a match cancelled before this person predicted is not theirs to see (as before T131)
+    .filter((m) => m.state !== 'cancelled' || m.mine !== null);
+  return { status: 'active', note: readPredictNote(db), matches };
 }
 
 const pickBody = z
@@ -261,44 +350,63 @@ const pickBody = z
   .strict();
 
 export type PredictRefusal = 'closed' | 'locked' | 'gone';
-export type PredictAnswer = { ok: true; created: boolean; round: SubRound } | { ok: false; reason: PredictRefusal; round: SubRound | null };
+export type PredictAnswer = { ok: true; created: boolean; match: SubMatch } | { ok: false; reason: PredictRefusal; match: SubMatch | null };
+
+/** Writes the person's pick in one round: a new row, or the old one changed (its time the change's when the pick changed). */
+function put(db: Db, r: RoundRow, who: Person, pick: { home: number | null; away: number | null; outcome: Outcome }, nowS: number): boolean {
+  const p = mine(db, r.id, who);
+  if (!p) {
+    db.prepare('INSERT INTO predictions (round_id, ip, device_id, device, home, away, outcome, predicted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, who.ip, who.deviceId, who.device, pick.home, pick.away, pick.outcome, nowS);
+    return true;
+  }
+  const changed = p.home !== pick.home || p.away !== pick.away || p.outcome !== pick.outcome;
+  // the same person; a browser that kept no id before gets this one
+  db.prepare('UPDATE predictions SET home = ?, away = ?, outcome = ?, predicted_at = ?, device_id = COALESCE(device_id, ?), device = ? WHERE id = ?').run(
+    pick.home,
+    pick.away,
+    pick.outcome,
+    changed ? nowS : p.predicted_at,
+    p.device_id === null && who.deviceId !== null && !db.prepare('SELECT 1 FROM predictions WHERE round_id = ? AND device_id = ?').get(r.id, who.deviceId) ? who.deviceId : null,
+    who.device,
+    p.id,
+  );
+  return false;
+}
 
 /**
- * POST /api/cards/predict. One prediction for the person in the round; another sends its change,
- * and its time becomes the change's (ق-11.21). Until the kickoff by the server's clock.
+ * POST /api/cards/predict: { roundId (any round of the match), outcome?, home?, away? }. One
+ * prediction a person a match (ق-11.90): the score, when given, makes the winner (an outcome sent
+ * with it must agree) and goes to the score's round, the winner to the winner's round; who wins
+ * alone takes the person out of the score's round. Until the kickoff by the server's clock.
  */
 export function predict(db: Db, who: Person, raw: unknown, nowS: number): PredictAnswer {
   const b = parse(pickBody, raw);
-  if (predictProblem(db)) return { ok: false, reason: 'closed', round: null };
+  if (predictProblem(db)) return { ok: false, reason: 'closed', match: null };
   refreshRounds(db, nowS);
   return db.tx((): PredictAnswer => {
-    const r = roundRow(db, b.roundId);
-    if (!r || r.status === 'cancelled') return { ok: false, reason: 'gone', round: r ? subRound(db, r, who, nowS) : null };
-    const score = b.home !== undefined || b.away !== undefined;
-    if (r.kind === 'score' && (b.home === undefined || b.away === undefined || b.outcome !== undefined))
-      throw new AppError('VALIDATION', { details: { body: 'this match asks for the score: home and away' } });
-    if (r.kind === 'outcome' && (score || b.outcome === undefined)) throw new AppError('VALIDATION', { details: { body: 'this match asks who wins: outcome' } });
-    if (stateOf(r, nowS) !== 'open') return { ok: false, reason: 'locked', round: subRound(db, r, who, nowS) };
+    const asked = roundRow(db, b.roundId);
+    const tiers = asked ? tiersOf(db, asked) : [];
+    if (!asked || !tiers.length) return { ok: false, reason: 'gone', match: asked ? subMatch(db, [asked], who, nowS) : null };
+    const score = tiers.find((r) => r.kind === 'score');
+    const winner = tiers.find((r) => r.kind === 'outcome');
+    const scored = b.home !== undefined || b.away !== undefined;
+    if (scored && (b.home === undefined || b.away === undefined)) throw new AppError('VALIDATION', { details: { body: 'the score: home and away' } });
+    if (scored && !score) throw new AppError('VALIDATION', { details: { body: 'this match asks who wins: outcome' } });
+    if (!scored && (b.outcome === undefined || !winner)) throw new AppError('VALIDATION', { details: { body: winner ? 'who wins: outcome' : 'this match asks for the score: home and away' } });
+    const outcome = scored ? outcomeOf(b.home as number, b.away as number) : (b.outcome as Outcome);
+    if (scored && b.outcome !== undefined && b.outcome !== outcome) throw new AppError('VALIDATION', { details: { outcome: 'the score makes another winner' } });
+    // the prizes of a match share its kickoff (refreshRounds): one state for all
+    if (stateOf(tiers[0] as RoundRow, nowS) !== 'open') return { ok: false, reason: 'locked', match: subMatch(db, tiers, who, nowS) };
 
-    const home = r.kind === 'score' ? (b.home as number) : null;
-    const away = r.kind === 'score' ? (b.away as number) : null;
-    const outcome = r.kind === 'score' ? outcomeOf(home as number, away as number) : (b.outcome as Outcome);
-    const p = mine(db, r.id, who);
-    if (p) {
-      // the same person: their pick and its time change; a browser that kept no id before gets this one
-      db.prepare('UPDATE predictions SET home = ?, away = ?, outcome = ?, predicted_at = ?, device_id = COALESCE(device_id, ?), device = ? WHERE id = ?').run(
-        home,
-        away,
-        outcome,
-        nowS,
-        p.device_id === null && who.deviceId !== null && !db.prepare('SELECT 1 FROM predictions WHERE round_id = ? AND device_id = ?').get(r.id, who.deviceId) ? who.deviceId : null,
-        who.device,
-        p.id,
-      );
-    } else {
-      db.prepare('INSERT INTO predictions (round_id, ip, device_id, device, home, away, outcome, predicted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, who.ip, who.deviceId, who.device, home, away, outcome, nowS);
+    let created = true;
+    if (score) {
+      const p = mine(db, score.id, who);
+      if (p) created = false;
+      if (scored) put(db, score, who, { home: b.home as number, away: b.away as number, outcome }, nowS);
+      else if (p) db.prepare('DELETE FROM predictions WHERE id = ?').run(p.id);
     }
-    return { ok: true, created: !p, round: subRound(db, r, who, nowS) };
+    if (winner && !put(db, winner, who, { home: null, away: null, outcome }, nowS)) created = false;
+    return { ok: true, created, match: subMatch(db, tiers, who, nowS) };
   });
 }
 
@@ -310,8 +418,8 @@ export interface UpcomingMatch {
   away: string;
   kickoff: string;
   hidden: boolean;
-  /** Its round, when one is open for it. */
-  roundId: number | null;
+  /** Its rounds that are not cancelled, by kind (ق-11.89): a prize opened, and the other still to open. */
+  rounds: { score: number | null; outcome: number | null };
 }
 
 export interface RoundWinner {
@@ -330,6 +438,12 @@ export interface RoundAdmin {
   away: string;
   kickoff: string;
   kind: PredictKind;
+  /** The lottery or the earliest first (ق-11.85); changed until the first prediction (ق-11.87). */
+  draw: DrawMode;
+  /** The owner's text for the match, the same on its rounds (ق-11.93). */
+  note: string | null;
+  /** The match's round of the other kind, not cancelled (ق-11.89). */
+  pairId: number | null;
   /** The pool the cards are held from; null: cards pasted for this match. */
   pool: { id: number; name: string } | null;
   winners: number;
@@ -359,6 +473,7 @@ function roundAdmin(db: Db, r: RoundRow, nowS: number): RoundAdmin {
   const pool = r.pool_id === null ? null : (db.prepare('SELECT id, name FROM card_pools WHERE id = ?').get(r.pool_id) as { id: number; name: string } | undefined) ?? null;
   const own = n("SELECT COUNT(*) AS n FROM cards WHERE round_id = ? AND pool_id IS NULL AND status = 'available'", r.id);
   const scored = m && m.home_score !== null && m.away_score !== null && displayStatus({ status: m.status, manual: m.manual === 1, kickoffAt: m.kickoff_at }, nowS) === 'finished' ? m : null;
+  const pair = r.status === 'cancelled' ? undefined : tiersOf(db, r).find((x) => x.kind !== r.kind);
   return {
     id: r.id,
     matchId: m?.id ?? null,
@@ -367,6 +482,9 @@ function roundAdmin(db: Db, r: RoundRow, nowS: number): RoundAdmin {
     away: r.away,
     kickoff: iso(r.kickoff_at),
     kind: r.kind,
+    draw: r.draw,
+    note: r.note,
+    pairId: pair?.id ?? null,
     pool,
     winners: r.winners,
     state: stateOf(r, nowS),
@@ -405,14 +523,18 @@ export function roundsAdmin(db: Db, nowS: number): { rounds: RoundAdmin[]; upcom
     ...(db.prepare("SELECT * FROM prediction_rounds WHERE status <> 'open' ORDER BY closed_at DESC, id DESC LIMIT ?").all(CLOSED_SHOWN) as unknown as RoundRow[]),
   ];
   const names = loadNames(db);
-  const open = db.prepare("SELECT id FROM prediction_rounds WHERE provider = ? AND provider_match_id = ? AND status <> 'cancelled'");
+  const open = db.prepare("SELECT id, kind FROM prediction_rounds WHERE provider = ? AND provider_match_id = ? AND status <> 'cancelled'");
   const upcoming = (db.prepare(`${MATCH} WHERE m.status = 'scheduled' AND m.kickoff_at > ? AND m.kickoff_at <= ? ORDER BY m.kickoff_at, m.id LIMIT 300`).all(nowS, nowS + UPCOMING_S) as unknown as MatchRow[]).map(
     (m): UpcomingMatch => ({
       matchId: m.id,
       ...shownNames(names, m),
       kickoff: iso(m.kickoff_at),
       hidden: m.hidden === 1,
-      roundId: (open.get(m.provider, m.provider_match_id) as { id: number } | undefined)?.id ?? null,
+      rounds: Object.fromEntries([
+        ['score', null],
+        ['outcome', null],
+        ...(open.all(m.provider, m.provider_match_id) as { id: number; kind: PredictKind }[]).map((x) => [x.kind, x.id]),
+      ]) as UpcomingMatch['rounds'],
     }),
   );
   return { rounds: rows.map((r) => roundAdmin(db, r, nowS)), upcoming };
@@ -421,6 +543,8 @@ export function roundsAdmin(db: Db, nowS: number): { rounds: RoundAdmin[]; upcom
 /** The overview's line and the "طرق التوزيع" card. */
 export interface PredictAdmin {
   enabled: boolean;
+  /** The general text (cards.predict.note), null when empty. */
+  note: string | null;
   problem: 'system_off' | 'off' | null;
   open: number;
   waiting: number;
@@ -431,9 +555,11 @@ export function predictAdmin(db: Db, nowS: number): PredictAdmin {
   const n = (sql: string) => (db.prepare(sql).get(nowS) as { n: number }).n;
   return {
     enabled: readPredictEnabled(db),
+    note: readPredictNote(db),
     problem: predictProblem(db),
-    open: n("SELECT COUNT(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at > ?"),
-    waiting: n("SELECT COUNT(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at <= ?"),
+    // matches, not rounds: a match with both prizes is one (ق-11.89)
+    open: n("SELECT COUNT(DISTINCT provider || ' ' || provider_match_id) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at > ?"),
+    waiting: n("SELECT COUNT(DISTINCT provider || ' ' || provider_match_id) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at <= ?"),
   };
 }
 
@@ -499,6 +625,8 @@ const createBody = z
   .object({
     matchId: z.number().int().positive(),
     kind: z.enum(['score', 'outcome']),
+    /** The lottery unless the owner says otherwise (ق-11.85). */
+    draw: z.enum(['lottery', 'first']).default('lottery'),
     poolId: z.number().int().positive().optional(),
     winners: z.number().int().min(1).max(WINNERS_MAX).optional(),
     cards: z.string().max(1_000_000).optional(),
@@ -514,8 +642,11 @@ export interface CreateAnswer {
 }
 
 /**
- * POST /api/admin/cards/rounds: opens a match for predictions (ق-11.17). Its cards are held from a
- * pool at once (ق-11.20), or pasted for it alone (ق-11.19), where every new card is a winner's.
+ * POST /api/admin/cards/rounds: opens a match for predictions (ق-11.17), one kind; the other kind
+ * may be opened too (ق-11.89). Its cards are held from a pool at once (ق-11.20), or pasted for it
+ * alone (ق-11.19), where every new card is a winner's. Drawn by lottery unless the owner says
+ * otherwise (ق-11.85). A round of who wins opened next to the score's takes the predictions already
+ * made there, each with the winner its score makes and its time (ق-11.90); it takes the match's text.
  * `commit: false` only looks. A match not started and not postponed; one round for a match.
  */
 export function createRound(db: Db, raw: unknown, nowS: number, admin: string | null): CreateAnswer {
@@ -529,8 +660,8 @@ export function createRound(db: Db, raw: unknown, nowS: number, admin: string | 
     const m = db.prepare(`${MATCH} WHERE m.id = ?`).get(b.matchId) as MatchRow | undefined;
     if (!m) throw new AppError('NOT_FOUND', { message: 'هذه المباراة غير موجودة.' });
     if (m.status !== 'scheduled' || nowS >= m.kickoff_at) throw new AppError('CONFLICT', { message: 'بدأت هذه المباراة أو أُجّلت: التوقع لمباراة لم تبدأ.' });
-    if (db.prepare("SELECT 1 FROM prediction_rounds WHERE provider = ? AND provider_match_id = ? AND status <> 'cancelled'").get(m.provider, m.provider_match_id))
-      throw new AppError('CONFLICT', { message: 'فُعّل التوقع لهذه المباراة من قبل.' });
+    if (db.prepare("SELECT 1 FROM prediction_rounds WHERE provider = ? AND provider_match_id = ? AND kind = ? AND status <> 'cancelled'").get(m.provider, m.provider_match_id, b.kind))
+      throw new AppError('CONFLICT', { message: b.kind === 'score' ? 'فُتح توقّع النتيجة لهذه المباراة من قبل.' : 'فُتح توقّع الفائز لهذه المباراة من قبل.' });
 
     let look: CreateAnswer['look'];
     let fresh: string[] = [];
@@ -548,33 +679,65 @@ export function createRound(db: Db, raw: unknown, nowS: number, admin: string | 
     }
     const n = shownNames(loadNames(db), m);
     const winners = fromPool ? (b.winners as number) : fresh.length;
+    const pair = tiersOf(db, m)[0];
     const r = db
       .prepare(
-        `INSERT INTO prediction_rounds (provider, provider_match_id, competition, home, away, kickoff_at, kind, pool_id, winners, created_at, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        `INSERT INTO prediction_rounds (provider, provider_match_id, competition, home, away, kickoff_at, kind, pool_id, winners, created_at, created_by, draw, note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
-      .get(m.provider, m.provider_match_id, n.competition, n.home, n.away, m.kickoff_at, b.kind, fromPool ? (b.poolId as number) : null, winners, nowS, admin) as unknown as RoundRow;
+      .get(m.provider, m.provider_match_id, n.competition, n.home, n.away, m.kickoff_at, b.kind, fromPool ? (b.poolId as number) : null, winners, nowS, admin, b.draw, pair?.note ?? null) as unknown as RoundRow;
     if (fromPool) reserve(db, r.id, b.poolId as number, winners);
     else addOwn(db, r, fresh, look as PastedLook, nowS, admin);
+    // the score's predictions already made enter who wins with the winner they make (ق-11.90)
+    if (b.kind === 'outcome' && pair?.kind === 'score')
+      db.prepare(
+        `INSERT INTO predictions (round_id, ip, device_id, device, home, away, outcome, predicted_at)
+         SELECT ?, ip, device_id, device, NULL, NULL, outcome, predicted_at FROM predictions WHERE round_id = ? ORDER BY id`,
+      ).run(r.id, pair.id);
     return { committed: true, look, round: roundAdmin(db, r, nowS) };
   });
 }
 
 const changeBody = z
-  .object({ kind: z.enum(['score', 'outcome']).optional(), winners: z.number().int().min(1).max(WINNERS_MAX).optional() })
+  .object({
+    kind: z.enum(['score', 'outcome']).optional(),
+    winners: z.number().int().min(1).max(WINNERS_MAX).optional(),
+    draw: z.enum(['lottery', 'first']).optional(),
+    /** The match's text; null or empty: none (ق-11.93). */
+    note: z.string().max(NOTE_MAX * 4).nullable().optional(),
+  })
   .strict()
-  .refine((b) => b.kind !== undefined || b.winners !== undefined, { message: 'nothing to change' });
+  .refine((b) => b.kind !== undefined || b.winners !== undefined || b.draw !== undefined || b.note !== undefined, { message: 'nothing to change' });
 
-/** PUT /api/admin/cards/rounds/{id}: before the kickoff. The kind while nobody predicted; the winners of a pool's round. */
+/** The match's text as the registry keeps texts: trimmed, one form of each letter; null when empty. */
+function noteText(raw: string | null): string | null {
+  const r = REGISTRY.get('cards.predict.note')?.check(raw ?? '');
+  if (!r?.ok || typeof r.value !== 'string') throw new AppError('VALIDATION', { message: `نص المباراة ${NOTE_MAX} حرف على الأكثر.`, details: { note: `${NOTE_MAX} characters at most` } });
+  return r.value || null;
+}
+
+/**
+ * PUT /api/admin/cards/rounds/{id}. The match's text, at any time (ق-11.93), on all its rounds.
+ * The rest before the kickoff: the kind and the draw while nobody predicted (ق-11.87); the
+ * winners of a pool's round.
+ */
 export function changeRound(db: Db, id: number, raw: unknown, nowS: number): RoundAdmin {
   const b = parse(changeBody, raw);
   refreshRounds(db, nowS);
   return db.tx(() => {
     const r = getRound(db, id);
+    if (b.note !== undefined) db.prepare('UPDATE prediction_rounds SET note = ? WHERE provider = ? AND provider_match_id = ?').run(noteText(b.note), r.provider, r.provider_match_id);
+    if (b.kind === undefined && b.winners === undefined && b.draw === undefined) return roundAdmin(db, getRound(db, id), nowS);
     beforeKickoff(r, nowS);
+    const predicted = () => db.prepare('SELECT 1 FROM predictions WHERE round_id = ? LIMIT 1').get(id) !== undefined;
     if (b.kind !== undefined && b.kind !== r.kind) {
-      if (db.prepare('SELECT 1 FROM predictions WHERE round_id = ? LIMIT 1').get(id)) throw new AppError('CONFLICT', { message: 'توقّع مشتركون بالنوع الحالي: لا يتغيّر النوع بعد أول توقع.' });
+      if (predicted()) throw new AppError('CONFLICT', { message: 'توقّع مشتركون بالنوع الحالي: لا يتغيّر النوع بعد أول توقع.' });
+      if (tiersOf(db, r).some((x) => x.kind === b.kind)) throw new AppError('CONFLICT', { message: 'للمباراة توقّع مفتوح من هذا النوع: لا يكون للمباراة نوعان متماثلان.' });
       db.prepare('UPDATE prediction_rounds SET kind = ? WHERE id = ?').run(b.kind, id);
+    }
+    if (b.draw !== undefined && b.draw !== r.draw) {
+      if (predicted()) throw new AppError('CONFLICT', { message: 'توقّع مشتركون: لا تتغيّر طريقة التوزيع بعد أول توقع.' });
+      db.prepare('UPDATE prediction_rounds SET draw = ? WHERE id = ?').run(b.draw, id);
     }
     if (b.winners !== undefined && b.winners !== r.winners) {
       if (r.pool_id === null) throw new AppError('VALIDATION', { details: { winners: 'pasted cards: add cards to add winners' } });
@@ -609,27 +772,74 @@ export function addRoundCards(db: Db, id: number, raw: unknown, nowS: number, ad
 
 const resultBody = z.object({ home: z.number().int().min(0).max(RESULT_MAX), away: z.number().int().min(0).max(RESULT_MAX) }).strict();
 
-/** The predictions the result makes right, in the order they win: made before the kickoff (ق-11.51), the earliest first. */
+/** The predictions the result makes right, made before the kickoff (ق-11.51), the earliest first (the order of "first"; a lottery shuffles it). */
 const rightOnes = (db: Db, r: RoundRow, home: number, away: number): PredictionRow[] =>
   db
     .prepare(`SELECT * FROM predictions WHERE round_id = ? AND predicted_at < ? AND ${r.kind === 'score' ? 'home = ? AND away = ?' : 'outcome = ?'} ORDER BY predicted_at, id`)
     .all(r.id, r.kickoff_at, ...(r.kind === 'score' ? [home, away] : [outcomeOf(home, away)])) as unknown as PredictionRow[];
 
-/** POST /api/admin/cards/rounds/{id}/preview: before the button, how many win with this result. */
-export function previewResult(db: Db, id: number, raw: unknown, nowS: number): { right: number; winners: number; late: number } {
-  const b = parse(resultBody, raw);
-  refreshRounds(db, nowS);
-  const r = getRound(db, id);
-  const right = rightOnes(db, r, b.home, b.away).length;
-  const late = (
-    db
-      .prepare(`SELECT COUNT(*) AS n FROM predictions WHERE round_id = ? AND predicted_at >= ? AND ${r.kind === 'score' ? 'home = ? AND away = ?' : 'outcome = ?'}`)
-      .get(r.id, r.kickoff_at, ...(r.kind === 'score' ? [b.home, b.away] : [outcomeOf(b.home, b.away)])) as { n: number }
-  ).n;
-  return { right, winners: Math.min(right, r.winners), late };
+/** The order of a lottery (ق-11.86): every right prediction once, at random (Fisher and Yates). */
+export function shuffled<T>(list: readonly T[], lottery: Lottery = randomInt): T[] {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = lottery(i + 1);
+    [out[i], out[j]] = [out[j] as T, out[i] as T];
+  }
+  return out;
 }
 
-export interface SettleAnswer {
+export interface TierPreview {
+  roundId: number;
+  kind: PredictKind;
+  draw: DrawMode;
+  /** Right and made before the kickoff. */
+  right: number;
+  /** Of them, those the score's card takes out of who wins (ق-11.91); 0 for the score's prize. */
+  excluded: number;
+  /** Cards that go: the right ones left, up to the round's winners. */
+  winners: number;
+  /** Right but made after the kickoff: they never win (ق-11.51). */
+  late: number;
+}
+
+/**
+ * POST /api/admin/cards/rounds/{id}/preview: before the button, for every open prize of the match
+ * (the score's first), how many are right and how many cards go with this result. Who wins is
+ * known only with the button when a prize is drawn by lottery.
+ */
+export function previewResult(db: Db, id: number, raw: unknown, nowS: number): { tiers: TierPreview[] } {
+  const b = parse(resultBody, raw);
+  refreshRounds(db, nowS);
+  const r0 = getRound(db, id);
+  const mode = readCardSettings(db).repeatBy;
+  const tiers = r0.status === 'open' ? tiersOf(db, r0).filter((r) => r.status === 'open') : [r0];
+  let scoreRight: PredictionRow[] = [];
+  let scoreWins = 0;
+  const out: TierPreview[] = [];
+  for (const r of tiers) {
+    const list = rightOnes(db, r, b.home, b.away);
+    const late = (
+      db
+        .prepare(`SELECT COUNT(*) AS n FROM predictions WHERE round_id = ? AND predicted_at >= ? AND ${r.kind === 'score' ? 'home = ? AND away = ?' : 'outcome = ?'}`)
+        .get(r.id, r.kickoff_at, ...(r.kind === 'score' ? [b.home, b.away] : [outcomeOf(b.home, b.away)])) as { n: number }
+    ).n;
+    let excluded = 0;
+    if (r.kind === 'outcome' && scoreWins > 0) {
+      // all of the score's right ones win, or the first ones do: then exactly those; by lottery, as many as its cards
+      const sure = scoreRight.length <= scoreWins ? scoreRight : r.draw === 'first' || tiers[0]?.draw === 'first' ? scoreRight.slice(0, scoreWins) : null;
+      excluded = sure ? list.filter((p) => sure.some((w) => samePerson(mode, p, w))).length : Math.min(scoreWins, list.length);
+    }
+    const winners = Math.min(list.length - excluded, r.winners);
+    if (r.kind === 'score') {
+      scoreRight = list;
+      scoreWins = winners;
+    }
+    out.push({ roundId: r.id, kind: r.kind, draw: r.draw, right: list.length, excluded, winners, late });
+  }
+  return { tiers: out };
+}
+
+export interface TierSettled {
   round: RoundAdmin;
   given: number;
   /** The pool's held cards that went back to it. */
@@ -638,37 +848,58 @@ export interface SettleAnswer {
   leftover: number;
 }
 
+export interface SettleAnswer {
+  /** Every prize of the match settled now, the score's first. */
+  rounds: TierSettled[];
+}
+
 /**
- * POST /api/admin/cards/rounds/{id}/settle: "اعتمد النتيجة ووزّع الكروت" (ق-11.22). After the
- * kickoff, once. In one transaction: the result is kept, each right prediction in turn takes the
- * round's oldest card and is written in the winners' log (outside the cap and the repeat rule,
- * ق-11.21), the pool's cards nobody won go back to it. A result is not changed after this.
+ * POST /api/admin/cards/rounds/{id}/settle: "اعتمد النتيجة ووزّع الكروت" (ق-11.22, ق-11.92), once
+ * for the match: every open prize of it, with one result, after the kickoff. In one transaction,
+ * the score's prize first: its right predictions in their draw's order (the lottery's, or the
+ * earliest first), each taking the round's oldest card and written in the winners' log (outside
+ * the cap and the repeat rule, ق-11.21); then who wins, among those who did not win the score's
+ * card (ق-11.91). The pool's cards nobody won go back to it. A result is not changed after this.
  */
-export function settleRound(db: Db, id: number, raw: unknown, nowS: number, admin: string | null): SettleAnswer {
+export function settleRound(db: Db, id: number, raw: unknown, nowS: number, admin: string | null, lottery: Lottery = randomInt): SettleAnswer {
   const b = parse(resultBody, raw);
   refreshRounds(db, nowS);
   return db.tx((): SettleAnswer => {
-    const r = getRound(db, id);
-    if (r.status !== 'open') throw new AppError('CONFLICT', { message: r.status === 'settled' ? 'وُزّعت كروت هذه المباراة من قبل.' : 'أُلغي التوقع لهذه المباراة.' });
-    if (nowS < r.kickoff_at) throw new AppError('CONFLICT', { message: 'لم تبدأ المباراة بعد: تُعتمد النتيجة بعد الصافرة.' });
+    const r0 = getRound(db, id);
+    if (r0.status !== 'open') throw new AppError('CONFLICT', { message: r0.status === 'settled' ? 'وُزّعت كروت هذه المباراة من قبل.' : 'أُلغي التوقع لهذه المباراة.' });
+    if (nowS < r0.kickoff_at) throw new AppError('CONFLICT', { message: 'لم تبدأ المباراة بعد: تُعتمد النتيجة بعد الصافرة.' });
     const day = yemenDay(nowS);
-    const take = db.prepare(
-      `UPDATE cards SET status = 'won' WHERE id = (SELECT id FROM cards WHERE round_id = ? AND ${r.pool_id === null ? "pool_id IS NULL AND status = 'available'" : "status = 'reserved'"} ORDER BY id LIMIT 1) RETURNING id`,
-    );
+    const mode = readCardSettings(db).repeatBy;
     const write = db.prepare("INSERT INTO card_wins (card_id, method, round_id, ip, device_id, device, day, won_at) VALUES (?, 'prediction', ?, ?, ?, ?, ?, ?) RETURNING id");
     const mark = db.prepare('UPDATE predictions SET win_id = ? WHERE id = ?');
-    let given = 0;
-    for (const p of rightOnes(db, r, b.home, b.away).slice(0, r.winners)) {
-      const card = take.get(r.id) as { id: number } | undefined;
-      if (!card) break;
-      const w = write.get(card.id, r.id, p.ip, p.device_id, p.device, day, nowS) as { id: number };
-      mark.run(w.id, p.id);
-      given++;
+    const won: PredictionRow[] = [];
+    const done: { id: number; given: number; returned: number }[] = [];
+    for (const r of tiersOf(db, r0).filter((x) => x.status === 'open')) {
+      const take = db.prepare(
+        `UPDATE cards SET status = 'won' WHERE id = (SELECT id FROM cards WHERE round_id = ? AND ${r.pool_id === null ? "pool_id IS NULL AND status = 'available'" : "status = 'reserved'"} ORDER BY id LIMIT 1) RETURNING id`,
+      );
+      let list = rightOnes(db, r, b.home, b.away);
+      if (r.kind === 'outcome') list = list.filter((p) => !won.some((w) => samePerson(mode, p, w)));
+      if (r.draw === 'lottery') list = shuffled(list, lottery);
+      let given = 0;
+      for (const p of list.slice(0, r.winners)) {
+        const card = take.get(r.id) as { id: number } | undefined;
+        if (!card) break;
+        const w = write.get(card.id, r.id, p.ip, p.device_id, p.device, day, nowS) as { id: number };
+        mark.run(w.id, p.id);
+        won.push(p);
+        given++;
+      }
+      const returned = release(db, r.id);
+      db.prepare("UPDATE prediction_rounds SET status = 'settled', home_score = ?, away_score = ?, closed_at = ?, closed_by = ? WHERE id = ?").run(b.home, b.away, nowS, admin, r.id);
+      done.push({ id: r.id, given, returned });
     }
-    const returned = release(db, r.id);
-    db.prepare("UPDATE prediction_rounds SET status = 'settled', home_score = ?, away_score = ?, closed_at = ?, closed_by = ? WHERE id = ?").run(b.home, b.away, nowS, admin, id);
-    const round = roundAdmin(db, getRound(db, id), nowS);
-    return { round, given, returned, leftover: round.cards.leftover };
+    return {
+      rounds: done.map((d) => {
+        const round = roundAdmin(db, getRound(db, d.id), nowS);
+        return { round, given: d.given, returned: d.returned, leftover: round.cards.leftover };
+      }),
+    };
   });
 }
 

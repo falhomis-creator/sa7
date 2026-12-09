@@ -10,9 +10,10 @@
 //   POST /api/cards/treasure/roll { deviceId } -> { box: false } or { box: true, ticket, expiresAt }
 //   POST /api/cards/treasure/open { deviceId, ticket } -> 201 { result: { ok: true, card } }
 //                                              or 200 { result: { ok: false, reason, ... } }
-//   GET  /api/cards/predict       T129.5: hidden, or the rounds of today's card and this person's
-//                                 prediction in each, the result, and their card if they won
-//   POST /api/cards/predict       { deviceId, roundId, home, away } or { deviceId, roundId, outcome }
+//   GET  /api/cards/predict       T129.5: hidden, or the owner's text and the matches (T131.2: each
+//                                 with its prizes), this person's prediction, the result, their card
+//   POST /api/cards/predict       { deviceId, roundId, outcome?, home?, away? }: one prediction for
+//                                 the match, the score optional (ق-11.90)
 //                                 -> 201 { ok: true, created: true, round } (200 for a change),
 //                                 or 200 { ok: false, reason: closed | locked | gone, round }
 //   GET  /api/cards/mine          T129.6: «كروتي»: this phone's cards and how long they stay
@@ -140,7 +141,7 @@ export function cardRoutes(app: FastifyInstance, d: CardRouteDeps): void {
     if (deviceId !== null && (typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId))) throw new AppError('VALIDATION', { details: { deviceId: 'the id this browser keeps, or null' } });
     const who = person(req, deviceId);
     const r = predict(d.db, who, pick, nowS());
-    if (r.ok) req.log.info({ round: r.round.id, created: r.created, device: who.device }, 'prediction sent');
+    if (r.ok) req.log.info({ round: r.match.id, created: r.created, device: who.device }, 'prediction sent');
     return reply.code(r.ok && r.created ? 201 : 200).send(r);
   });
 

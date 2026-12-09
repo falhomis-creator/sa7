@@ -8,6 +8,7 @@ import { buildApp } from '../../src/app.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 import { RATE_DEFAULTS } from '../../src/playback/rate.js';
+import { Activity } from '../../src/stats/now.js';
 import { DEFAULT_BLOCKED_AGENTS, type StreamPolicy } from '../../src/stream/authorize.js';
 
 // 21:00 in Yemen on 7 December
@@ -19,6 +20,7 @@ const dev = (n: number) => `device${String(n).padStart(16, '0')}`;
 
 let db: Db;
 let app: ReturnType<typeof buildApp>;
+let activity: Activity;
 let clock: number;
 let policy: StreamPolicy;
 let logged: string;
@@ -40,7 +42,8 @@ beforeEach(() => {
     INSERT INTO cards (code, pool_id, batch_id) VALUES ('SECRET-01', 1, 1), ('SECRET-02', 1, 1), ('SECRET-03', 1, 1), ('SECRET-04', 1, 1), ('SECRET-05', 1, 1);`);
   for (const [k, v] of [['cards.enabled', true], ['cards.lucky.enabled', true], ['cards.lucky.pool', 1], ['cards.lucky.count', 3]] as const) set(k, v);
   const stream = new Writable({ write: (chunk: Buffer, _enc, done) => ((logged += chunk.toString()), done()) });
-  app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock }, stream: { now: () => clock, policy: () => policy }, cards: { random: () => dice }, logger: { level: 'debug', stream } });
+  activity = new Activity({ now: () => clock });
+  app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock }, stream: { now: () => clock, policy: () => policy }, cards: { random: () => dice }, activity, logger: { level: 'debug', stream } });
 });
 afterEach(async () => {
   await app.close();
@@ -157,29 +160,20 @@ describe('the hidden treasure', () => {
   beforeEach(() => {
     set('cards.treasure.enabled', true);
     set('cards.treasure.pool', 1);
-    db.raw.exec(`INSERT INTO channels (name, source_type, source, visible) VALUES ('رياضة 1', 'local', 'live1.m3u8', 1), ('مخفية', 'local', 'hidden.m3u8', 0), ('خارجية', 'url', 'http://example.test/x.m3u8', 1), ('خارجية باسم ملف', 'url', 'plain.m3u8', 1);`);
   });
-  /** T130.1: nginx's copy of a live playlist, as the mirror sends it (contract 5.7). */
-  const seen = (ip: string | null, peer = '127.0.0.1', live: string | null = '/live/live1.m3u8') =>
-    app.inject({ method: 'GET', url: '/_sa7_live_seen', remoteAddress: peer, headers: { ...(ip ? { 'x-real-ip': ip } : {}), ...(live === null ? {} : { 'x-sa7-live': live }) } });
-  /** `seconds` of a live channel from this address: a playlist every 5 seconds; the clock ends where it was. */
-  const watchLive = async (ip: string, seconds: number) => {
-    const end = clock;
-    for (let t = end - seconds * 1000; t <= end; t += 5000) {
-      clock = t;
-      expect((await seen(ip)).statusCode).toBe(204);
-    }
-    clock = end;
+  /** `seconds` of a film from this address, as the /s/ answers feed the meter (stream/authorize.ts, ق-11.98); the clock ends where it was. */
+  const watchFilm = (ip: string, seconds: number) => {
+    for (let t = clock - seconds * 1000; t <= clock; t += 5000) activity.watch.saw(ip, t);
   };
   const treasureLook = (ip: string, device?: string) => app.inject({ method: 'GET', url: '/api/cards/treasure', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, ...(device ? { 'x-sa7-device': device } : {}) } });
 
-  it('what a phone is told, then two minutes of a live channel, a roll, a box, and the card from it; the number is not logged', async () => {
+  it('what a phone is told, then two minutes of a film, a roll, a box, and the card from it; the number is not logged', async () => {
     const look = await treasureLook('10.9.1.3');
     expect(look.json()).toEqual({ status: 'active', seconds: 120, note: expect.stringContaining('شاهد'), excluded: null });
     expect(look.headers['cache-control']).toBe('no-store');
     // browsing only: nothing
     expect((await post('/api/cards/treasure/roll', '10.9.1.3', { deviceId: dev(1) })).json()).toEqual({ box: false });
-    await watchLive('10.9.1.3', 120);
+    watchFilm('10.9.1.3', 120);
     const roll = await post('/api/cards/treasure/roll', '10.9.1.3', { deviceId: dev(1) });
     expect(roll.statusCode).toBe(200);
     expect(roll.json()).toEqual({ box: true, ticket: expect.any(String), expiresAt: '2026-12-07T18:02:30Z', expiresInS: 120 });
@@ -193,56 +187,13 @@ describe('the hidden treasure', () => {
   });
 
   it('another phone cannot open it; a roll too soon gives nothing; hidden: nothing to count', async () => {
-    await watchLive('10.9.1.3', 120);
+    watchFilm('10.9.1.3', 120);
     const t = (await post('/api/cards/treasure/roll', '10.9.1.3', { deviceId: dev(1) })).json().ticket as string;
     const stolen = await post('/api/cards/treasure/open', '10.9.2.3', { deviceId: dev(2), ticket: t });
     expect([stolen.statusCode, stolen.json().result.reason]).toEqual([200, 'bad_ticket']);
     expect((await post('/api/cards/treasure/roll', '10.9.1.3', { deviceId: dev(1) })).json()).toEqual({ box: false });
     set('cards.treasure.enabled', false);
     expect((await treasureLook('10.9.1.3')).json()).toEqual({ status: 'hidden' });
-  });
-
-  it('the copy of a live playlist: 204 from nginx only, counted for the address in X-Real-IP and a channel subscribers see; nothing else counts', async () => {
-    // not through nginx, or without the address or the playlist nginx sets: not counted
-    expect((await seen('10.9.3.3', '10.9.3.3')).statusCode).toBe(404);
-    expect((await seen(null)).statusCode).toBe(204);
-    expect((await seen('not-an-address')).statusCode).toBe(204);
-    for (let i = 0; i < 30; i++) {
-      clock += 5000;
-      await seen(null);
-      await seen('x');
-      await seen('10.9.3.3', '10.9.3.3');
-      await seen('10.9.3.3', '127.0.0.1', null);
-      // a playlist that is no channel, a hidden channel, a segment, a channel's page
-      for (const live of ['/live/nothing.m3u8', '/live/hidden.m3u8', '/live/plain.m3u8', '/live/live1_00007.ts', '/live/3', '/live/live1.m3u8/x', 'live1.m3u8']) await seen('10.9.3.3', '127.0.0.1', live);
-    }
-    expect((await post('/api/cards/treasure/roll', '10.9.3.3', { deviceId: dev(3) })).json()).toEqual({ box: false });
-    expect((await post('/api/cards/treasure/roll', '127.0.0.1', { deviceId: dev(3) })).json()).toEqual({ box: false });
-    // not under /api/: none of the API's limits, and never cached
-    const r = await seen('10.9.3.3');
-    expect([r.statusCode, r.body, r.headers['cache-control']]).toEqual([204, '', 'no-store']);
-    // the playlist with a query (a cache-buster) is the channel's
-    for (let i = 0; i <= 24; i++) {
-      clock += 5000;
-      await seen('10.9.4.3', '127.0.0.1', '/live/live1.m3u8?_=17');
-    }
-    expect((await post('/api/cards/treasure/roll', '10.9.4.3', { deviceId: dev(4) })).json()).toMatchObject({ box: true });
-  });
-
-  it('a channel shown later counts within half a minute (the channels are read again every 30 seconds)', async () => {
-    await seen('10.9.6.3', '127.0.0.1', '/live/later.m3u8'); // read the channels once
-    db.raw.exec("INSERT INTO channels (name, source_type, source, visible) VALUES ('لاحقة', 'local', 'later.m3u8', 1)");
-    for (let i = 0; i < 24; i++) {
-      clock += 5000;
-      await seen('10.9.6.3', '127.0.0.1', '/live/later.m3u8');
-    }
-    // the first 30 seconds were not counted: 90 seconds is not enough
-    expect((await post('/api/cards/treasure/roll', '10.9.6.3', { deviceId: dev(6) })).json()).toEqual({ box: false });
-    for (let i = 0; i < 6; i++) {
-      clock += 5000;
-      await seen('10.9.6.3', '127.0.0.1', '/live/later.m3u8');
-    }
-    expect((await post('/api/cards/treasure/roll', '10.9.6.3', { deviceId: dev(6) })).json()).toMatchObject({ box: true });
   });
 
   it('a downloader left out: the look says so with the owner\'s message, the roll gives nothing; the rule follows cards.repeat_by', async () => {
@@ -261,7 +212,7 @@ describe('the hidden treasure', () => {
     expect((await treasureLook('10.9.7.3')).json().excluded).toMatchObject({ until });
     // a header that is not an id is no id
     expect((await treasureLook('10.9.7.3', 'nope')).json().excluded).toMatchObject({ until });
-    await watchLive('10.9.7.3', 120);
+    watchFilm('10.9.7.3', 120);
     expect((await post('/api/cards/treasure/roll', '10.9.7.3', { deviceId: dev(7) })).json()).toEqual({ box: false });
   });
 
@@ -307,11 +258,13 @@ describe('the match prediction', () => {
     set('cards.predict.enabled', true);
     const r = await rounds('10.9.1.3', dev(1));
     expect(r.headers['cache-control']).toBe('no-store');
-    expect(r.json()).toMatchObject({ status: 'active', rounds: [{ id: 1, matchId: 1, kind: 'score', winners: 2, state: 'open', locksInS: 3570, mine: null }] });
+    expect(r.json()).toMatchObject({ status: 'active', note: expect.any(String), matches: [{ id: 1, matchId: 1, state: 'open', locksInS: 3570, mine: null, tiers: [{ roundId: 1, kind: 'score', winners: 2 }] }] });
+    // how the cards are drawn is not the subscriber's to know (ق-11.99)
+    expect(r.body).not.toMatch(/lottery|"first"|"draw":/);
     expect((await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 2, away: 1 })).statusCode).toBe(201);
     // the same phone on another address, by its id; an id in another shape is no id
-    expect((await rounds('10.9.77.3', dev(1))).json().rounds[0].mine).toMatchObject({ home: 2, away: 1 });
-    expect((await rounds('10.9.78.3', 'not an id')).json().rounds[0].mine).toBeNull();
+    expect((await rounds('10.9.77.3', dev(1))).json().matches[0].mine).toMatchObject({ home: 2, away: 1 });
+    expect((await rounds('10.9.78.3', 'not an id')).json().matches[0].mine).toBeNull();
   });
 
   it('sending: 201 the first time, 200 for a change, 200 with the reason when refused; 422 for a body that does not fit', async () => {
@@ -319,7 +272,7 @@ describe('the match prediction', () => {
     expect([first.statusCode, first.json().ok, first.json().created]).toEqual([201, true, true]);
     expect(first.headers['cache-control']).toBe('no-store');
     const again = await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 0, away: 0 }, IPHONE);
-    expect([again.statusCode, again.json().created, again.json().round.mine.outcome]).toEqual([200, false, 'draw']);
+    expect([again.statusCode, again.json().created, again.json().match.mine.outcome]).toEqual([200, false, 'draw']);
     expect(db.prepare('SELECT device FROM predictions').get()).toEqual({ device: 'ios' });
     // no id at all: known by the address
     expect((await send('10.9.2.3', { roundId: 1, home: 1, away: 0 })).statusCode).toBe(201);
@@ -329,7 +282,7 @@ describe('the match prediction', () => {
     clock = KICK * 1000;
     const locked = await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 5, away: 0 });
     expect([locked.statusCode, locked.json().ok, locked.json().reason]).toEqual([200, false, 'locked']);
-    expect((await send('10.9.1.3', { deviceId: dev(1), roundId: 9, home: 5, away: 0 })).json()).toEqual({ ok: false, reason: 'gone', round: null });
+    expect((await send('10.9.1.3', { deviceId: dev(1), roundId: 9, home: 5, away: 0 })).json()).toEqual({ ok: false, reason: 'gone', match: null });
   });
 
   it('the winner\'s card in the look, to its owner only; no card number and no prediction in the log', async () => {
@@ -340,8 +293,9 @@ describe('the match prediction', () => {
     clock = KICK * 1000 + 7_200_000;
     const settled = await app.inject({ method: 'POST', url: '/api/admin/cards/rounds/1/settle', remoteAddress: '127.0.0.1', headers: { cookie, 'x-sa7-admin': '1' }, payload: { home: 2, away: 1 } });
     expect(settled.statusCode).toBe(200);
-    expect((await rounds('10.9.1.3', dev(1))).json().rounds[0]).toMatchObject({ state: 'settled', verdict: 'won', card: { code: 'SECRET-01' } });
-    expect((await rounds('10.9.2.3', dev(2))).json().rounds[0]).toMatchObject({ verdict: 'wrong', card: null });
+    expect(settled.json().rounds).toHaveLength(1);
+    expect((await rounds('10.9.1.3', dev(1))).json().matches[0]).toMatchObject({ state: 'settled', tiers: [{ verdict: 'won', card: { code: 'SECRET-01' } }] });
+    expect((await rounds('10.9.2.3', dev(2))).json().matches[0]).toMatchObject({ tiers: [{ verdict: 'wrong', card: null }] });
     expect(logged).toContain('prediction sent');
     expect(logged).toContain('prediction round settled');
     expect(logged).not.toContain('SECRET-0');
@@ -372,7 +326,7 @@ describe('«كروتي» and seen', () => {
     const r = await mine('10.9.77.3', dev(1));
     expect(r.statusCode).toBe(200);
     expect(r.headers['cache-control']).toBe('no-store');
-    expect(r.json()).toEqual({ keepDays: 30, items: [{ id: 1, code: 'SECRET-01', method: 'lucky', match: null, wonAt: '2026-12-07T18:00:30Z', seen: true }] });
+    expect(r.json()).toEqual({ keepDays: 30, items: [{ id: 1, code: 'SECRET-01', method: 'lucky', match: null, tier: null, wonAt: '2026-12-07T18:00:30Z', seen: true }] });
     expect((await mine('10.9.78.3', dev(2))).json().items).toEqual([]);
     // an id in another shape is no id: no cards, not the address's (ق-11.57)
     expect((await mine('10.9.1.3', 'not an id')).json().items).toEqual([]);

@@ -42,7 +42,7 @@ function predicted(p: Person, at: number): number {
   set('cards.predict.enabled', true);
   createRound(db, { matchId: 1, kind: 'score', poolId: 1, winners: 1, commit: true }, at - 7200, 'fares');
   predict(db, p, { roundId: 1, home: 1, away: 0 }, at - 7000);
-  return settleRound(db, 1, { home: 1, away: 0 }, at, 'fares').round.id;
+  return (settleRound(db, 1, { home: 1, away: 0 }, at, 'fares').rounds[0] as { round: { id: number } }).round.id;
 }
 const fails = (f: () => unknown): AppError => {
   try {
@@ -63,9 +63,9 @@ describe('«كروتي»', () => {
     const mine = myCards(db, who(1), T);
     expect(mine.keepDays).toBe(30);
     expect(mine.items).toEqual([
-      { id: 3, code: 'K-03', method: 'prediction', match: 'الهلال × النصر', wonAt: iso(T - 3600), seen: false },
-      { id: 2, code: treasure.code, method: 'treasure', match: null, wonAt: iso(T - DAY), seen: true },
-      { id: 1, code: lucky.code, method: 'lucky', match: null, wonAt: iso(T - 2 * DAY), seen: true },
+      { id: 3, code: 'K-03', method: 'prediction', match: 'الهلال × النصر', tier: 'score', wonAt: iso(T - 3600), seen: false },
+      { id: 2, code: treasure.code, method: 'treasure', match: null, tier: null, wonAt: iso(T - DAY), seen: true },
+      { id: 1, code: lucky.code, method: 'lucky', match: null, tier: null, wonAt: iso(T - 2 * DAY), seen: true },
     ]);
     expect(myCards(db, who(3), T).items).toEqual([]);
   });

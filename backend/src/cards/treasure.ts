@@ -45,7 +45,7 @@ export const WATCH_SLACK_S = 10;
 
 const iso = (s: number): string => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
 
-export const DEFAULT_NOTE = 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.';
+export const DEFAULT_NOTE = 'شاهد فيلماً أو حلقة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.';
 export const DEFAULT_DL_NOTE = 'هدية المشاهدة متوقفة مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. تعود تلقائياً بعد انتهاء المدة.';
 
 export interface TreasureSettings {

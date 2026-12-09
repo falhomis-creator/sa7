@@ -15,10 +15,10 @@
 //   GET    /api/admin/cards/rounds                   the rounds, open and the last closed, and the matches to open
 //   POST   /api/admin/cards/rounds                   { matchId, kind, poolId, winners, commit } or
 //                                                    { matchId, kind, cards, commit }: 201 when saved
-//   PUT    /api/admin/cards/rounds/{id}              { kind?, winners? } before the kickoff
+//   PUT    /api/admin/cards/rounds/{id}              { kind?, winners?, draw? } before the kickoff; { note } at any time
 //   POST   /api/admin/cards/rounds/{id}/cards        { cards, commit }: more of its own cards, before the kickoff
-//   POST   /api/admin/cards/rounds/{id}/preview      { home, away }: how many win
-//   POST   /api/admin/cards/rounds/{id}/settle       { home, away }: approves the result and gives the cards
+//   POST   /api/admin/cards/rounds/{id}/preview      { home, away }: how many win, each prize of the match
+//   POST   /api/admin/cards/rounds/{id}/settle       { home, away }: approves the result and gives the cards of every prize of the match
 //   POST   /api/admin/cards/rounds/{id}/cancel       before the cards are given
 //   POST   /api/admin/cards/rounds/{id}/leftover     { action: move, poolId } or { action: delete }
 // The switches (cards.enabled, cards.daily_cap, cards.repeat_block, cards.repeat_days,
@@ -30,7 +30,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
 import type { Running } from './downloaders.js';
-import { addRoundCards, cancelRound, changeRound, createRound, leftover, previewResult, roundsAdmin, settleRound } from './predict.js';
+import { addRoundCards, cancelRound, changeRound, createRound, leftover, previewResult, roundsAdmin, settleRound, type Lottery } from './predict.js';
 import { createPool, deletePool, findCard, listBatches, listPools, listWins, orderPools, overview, removeAvailable, TEXT_MAX, updatePool, upload, type WinsQuery } from './store.js';
 
 export interface CardAdminDeps {
@@ -38,6 +38,8 @@ export interface CardAdminDeps {
   now?: () => number;
   /** T130.1: the downloads going on now, for the treasure's «المستثنون الآن». */
   running?: () => readonly Running[];
+  /** T131.2: the predictions' lottery (crypto.randomInt unless a test fixes it). */
+  lottery?: Lottery;
 }
 
 /** The whole body of an upload: its text, with room for JSON's escapes and the other fields. */
@@ -108,12 +110,12 @@ export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
     const r = createRound(db, req.body, nowS(), who(req));
     // a look has no round; a save always has one
     if (!r.round) return r;
-    req.log.info({ admin: who(req), round: r.round.id, match: r.round.matchId, pool: r.round.pool?.id ?? null, winners: r.round.winners }, 'prediction round opened');
+    req.log.info({ admin: who(req), round: r.round.id, match: r.round.matchId, kind: r.round.kind, draw: r.round.draw, pool: r.round.pool?.id ?? null, winners: r.round.winners }, 'prediction round opened');
     return reply.code(201).send(r);
   });
   app.put<{ Params: { id: string } }>('/api/admin/cards/rounds/:id', async (req) => {
     const r = changeRound(db, round(req.params.id), req.body, nowS());
-    req.log.info({ admin: who(req), round: r.id, kind: r.kind, winners: r.winners }, 'prediction round changed');
+    req.log.info({ admin: who(req), round: r.id, kind: r.kind, winners: r.winners, draw: r.draw }, 'prediction round changed');
     return r;
   });
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/cards', { bodyLimit: UPLOAD_BODY_MAX }, async (req) => {
@@ -123,8 +125,8 @@ export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
   });
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/preview', async (req) => previewResult(db, round(req.params.id), req.body, nowS()));
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/settle', async (req) => {
-    const r = settleRound(db, round(req.params.id), req.body, nowS(), who(req));
-    req.log.info({ admin: who(req), round: r.round.id, given: r.given, returned: r.returned, leftover: r.leftover }, 'prediction round settled');
+    const r = settleRound(db, round(req.params.id), req.body, nowS(), who(req), d.lottery);
+    for (const t of r.rounds) req.log.info({ admin: who(req), round: t.round.id, kind: t.round.kind, draw: t.round.draw, given: t.given, returned: t.returned, leftover: t.leftover }, 'prediction round settled');
     return r;
   });
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/cancel', async (req) => {

@@ -139,10 +139,12 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('cards.treasure.dl_block', true, bool),
   def('cards.treasure.dl_gb', 2, num(0.5, 1000, 0.5), { min: 0.5, max: 1000, unit: 'GB' }),
   def('cards.treasure.dl_hours', 24, int(1, 168), { min: 1, max: 168, unit: 'hours' }),
-  def('cards.treasure.note', 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.', text(0, 300, true), { min: 0, max: 300 }),
+  def('cards.treasure.note', 'شاهد فيلماً أو حلقة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.', text(0, 300, true), { min: 0, max: 300 }),
   def('cards.treasure.dl_note', 'هدية المشاهدة متوقفة مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. تعود تلقائياً بعد انتهاء المدة.', text(0, 300, true), { min: 0, max: 300 }),
   // T129.5: the match prediction (cards/predict.ts reads it)
   def('cards.predict.enabled', false, bool),
+  // T131.2: the owner's general text over the predictions (ق-11.93); empty: none
+  def('cards.predict.note', 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', text(0, 300, true), { min: 0, max: 300 }),
 ]);
 
 export const REGISTRY: ReadonlyMap<string, SettingDef> = new Map(SETTINGS.map((d) => [d.key, d]));

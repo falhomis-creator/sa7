@@ -37,7 +37,7 @@ let luckySettings: LuckySettings;
 let luckyExtra: Partial<LuckyAdmin>;
 const TREASURE_DEFAULTS: TreasureSettings = {
   enabled: false, seconds: 120, chance: 20, daily: 0, poolId: null, dlBlock: true, dlGb: 2, dlHours: 24,
-  note: 'شاهد فيلماً أو حلقة أو قناة مباشرة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.',
+  note: 'شاهد فيلماً أو حلقة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.',
   dlNote: 'هدية المشاهدة متوقفة مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. تعود تلقائياً بعد انتهاء المدة.',
 };
 let treasureSettings: TreasureSettings;

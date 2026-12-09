@@ -1,11 +1,12 @@
 // T130.1 — How long each address has really been watching (decisions ق-11.62, ق-11.63, ق-11.72;
 // data-model.md, "013_free_cards"). What the hidden treasure asks before a roll (cards/treasure.ts).
 //
-// The phone is not believed: the evidence is what reached the backend.
-//   - every /s/ answer the backend lets through (stream/authorize.ts, through Activity.seen): the
-//     playlist and segments of route b, a subtitle, a file
-//   - every copy of a live playlist nginx mirrors here (stats/liveSeen.ts): live channels are served
-//     by nginx alone and would otherwise leave no trace
+// The phone is not believed: the evidence is what reached the backend, every /s/ answer of a film,
+// an episode or a video the backend lets through (stream/authorize.ts, through Activity.seen): the
+// playlist and segments of route b, a subtitle, a file. T131.2 (decision ق-11.98, the owner's ask):
+// the treasure is for films and series alone. A song (a title of an audio section, or a video's
+// sound converted to MP3) is no evidence, and live channels never were once nginx's copy of their
+// playlists went (T130.1's "mirror"): nginx serves them alone and nothing reaches the backend.
 // Two pieces of evidence GAP_MS apart or less: the time between them is watched. More: the count
 // starts again from nothing (what was watched before the pause and not spent is gone). A file answer (route a, VLC, a song) is one request that lasts as long as it
 // sends: while nginx has not written its line it counts all along, from its start to its end, when
@@ -74,7 +75,7 @@ export class WatchMeter {
     e.last = at;
   }
 
-  /** A short answer: a segment, a playlist, a subtitle, a copy of a live playlist. */
+  /** A short answer: a segment, a playlist, a subtitle. */
   saw(ip: string, at: number = this.now()): void {
     this.sweep(at);
     this.advance(this.entry(ip, at), at);

@@ -69,7 +69,7 @@ describe.skipIf(!NGINX)('the live channels with a real nginx and the real backen
   let cookie = '';
   const jellyfin = http.createServer((_q, r) => r.writeHead(404).end());
   const nginxDir = () => path.join(root, 'nginx');
-  // T130.1: every address the backend counted as watching a live channel (nginx's mirror)
+  // T131.2 (ق-11.98): every address the backend counts as watching; a live channel is none (no mirror)
   const activity = new Activity();
   const watched: string[] = [];
   const saw = activity.watch.saw.bind(activity.watch);
@@ -160,35 +160,24 @@ describe.skipIf(!NGINX)('the live channels with a real nginx and the real backen
     expect(json<Live>(await call(port, '/api/live/channels')).channels[0]?.logo).toBe(logo);
   });
 
-  it('T130.1: nginx copies every playlist of a channel to the backend, which counts the address as watching; segments, other files and asking from outside do not', async () => {
-    const waitFor = async (n: number) => {
-      for (let i = 0; i < 40 && watched.length < n; i++) await new Promise((r) => setTimeout(r, 50));
-    };
+  it('T131.2 (ق-11.98): a live channel is not watching for the treasure: nginx sends the backend nothing of it, and the old copy\'s path is gone', async () => {
     watched.length = 0;
     const r = await call(port, '/live/live1.m3u8');
     expect([r.status, r.body]).toEqual([200, '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\nlive1_00007.ts\n']);
-    await waitFor(1);
-    expect(watched).toEqual(['127.0.0.1']);
-    // with a query, as hls.js may ask: the same channel
-    await call(port, '/live/live1.m3u8?_=1');
-    await waitFor(2);
-    expect(watched).toHaveLength(2);
-    // a segment, a playlist that is no channel (404, the copy still goes and is not counted), the copy's own path from outside
+    expect((await call(port, '/live/live1.m3u8?_=1')).status).toBe(200);
     expect((await call(port, '/live/live1_00007.ts')).status).toBe(200);
     expect((await call(port, '/live/nothing.m3u8')).status).toBe(404);
     expect((await call(port, '/_sa7_live_seen')).status).toBe(404);
     expect((await call(port, '/_sa7_live_seen', { headers: { 'X-Sa7-Live': '/live/live1.m3u8' } })).status).toBe(404);
     await new Promise((res) => setTimeout(res, 500));
-    expect(watched).toHaveLength(2);
-    // maintenance of the live channels: no playlist, no copy
+    expect(watched).toEqual([]);
+    expect(activity.watch.size).toBe(0);
+    // the config nginx runs has no copy any more
+    expect(readFileSync(path.join(root, 'nginx/conf/sa7-dynamic-live.conf'), 'utf8')).not.toMatch(/mirror|_sa7_live_seen/);
+    // maintenance of the live channels still closes them
     writeFileSync(path.join(root, 'data/maintenance-live.flag'), '');
     expect((await call(port, '/live/live1.m3u8')).status).toBe(503);
     rmSync(path.join(root, 'data/maintenance-live.flag'));
-    await new Promise((res) => setTimeout(res, 300));
-    expect(watched).toHaveLength(2);
-    // nothing of it in nginx's access log (the copies are subrequests, the playlists are not logged)
-    const log = path.join(root, 'nginx/logs/access.log');
-    expect(existsSync(log) ? readFileSync(log, 'latin1') : '').not.toContain('_sa7_live_seen');
   });
 
   it('a picture over 512 KB is refused, and one under nginx\'s own megabyte still reaches the backend to be judged', async () => {

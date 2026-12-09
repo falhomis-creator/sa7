@@ -1,5 +1,7 @@
 // T129.5 — cards/predict.ts: the rounds, the predictions, approving the result and giving the cards
-// (decisions ق-11.17 to ق-11.24, and from ق-11.47).
+// (decisions ق-11.17 to ق-11.24, and from ق-11.47). T131.2: by lottery and in two kinds (ق-11.85 to
+// ق-11.95, ق-11.99), at the end. The tests of one kind read a match as its one prize (`flat`), and
+// open their rounds "the earliest first" unless they say otherwise.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { claimCard, type Person } from '../../src/cards/claim.js';
@@ -19,8 +21,11 @@ import {
   roundsAdmin,
   settleRound,
   type PredictLook,
+  shuffled,
+  type PredictAnswer,
   type RoundAdmin,
-  type SubRound,
+  type SettleAnswer,
+  type SubMatch,
 } from '../../src/cards/predict.js';
 import { findCard, overview } from '../../src/cards/store.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
@@ -58,8 +63,10 @@ function set(key: string, value: unknown): void {
 function match(id: number, pid: string, kickoff: number, home: string, away: string, status = 'scheduled', provider = 'football-data', comp = 900): void {
   db.prepare('INSERT INTO matches (id, provider, provider_match_id, competition_id, home, away, kickoff_at, status, manual) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, provider, pid, comp, home, away, kickoff, status, provider === 'manual' ? 1 : 0);
 }
-const fromPool = (matchId = 1, winners = 2, kind: 'score' | 'outcome' = 'score', poolId = 1) => createRound(db, { matchId, kind, poolId, winners, commit: true }, T, 'fares').round as RoundAdmin;
-const pasted = (cards: string, matchId = 1, kind: 'score' | 'outcome' = 'score') => createRound(db, { matchId, kind, cards, commit: true }, T, 'fares').round as RoundAdmin;
+const fromPool = (matchId = 1, winners = 2, kind: 'score' | 'outcome' = 'score', poolId = 1, draw: 'lottery' | 'first' = 'first') =>
+  createRound(db, { matchId, kind, draw, poolId, winners, commit: true }, T, 'fares').round as RoundAdmin;
+const pasted = (cards: string, matchId = 1, kind: 'score' | 'outcome' = 'score', draw: 'lottery' | 'first' = 'first') =>
+  createRound(db, { matchId, kind, draw, cards, commit: true }, T, 'fares').round as RoundAdmin;
 const fails = (f: () => unknown): AppError => {
   try {
     f();
@@ -70,12 +77,31 @@ const fails = (f: () => unknown): AppError => {
   throw new Error('did not fail');
 };
 const status = (code: string) => (db.prepare('SELECT status, round_id AS roundId, pool_id AS poolId FROM cards WHERE code = ?').get(code) as { status: string; roundId: number | null; poolId: number | null }) ?? null;
-const look = (p: Person, at = T): SubRound[] => {
+/** A match of one prize as the tests of one kind read it: its fields and its one prize's. */
+const flat = (m: SubMatch) => {
+  const { tiers, note: _note, ...rest } = m;
+  const t = tiers[0];
+  return { ...rest, kind: t?.kind, winners: t?.winners, verdict: t?.verdict ?? null, card: t?.card ?? null };
+};
+type Flat = ReturnType<typeof flat>;
+const matches = (p: Person, at = T): SubMatch[] => {
   const l: PredictLook = predictLook(db, at, p);
   if (l.status !== 'active') throw new Error('hidden');
-  return l.rounds;
+  return l.matches;
 };
-const sent = (p: Person, body: Record<string, unknown>, at = T) => predict(db, p, body, at);
+const look = (p: Person, at = T): Flat[] => matches(p, at).map(flat);
+const answer = (p: Person, body: Record<string, unknown>, at = T): PredictAnswer => predict(db, p, body, at);
+const sent = (p: Person, body: Record<string, unknown>, at = T) => {
+  const a = answer(p, body, at);
+  return a.ok ? { ok: true as const, created: a.created, round: flat(a.match) } : { ok: false as const, reason: a.reason, round: a.match ? flat(a.match) : null };
+};
+/** The first prize settled (the tests of one kind have one). */
+const settled = (s: SettleAnswer) => s.rounds[0] as SettleAnswer['rounds'][number];
+const settleOne = (id: number, raw: unknown, at: number, by: string | null) => settled(settleRound(db, id, raw, at, by));
+const previewOne = (id: number, raw: unknown, at: number) => {
+  const t = previewResult(db, id, raw, at).tiers[0];
+  return t ? { right: t.right, winners: t.winners, late: t.late } : null;
+};
 
 describe('the switch', () => {
   it('off by default; subscribers see nothing while the system or the prediction is off', () => {
@@ -90,11 +116,11 @@ describe('the switch', () => {
     set('cards.enabled', false);
     expect(predictLook(db, T, who(1))).toEqual({ status: 'hidden' });
     expect(sent(who(1), { roundId: 1, home: 1, away: 0 })).toEqual({ ok: false, reason: 'closed', round: null });
-    expect(predictAdmin(db, T)).toEqual({ enabled: true, problem: 'system_off', open: 1, waiting: 0 });
+    expect(predictAdmin(db, T)).toEqual({ enabled: true, note: 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', problem: 'system_off', open: 1, waiting: 0 });
     set('cards.enabled', true);
     set('cards.predict.enabled', false);
-    expect(predictAdmin(db, T)).toEqual({ enabled: false, problem: 'off', open: 1, waiting: 0 });
-    expect(predictAdmin(db, KICK)).toEqual({ enabled: false, problem: 'off', open: 0, waiting: 1 });
+    expect(predictAdmin(db, T)).toMatchObject({ enabled: false, problem: 'off', open: 1, waiting: 0 });
+    expect(predictAdmin(db, KICK)).toMatchObject({ enabled: false, problem: 'off', open: 0, waiting: 1 });
   });
 });
 
@@ -111,6 +137,9 @@ describe('opening a match', () => {
       away: 'النصر',
       kickoff: iso(KICK),
       kind: 'score',
+      draw: 'first',
+      note: null,
+      pairId: null,
       pool: { id: 1, name: 'عادي 200' },
       winners: 2,
       state: 'open',
@@ -155,8 +184,9 @@ describe('opening a match', () => {
     expect(fails(() => createRound(db, { matchId: 1, kind: 'goals', poolId: 1, winners: 1, commit: true }, T, null)).code).toBe('VALIDATION');
     expect(fails(() => createRound(db, { matchId: 1, kind: 'score', poolId: 1, winners: 10_001, commit: true }, T, null)).code).toBe('VALIDATION');
     expect(fails(() => createRound(db, { matchId: 1, kind: 'score', poolId: 1, winners: 1, commit: true, extra: 1 }, T, null)).code).toBe('VALIDATION');
+    expect(fails(() => createRound(db, { matchId: 1, kind: 'score', draw: 'random', poolId: 1, winners: 1, commit: true }, T, null)).code).toBe('VALIDATION');
     fromPool(1, 1);
-    expect(fails(() => fromPool(1, 1)).publicMessage).toBe('فُعّل التوقع لهذه المباراة من قبل.');
+    expect(fails(() => fromPool(1, 1)).publicMessage).toBe('فُتح توقّع النتيجة لهذه المباراة من قبل.');
     // nothing was held by the refused ones
     expect((db.prepare("SELECT count(*) AS n FROM cards WHERE status = 'reserved'").get() as { n: number }).n).toBe(1);
     // a cancelled round lets the match be opened again
@@ -233,9 +263,11 @@ describe('predicting', () => {
     expect(fails(() => sent(who(1), { roundId: 1 })).code).toBe('VALIDATION');
     expect(fails(() => sent(who(1), { roundId: 1, outcome: 'tie' })).code).toBe('VALIDATION');
     fromPool(2, 1, 'score');
-    for (const bad of [{ roundId: 2, home: 1 }, { roundId: 2, home: 1, away: 0, outcome: 'home' }, { roundId: 2, outcome: 'home' }, { roundId: 2, home: 21, away: 0 }, { roundId: 2, home: -1, away: 0 }, { roundId: 2, home: 1.5, away: 0 }, { roundId: 2, home: 1, away: 0, x: 1 }, { roundId: 0, home: 1, away: 0 }])
+    for (const bad of [{ roundId: 2, home: 1 }, { roundId: 2, home: 1, away: 0, outcome: 'away' }, { roundId: 2, outcome: 'home' }, { roundId: 2, home: 21, away: 0 }, { roundId: 2, home: -1, away: 0 }, { roundId: 2, home: 1.5, away: 0 }, { roundId: 2, home: 1, away: 0, x: 1 }, { roundId: 0, home: 1, away: 0 }])
       expect(fails(() => sent(who(1), bad)).code, JSON.stringify(bad)).toBe('VALIDATION');
     expect(sent(who(1), { roundId: 2, home: 20, away: 0 }).ok).toBe(true);
+    // the score with the winner it makes is one prediction (ق-11.90)
+    expect(sent(who(1), { roundId: 2, home: 1, away: 0, outcome: 'home' }).ok).toBe(true);
     expect(sent(who(1), { roundId: 99, home: 1, away: 0 })).toEqual({ ok: false, reason: 'gone', round: null });
   });
 
@@ -276,7 +308,7 @@ describe('predicting', () => {
       [1, 1, 'open'],
       [2, 2, 'open'],
     ]);
-    settleRound(db, 1, { home: 0, away: 0 }, KICK + 100, 'fares');
+    settleOne(1, { home: 0, away: 0 }, KICK + 100, 'fares');
     expect(look(who(1), KICK + 2 * DAY - 1).map((r) => r.id)).toEqual([1, 2]);
     expect(look(who(1), KICK + 2 * DAY + 1).map((r) => r.id)).toEqual([2]);
     // the match deleted: the round stays, without a match on the card
@@ -308,7 +340,7 @@ describe('the round follows its match', () => {
   it('a cancelled match too; a settled round is left as it is', () => {
     fromPool(1, 1);
     fromPool(2, 1);
-    settleRound(db, 1, { home: 1, away: 0 }, KICK + 10, 'fares');
+    settleOne(1, { home: 1, away: 0 }, KICK + 10, 'fares');
     db.prepare("UPDATE matches SET status = 'cancelled'").run();
     refreshRounds(db, KICK + 20);
     expect(db.prepare('SELECT id, status, cancel_reason FROM prediction_rounds ORDER BY id').all()).toEqual([
@@ -366,10 +398,10 @@ describe('approving the result and giving the cards', () => {
   it('the earliest right predictions win, one card each, the oldest first; the rest of the pool\'s cards go back (ق-11.21, ق-11.22)', () => {
     fromPool(1, 3);
     crowd();
-    expect(fails(() => settleRound(db, 1, { home: 2, away: 1 }, KICK - 1, 'fares')).publicMessage).toBe('لم تبدأ المباراة بعد: تُعتمد النتيجة بعد الصافرة.');
-    expect(previewResult(db, 1, { home: 2, away: 1 }, KICK + 7000)).toEqual({ right: 4, winners: 3, late: 0 });
-    expect(previewResult(db, 1, { home: 0, away: 0 }, KICK + 7000)).toEqual({ right: 0, winners: 0, late: 0 });
-    const s = settleRound(db, 1, { home: 2, away: 1 }, KICK + 7200, 'fares');
+    expect(fails(() => settleOne(1, { home: 2, away: 1 }, KICK - 1, 'fares')).publicMessage).toBe('لم تبدأ المباراة بعد: تُعتمد النتيجة بعد الصافرة.');
+    expect(previewOne(1, { home: 2, away: 1 }, KICK + 7000)).toEqual({ right: 4, winners: 3, late: 0 });
+    expect(previewOne(1, { home: 0, away: 0 }, KICK + 7000)).toEqual({ right: 0, winners: 0, late: 0 });
+    const s = settleOne(1, { home: 2, away: 1 }, KICK + 7200, 'fares');
     expect(s).toMatchObject({ given: 3, returned: 0, leftover: 0, round: { state: 'settled', result: { home: 2, away: 1 }, closedAt: iso(KICK + 7200), closedBy: 'fares', cards: { held: 0, given: 3, leftover: 0 } } });
     expect(s.round.winnersList).toEqual([
       { code: 'K-1', ip: '10.9.2.3', device: 'android', pick: { home: 2, away: 1, outcome: 'home' }, predictedAt: iso(T + 2) },
@@ -386,7 +418,7 @@ describe('approving the result and giving the cards', () => {
       seen_at: null,
     });
     // what each one sees
-    const v = (n: number) => look(who(n), KICK + 7300)[0] as SubRound;
+    const v = (n: number) => look(who(n), KICK + 7300)[0] as Flat;
     expect(v(2)).toMatchObject({ state: 'settled', result: { home: 2, away: 1 }, verdict: 'won', card: { id: 1, code: 'K-1', wonAt: iso(KICK + 7200) } });
     expect(v(6)).toMatchObject({ verdict: 'won', card: { id: 3, code: 'K-3' } });
     expect(v(4)).toMatchObject({ verdict: 'right', card: null });
@@ -399,7 +431,7 @@ describe('approving the result and giving the cards', () => {
     db.raw.exec("UPDATE cards SET status = 'won' WHERE code = 'K-6'");
     expect(look(who(20, { ip: '10.9.2.3' }), KICK + 7300)[0]).toMatchObject({ verdict: 'won', card: null });
     // once
-    expect(fails(() => settleRound(db, 1, { home: 2, away: 1 }, KICK + 7400, 'fares')).publicMessage).toBe('وُزّعت كروت هذه المباراة من قبل.');
+    expect(fails(() => settleOne(1, { home: 2, away: 1 }, KICK + 7400, 'fares')).publicMessage).toBe('وُزّعت كروت هذه المباراة من قبل.');
     expect(fails(() => cancelRound(db, 1, KICK + 7400, 'fares')).publicMessage).toBe('وُزّعت كروت هذه المباراة: لا تُلغى.');
   });
 
@@ -411,7 +443,7 @@ describe('approving the result and giving the cards', () => {
     expect(claimCard(db, { method: 'lucky', poolId: 1, who: who(2), nowS: T }).ok).toBe(true);
     expect(claimCard(db, { method: 'lucky', poolId: 1, who: who(3), nowS: T })).toMatchObject({ ok: false, reason: 'daily_cap' });
     crowd();
-    const s = settleRound(db, 1, { home: 3, away: 1 }, KICK + 60, 'fares');
+    const s = settleOne(1, { home: 3, away: 1 }, KICK + 60, 'fares');
     expect(s).toMatchObject({ given: 1, returned: 3 });
     expect(['K-1', 'K-2', 'K-3', 'K-4', 'K-5'].map((c) => status(c))).toEqual([
       { status: 'won', roundId: 1, poolId: 1 },
@@ -422,7 +454,7 @@ describe('approving the result and giving the cards', () => {
     ]);
     fromPool(2, 1);
     sent(who(2), { roundId: 2, home: 0, away: 0 }, T);
-    expect(settleRound(db, 2, { home: 0, away: 0 }, T + 7200, 'fares').given).toBe(1);
+    expect(settleOne(2, { home: 0, away: 0 }, T + 7200, 'fares').given).toBe(1);
   });
 
   it('who wins: the outcome; a draw too', () => {
@@ -431,9 +463,9 @@ describe('approving the result and giving the cards', () => {
     sent(who(2), { roundId: 1, outcome: 'draw' }, T + 2);
     sent(who(3), { roundId: 1, outcome: 'draw' }, T + 3);
     sent(who(4), { roundId: 1, outcome: 'home' }, T + 4);
-    expect(previewResult(db, 1, { home: 1, away: 1 }, KICK)).toEqual({ right: 2, winners: 2, late: 0 });
-    expect(previewResult(db, 1, { home: 0, away: 3 }, KICK)).toEqual({ right: 1, winners: 1, late: 0 });
-    expect(settleRound(db, 1, { home: 2, away: 2 }, KICK, 'fares').round.winnersList.map((w) => w.ip)).toEqual(['10.9.2.3', '10.9.3.3']);
+    expect(previewOne(1, { home: 1, away: 1 }, KICK)).toEqual({ right: 2, winners: 2, late: 0 });
+    expect(previewOne(1, { home: 0, away: 3 }, KICK)).toEqual({ right: 1, winners: 1, late: 0 });
+    expect(settleOne(1, { home: 2, away: 2 }, KICK, 'fares').round.winnersList.map((w) => w.ip)).toEqual(['10.9.2.3', '10.9.3.3']);
   });
 
   it('a prediction sent after the real kickoff does not count (the source moved the kickoff earlier)', () => {
@@ -443,23 +475,23 @@ describe('approving the result and giving the cards', () => {
     sent(who(2), { roundId: 1, home: 1, away: 0 }, T + 900);
     // the source says it kicked off at T + 600: the one sent at that very second is late too
     db.prepare('UPDATE matches SET kickoff_at = ? WHERE id = 1').run(T + 600);
-    expect(previewResult(db, 1, { home: 1, away: 0 }, T + 7200)).toEqual({ right: 1, winners: 1, late: 2 });
-    expect(settleRound(db, 1, { home: 1, away: 0 }, T + 7200, 'fares').round.winnersList.map((w) => w.ip)).toEqual(['10.9.1.3']);
+    expect(previewOne(1, { home: 1, away: 0 }, T + 7200)).toEqual({ right: 1, winners: 1, late: 2 });
+    expect(settleOne(1, { home: 1, away: 0 }, T + 7200, 'fares').round.winnersList.map((w) => w.ip)).toEqual(['10.9.1.3']);
   });
 
   it('the result: whole numbers 0 to 99', () => {
     fromPool(1, 1);
     for (const bad of [{ home: -1, away: 0 }, { home: 100, away: 0 }, { home: 1 }, { home: 1.5, away: 0 }, { home: 1, away: 0, x: 1 }])
-      expect(fails(() => settleRound(db, 1, bad, KICK, 'fares')).code, JSON.stringify(bad)).toBe('VALIDATION');
-    expect(settleRound(db, 1, { home: 99, away: 0 }, KICK, 'fares').round.result).toEqual({ home: 99, away: 0 });
-    expect(fails(() => settleRound(db, 99, { home: 1, away: 0 }, KICK, 'fares')).code).toBe('NOT_FOUND');
+      expect(fails(() => settleOne(1, bad, KICK, 'fares')).code, JSON.stringify(bad)).toBe('VALIDATION');
+    expect(settleOne(1, { home: 99, away: 0 }, KICK, 'fares').round.result).toEqual({ home: 99, away: 0 });
+    expect(fails(() => settleOne(99, { home: 1, away: 0 }, KICK, 'fares')).code).toBe('NOT_FOUND');
   });
 
   it('pasted cards: the oldest go first; the rest are left for the owner to move or delete (ق-11.19)', () => {
     pasted('M-1\nM-2\nM-3');
     sent(who(1), { roundId: 1, home: 1, away: 0 }, T + 1);
     expect(fails(() => leftover(db, 1, { action: 'delete' }, T)).publicMessage).toBe('المباراة ما زالت مفتوحة: الكروت الباقية تُدار بعد التوزيع أو الإلغاء.');
-    const s = settleRound(db, 1, { home: 1, away: 0 }, KICK, 'fares');
+    const s = settleOne(1, { home: 1, away: 0 }, KICK, 'fares');
     expect(s).toMatchObject({ given: 1, returned: 0, leftover: 2, round: { cards: { held: 0, given: 1, leftover: 2 } } });
     expect(s.round.winnersList[0]?.code).toBe('M-1');
     expect(fails(() => leftover(db, 1, { action: 'move', poolId: 3 }, T)).publicMessage).toBe('هذه الفئة مؤرشفة: أعدها أولاً أو اختر غيرها.');
@@ -480,7 +512,7 @@ describe('approving the result and giving the cards', () => {
   it('deleting what is left of a settled round\'s own cards leaves its winner\'s card', () => {
     pasted('M-1\nM-2\nM-3');
     sent(who(1), { roundId: 1, home: 1, away: 0 }, T + 1);
-    settleRound(db, 1, { home: 1, away: 0 }, KICK, 'fares');
+    settleOne(1, { home: 1, away: 0 }, KICK, 'fares');
     expect(leftover(db, 1, { action: 'delete' }, T)).toMatchObject({ deleted: 2, round: { cards: { given: 1, leftover: 0 } } });
     expect(status('M-1')).toEqual({ status: 'won', roundId: 1, poolId: null });
     expect(status('M-2')).toBeNull();
@@ -492,7 +524,7 @@ describe('approving the result and giving the cards', () => {
     expect(cancelRound(db, 2, T, 'fares')).toMatchObject({ state: 'cancelled', cancelReason: 'owner', closedBy: 'fares', cards: { held: 0, leftover: 0 } });
     expect(status('K-1').status).toBe('available');
     expect(fails(() => cancelRound(db, 2, T, 'fares')).publicMessage).toBe('أُلغي التوقع لهذه المباراة من قبل.');
-    expect(fails(() => settleRound(db, 2, { home: 1, away: 0 }, KICK + 7200, 'fares')).publicMessage).toBe('أُلغي التوقع لهذه المباراة.');
+    expect(fails(() => settleOne(2, { home: 1, away: 0 }, KICK + 7200, 'fares')).publicMessage).toBe('أُلغي التوقع لهذه المباراة.');
     expect(cancelRound(db, 1, T, 'fares').cards).toEqual({ held: 0, given: 0, leftover: 2 });
     expect(leftover(db, 1, { action: 'delete' }, T)).toMatchObject({ moved: 0, deleted: 2, round: { cards: { leftover: 0 } } });
     expect(status('M-1')).toBeNull();
@@ -511,7 +543,7 @@ describe('the owner\'s list', () => {
     cancelRound(db, 3, T, 'fares');
     match(5, 'm-5', T + 900, 'فريق أ', 'فريق ب', 'scheduled', 'manual', 901);
     db.prepare('UPDATE matches SET hidden = 1 WHERE id = 5').run();
-    settleRound(db, 1, { home: 1, away: 0 }, KICK + 60, 'fares');
+    settleOne(1, { home: 1, away: 0 }, KICK + 60, 'fares');
     const l = roundsAdmin(db, T);
     expect(l.rounds.map((r) => [r.id, r.state])).toEqual([
       [2, 'open'],
@@ -519,10 +551,10 @@ describe('the owner\'s list', () => {
       [3, 'cancelled'],
     ]);
     expect(l.upcoming).toEqual([
-      { matchId: 5, competition: 'ودية', home: 'فريق أ', away: 'فريق ب', kickoff: iso(T + 900), hidden: true, roundId: null },
-      { matchId: 8, competition: 'دوري التجربة', home: 'ملغى', away: 'توقعها', kickoff: iso(T + 1200), hidden: false, roundId: null },
-      { matchId: 1, competition: 'دوري التجربة', home: 'الهلال', away: 'النصر', kickoff: iso(KICK), hidden: false, roundId: 1 },
-      { matchId: 2, competition: 'دوري التجربة', home: 'الأهلي', away: 'الاتحاد', kickoff: iso(T + 7200), hidden: false, roundId: 2 },
+      { matchId: 5, competition: 'ودية', home: 'فريق أ', away: 'فريق ب', kickoff: iso(T + 900), hidden: true, rounds: { score: null, outcome: null } },
+      { matchId: 8, competition: 'دوري التجربة', home: 'ملغى', away: 'توقعها', kickoff: iso(T + 1200), hidden: false, rounds: { score: null, outcome: null } },
+      { matchId: 1, competition: 'دوري التجربة', home: 'الهلال', away: 'النصر', kickoff: iso(KICK), hidden: false, rounds: { score: 1, outcome: null } },
+      { matchId: 2, competition: 'دوري التجربة', home: 'الأهلي', away: 'الاتحاد', kickoff: iso(T + 7200), hidden: false, rounds: { score: 2, outcome: null } },
     ]);
     // the source's score, once the match finished
     db.prepare("UPDATE matches SET status = 'live', home_score = 1, away_score = 1 WHERE id = 2").run();
@@ -544,12 +576,320 @@ describe('the nightly clean-up', () => {
     fromPool(2, 1);
     sent(who(1), { roundId: 1, home: 1, away: 0 });
     sent(who(1), { roundId: 2, home: 1, away: 0 });
-    settleRound(db, 1, { home: 1, away: 0 }, KICK, 'fares');
+    settleOne(1, { home: 1, away: 0 }, KICK, 'fares');
     expect(deleteOldPredictions(db, KICK + 90 * DAY)).toBe(0);
     // through the nightly clean-up itself
     expect(nightlyCleanup(db, (KICK + 90 * DAY + 1) * 1000).predictions).toBe(1);
     expect(db.prepare('SELECT round_id FROM predictions').all()).toEqual([{ round_id: 2 }]);
     expect(db.prepare('SELECT count(*) AS n FROM card_wins').get()).toEqual({ n: 1 });
     expect(db.prepare('SELECT count(*) AS n FROM prediction_rounds').get()).toEqual({ n: 2 });
+  });
+});
+
+// ------------------------------------------------------------------ T131.2
+describe('the lottery (ق-11.85, ق-11.86)', () => {
+  function crowd(): void {
+    // right with 2-1, in this order of time: 2, 3, 6, 4; 1 and 7 are wrong; 8 is right but late
+    sent(who(1), { roundId: 1, home: 1, away: 1 }, T + 1);
+    sent(who(2), { roundId: 1, home: 2, away: 1 }, T + 2);
+    sent(who(3), { roundId: 1, home: 2, away: 1 }, T + 3);
+    sent(who(6), { roundId: 1, home: 2, away: 1 }, T + 6);
+    sent(who(4), { roundId: 1, home: 2, away: 1 }, T + 7);
+    sent(who(7), { roundId: 1, home: 2, away: 0 }, T + 8);
+  }
+
+  it('a round is drawn by lottery unless the owner says otherwise', () => {
+    const r = createRound(db, { matchId: 1, kind: 'score', poolId: 1, winners: 1, commit: true }, T, 'fares').round as RoundAdmin;
+    expect(r.draw).toBe('lottery');
+    expect(fromPool(2, 1, 'score', 1, 'first').draw).toBe('first');
+  });
+
+  it('the right ones made before the kickoff, in the lottery\'s order, take the cards; the wrong and the late never', () => {
+    fromPool(1, 2, 'score', 1, 'lottery');
+    crowd();
+    // the kickoff moved earlier: 4's prediction (T + 7) is late now
+    db.prepare('UPDATE matches SET kickoff_at = ? WHERE id = 1').run(T + 7);
+    const asked: number[] = [];
+    // always the first: [2, 3, 6] becomes [3, 6, 2]
+    const s = settleRound(db, 1, { home: 2, away: 1 }, T + 7200, 'fares', (n) => {
+      asked.push(n);
+      return 0;
+    });
+    expect(asked).toEqual([3, 2]);
+    expect(settled(s).round.winnersList.map((w) => w.ip)).toEqual(['10.9.3.3', '10.9.6.3']);
+    expect(settled(s)).toMatchObject({ given: 2, returned: 0, round: { draw: 'lottery', state: 'settled' } });
+    // each sees won or right; never how it was drawn (ق-11.99)
+    const v = (n: number) => look(who(n), T + 7300)[0] as Flat;
+    expect([v(3).verdict, v(6).verdict, v(2).verdict, v(1).verdict, v(4).verdict]).toEqual(['won', 'won', 'right', 'wrong', 'right']);
+    expect(JSON.stringify(predictLook(db, T + 7300, who(2)))).not.toMatch(/lottery|"first"|"draw":/);
+  });
+
+  it('with the real lottery every right one can win, and none twice', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 400; i++) seen.add(shuffled(['أ', 'ب', 'ج']).join(''));
+    expect([...seen].sort()).toEqual(['أبج', 'أجب', 'بأج', 'بجأ', 'جأب', 'جبأ']);
+    expect(shuffled([])).toEqual([]);
+    expect(shuffled([7])).toEqual([7]);
+    expect(shuffled([1, 2, 3, 4], () => 0)).toEqual([2, 3, 4, 1]);
+  });
+
+  it('a pick sent again unchanged keeps its time; a changed one takes the new time (the earliest first counts it)', () => {
+    fromPool(1, 1);
+    sent(who(1), { roundId: 1, home: 2, away: 1 }, T + 1);
+    sent(who(2), { roundId: 1, home: 2, away: 1 }, T + 2);
+    expect(sent(who(1), { roundId: 1, home: 2, away: 1 }, T + 3).round?.mine?.at).toBe(iso(T + 1));
+    expect(settleOne(1, { home: 2, away: 1 }, KICK, 'fares').round.winnersList.map((w) => w.ip)).toEqual(['10.9.1.3']);
+    fromPool(2, 1);
+    sent(who(1), { roundId: 2, home: 1, away: 0 }, T + 1);
+    sent(who(2), { roundId: 2, home: 1, away: 0 }, T + 2);
+    expect(sent(who(1), { roundId: 2, home: 0, away: 0 }, T + 3).round?.mine?.at).toBe(iso(T + 3));
+    sent(who(1), { roundId: 2, home: 1, away: 0 }, T + 4);
+    expect(settleOne(2, { home: 1, away: 0 }, T + 7200, 'fares').round.winnersList.map((w) => w.ip)).toEqual(['10.9.2.3']);
+  });
+
+  it('the draw changes until the first prediction (ق-11.87), never after the kickoff', () => {
+    fromPool(1, 2, 'score', 1, 'lottery');
+    expect(changeRound(db, 1, { draw: 'first' }, T).draw).toBe('first');
+    expect(changeRound(db, 1, { draw: 'lottery' }, T).draw).toBe('lottery');
+    sent(who(1), { roundId: 1, home: 1, away: 0 });
+    expect(fails(() => changeRound(db, 1, { draw: 'first' }, T)).publicMessage).toBe('توقّع مشتركون: لا تتغيّر طريقة التوزيع بعد أول توقع.');
+    // the same draw again is no change
+    expect(changeRound(db, 1, { draw: 'lottery', winners: 3 }, T)).toMatchObject({ draw: 'lottery', winners: 3 });
+    fromPool(2, 1, 'score', 1, 'lottery');
+    expect(fails(() => changeRound(db, 2, { draw: 'first' }, T + 7200)).publicMessage).toBe('بدأت المباراة: لا يتغيّر إعداد التوقع بعد الصافرة.');
+    expect(fails(() => changeRound(db, 2, { draw: 'random' }, T)).code).toBe('VALIDATION');
+  });
+});
+
+describe('two prizes for a match (ق-11.89, ق-11.90)', () => {
+  /** The score's prize from the pool, who wins from pasted cards. */
+  const both = (scoreWinners = 1, outcomeCards = 'W-1\nW-2', draw: 'lottery' | 'first' = 'first') => {
+    const s = fromPool(1, scoreWinners, 'score', 1, draw);
+    const o = pasted(outcomeCards, 1, 'outcome', draw);
+    return [s, o] as const;
+  };
+
+  it('a round of each kind; not two of one; the other kind may come later, and takes the score\'s predictions made already', () => {
+    fromPool(1, 1);
+    sent(who(1), { roundId: 1, home: 2, away: 1 }, T + 1);
+    sent(who(2), { roundId: 1, home: 0, away: 0 }, T + 2);
+    const o = pasted('W-1', 1, 'outcome');
+    expect(o).toMatchObject({ id: 2, kind: 'outcome', pairId: 1, predictions: 2 });
+    expect(db.prepare('SELECT ip, device_id, home, away, outcome, predicted_at FROM predictions WHERE round_id = 2 ORDER BY id').all()).toEqual([
+      { ip: '10.9.1.3', device_id: dev(1), home: null, away: null, outcome: 'home', predicted_at: T + 1 },
+      { ip: '10.9.2.3', device_id: dev(2), home: null, away: null, outcome: 'draw', predicted_at: T + 2 },
+    ]);
+    expect(roundsAdmin(db, T).rounds.find((r) => r.id === 1)?.pairId).toBe(2);
+    expect(fails(() => pasted('W-2', 1, 'outcome')).publicMessage).toBe('فُتح توقّع الفائز لهذه المباراة من قبل.');
+    expect(fails(() => fromPool(1, 1)).publicMessage).toBe('فُتح توقّع النتيجة لهذه المباراة من قبل.');
+    expect(roundsAdmin(db, T).upcoming.find((m) => m.matchId === 1)?.rounds).toEqual({ score: 1, outcome: 2 });
+    // one match for the owner's counts
+    expect(predictAdmin(db, T)).toMatchObject({ open: 1, waiting: 0 });
+    // a kind cannot become the other's while that one is open
+    fromPool(2, 1, 'outcome');
+    pasted('W-3', 2, 'score');
+    expect(fails(() => changeRound(db, 3, { kind: 'score' }, T)).publicMessage).toBe('للمباراة توقّع مفتوح من هذا النوع: لا يكون للمباراة نوعان متماثلان.');
+    // cancelled, a kind may be opened again
+    cancelRound(db, 2, T, 'fares');
+    expect(pasted('W-4', 1, 'outcome')).toMatchObject({ kind: 'outcome', pairId: 1, predictions: 2 });
+  });
+
+  it('created once: a second send of who wins alone, with or without the score\'s prize, is a change', () => {
+    pasted('W-1', 1, 'outcome');
+    expect(answer(who(1), { roundId: 1, outcome: 'home' })).toMatchObject({ ok: true, created: true });
+    expect(answer(who(1), { roundId: 1, outcome: 'away' })).toMatchObject({ ok: true, created: false });
+    fromPool(1, 1);
+    expect(answer(who(1), { roundId: 2, outcome: 'draw' })).toMatchObject({ ok: true, created: false });
+    expect(answer(who(2), { roundId: 2, outcome: 'draw' })).toMatchObject({ ok: true, created: true });
+    expect(answer(who(2), { roundId: 2, home: 1, away: 1 })).toMatchObject({ ok: true, created: false });
+  });
+
+  it('who wins opened first: the score\'s round opened later takes nothing (a winner makes no score)', () => {
+    pasted('W-1', 1, 'outcome');
+    sent(who(1), { roundId: 1, outcome: 'home' });
+    expect(fromPool(1, 1)).toMatchObject({ kind: 'score', predictions: 0, pairId: 1 });
+    expect(look(who(1))[0]).toMatchObject({ id: 2, mine: { home: null, away: null, outcome: 'home' } });
+  });
+
+  it('one prediction: the score makes the winner and enters both; the winner alone enters who wins and leaves the score', () => {
+    both();
+    const a = answer(who(1), { roundId: 2, home: 2, away: 1 }, T + 10);
+    expect(a).toMatchObject({ ok: true, created: true, match: { id: 1, mine: { home: 2, away: 1, outcome: 'home', at: iso(T + 10) }, tiers: [{ roundId: 1, kind: 'score' }, { roundId: 2, kind: 'outcome' }] } });
+    const rows = () => db.prepare('SELECT round_id, home, away, outcome, predicted_at FROM predictions WHERE ip = ? ORDER BY round_id').all('10.9.1.3');
+    expect(rows()).toEqual([
+      { round_id: 1, home: 2, away: 1, outcome: 'home', predicted_at: T + 10 },
+      { round_id: 2, home: null, away: null, outcome: 'home', predicted_at: T + 10 },
+    ]);
+    // the same winner by another score: the score's row is later, the winner's keeps its time
+    expect(answer(who(1), { roundId: 1, home: 3, away: 0, outcome: 'home' }, T + 20)).toMatchObject({ ok: true, created: false });
+    expect(rows()).toEqual([
+      { round_id: 1, home: 3, away: 0, outcome: 'home', predicted_at: T + 20 },
+      { round_id: 2, home: null, away: null, outcome: 'home', predicted_at: T + 10 },
+    ]);
+    // who wins alone: out of the score's prize
+    expect(answer(who(1), { roundId: 1, outcome: 'draw' }, T + 30)).toMatchObject({ ok: true, created: false, match: { mine: { home: null, away: null, outcome: 'draw', at: iso(T + 30) } } });
+    expect(rows()).toEqual([{ round_id: 2, home: null, away: null, outcome: 'draw', predicted_at: T + 30 }]);
+    // a score and a winner that do not agree; half a score; nothing
+    for (const bad of [{ roundId: 1, home: 1, away: 0, outcome: 'away' }, { roundId: 1, home: 1 }, { roundId: 1, away: 1, outcome: 'away' }, { roundId: 1 }])
+      expect(fails(() => answer(who(1), bad)).code, JSON.stringify(bad)).toBe('VALIDATION');
+    // a winner alone where only the score is asked, a score where only the winner is
+    fromPool(2, 1);
+    expect(fails(() => answer(who(1), { roundId: 3, outcome: 'home' })).details).toEqual({ body: 'this match asks for the score: home and away' });
+    match(10, 'fd-10', KICK, 'الشباب', 'الرائد');
+    pasted('W-9', 10, 'outcome');
+    expect(fails(() => answer(who(1), { roundId: 4, home: 1, away: 0 })).details).toEqual({ body: 'this match asks who wins: outcome' });
+    // locked for both at the kickoff
+    expect(answer(who(1), { roundId: 2, outcome: 'home' }, KICK)).toMatchObject({ ok: false, reason: 'locked', match: { state: 'waiting', mine: { outcome: 'draw' } } });
+  });
+
+  it('what a phone sees: one match, the score\'s prize first, each with its cards; the owner\'s texts; nothing of how cards are drawn', () => {
+    both(1, 'W-1\nW-2\nW-3', 'lottery');
+    set('cards.predict.note', 'أهلاً بكم في التوقعات');
+    changeRound(db, 2, { note: 'الجائزة الكبرى كرت 500' }, T);
+    answer(who(1), { roundId: 1, home: 1, away: 1 }, T + 5);
+    const l = predictLook(db, T, who(1));
+    expect(l).toEqual({
+      status: 'active',
+      note: 'أهلاً بكم في التوقعات',
+      matches: [
+        {
+          id: 1,
+          matchId: 1,
+          competition: 'دوري التجربة',
+          home: 'الهلال',
+          away: 'النصر',
+          kickoff: iso(KICK),
+          locksInS: 3600,
+          state: 'open',
+          note: 'الجائزة الكبرى كرت 500',
+          mine: { home: 1, away: 1, outcome: 'draw', at: iso(T + 5) },
+          result: null,
+          tiers: [
+            { roundId: 1, kind: 'score', winners: 1, state: 'open', verdict: null, card: null },
+            { roundId: 2, kind: 'outcome', winners: 3, state: 'open', verdict: null, card: null },
+          ],
+        },
+      ],
+    });
+    // one prize cancelled: the other stays; both: the match shows as cancelled to who predicted
+    cancelRound(db, 1, T, 'fares');
+    expect(matches(who(1)).map((m) => [m.id, m.state, m.tiers.map((t) => t.kind)])).toEqual([[2, 'open', ['outcome']]]);
+    cancelRound(db, 2, T, 'fares');
+    expect(matches(who(1)).map((m) => [m.state, m.tiers.length])).toEqual([['cancelled', 2]]);
+    expect(matches(who(2))).toEqual([]);
+    expect(answer(who(1), { roundId: 1, home: 1, away: 0 })).toMatchObject({ ok: false, reason: 'gone', match: { state: 'cancelled' } });
+  });
+});
+
+describe('one result, both prizes, one card a person a match (ق-11.91, ق-11.92)', () => {
+  it('the score\'s prize first; who wins among the rest; the score\'s right ones not drawn stay in', () => {
+    fromPool(1, 1, 'score', 1, 'first');
+    pasted('W-1\nW-2\nW-3', 1, 'outcome', 'first');
+    // 1, 2 the exact score; 3 another home win; 4 who wins alone; 5 a draw
+    answer(who(1), { roundId: 1, home: 2, away: 1 }, T + 1);
+    answer(who(2), { roundId: 1, home: 2, away: 1 }, T + 2);
+    answer(who(3), { roundId: 1, home: 3, away: 0 }, T + 3);
+    answer(who(4), { roundId: 2, outcome: 'home' }, T + 4);
+    answer(who(5), { roundId: 2, outcome: 'draw' }, T + 5);
+    expect(previewResult(db, 2, { home: 2, away: 1 }, KICK)).toEqual({
+      tiers: [
+        { roundId: 1, kind: 'score', draw: 'first', right: 2, excluded: 0, winners: 1, late: 0 },
+        { roundId: 2, kind: 'outcome', draw: 'first', right: 4, excluded: 1, winners: 3, late: 0 },
+      ],
+    });
+    expect(fails(() => settleRound(db, 2, { home: 2, away: 1 }, KICK - 1, 'fares')).code).toBe('CONFLICT');
+    const s = settleRound(db, 2, { home: 2, away: 1 }, KICK, 'fares');
+    expect(s.rounds.map((t) => [t.round.id, t.round.kind, t.given, t.round.state, t.round.result])).toEqual([
+      [1, 'score', 1, 'settled', { home: 2, away: 1 }],
+      [2, 'outcome', 3, 'settled', { home: 2, away: 1 }],
+    ]);
+    expect(s.rounds[0]?.round.winnersList.map((w) => w.ip)).toEqual(['10.9.1.3']);
+    // 1 won the score's card: not drawn again; 2 was right but not first: in who wins
+    expect(s.rounds[1]?.round.winnersList.map((w) => w.ip)).toEqual(['10.9.2.3', '10.9.3.3', '10.9.4.3']);
+    expect(db.prepare('SELECT count(*) AS n FROM card_wins').get()).toEqual({ n: 4 });
+    const verdicts = (n: number) => matches(who(n), KICK + 60)[0]?.tiers.map((t) => t.verdict);
+    // 4 and 5 made no score: no verdict on the score's prize
+    expect([verdicts(1), verdicts(2), verdicts(3), verdicts(4), verdicts(5)]).toEqual([
+      ['won', 'won_other'],
+      ['right', 'won'],
+      ['wrong', 'won'],
+      [null, 'won'],
+      [null, 'wrong'],
+    ]);
+    expect(matches(who(1), KICK + 60)[0]).toMatchObject({ state: 'settled', result: { home: 2, away: 1 } });
+    expect(fails(() => settleRound(db, 1, { home: 2, away: 1 }, KICK + 60, 'fares')).publicMessage).toBe('وُزّعت كروت هذه المباراة من قبل.');
+    // «كروتي» says which prize
+    const mine = db.prepare('SELECT r.kind FROM card_wins w JOIN prediction_rounds r ON r.id = w.round_id WHERE w.device_id = ? ORDER BY w.id').all(dev(1));
+    expect(mine).toEqual([{ kind: 'score' }]);
+  });
+
+  for (const mode of ['either', 'device'] as const)
+    it(`the same person by the repeat rule (${mode}): another browser on a winner's address is ${mode === 'either' ? 'the winner' : 'another person'}`, () => {
+      // two browsers on one address predicted as two people ("the device alone" at the time)
+      set('cards.repeat_by', 'device');
+      fromPool(1, 1, 'score', 1, 'first');
+      fromPool(1, 1, 'outcome', 1, 'first');
+      answer(who(1), { roundId: 1, home: 1, away: 0 }, T + 1);
+      answer(who(2, { ip: '10.9.1.3' }), { roundId: 2, outcome: 'home' }, T + 2);
+      // the rule when the cards are given decides: "either" makes them one person, who has the score's card
+      set('cards.repeat_by', mode);
+      const s = settleRound(db, 2, { home: 1, away: 0 }, KICK, 'fares');
+      const ids = s.rounds.map((t) => db.prepare('SELECT device_id FROM card_wins WHERE round_id = ?').all(t.round.id).map((x) => (x as { device_id: string }).device_id));
+      expect(ids).toEqual(mode === 'either' ? [[dev(1)], []] : [[dev(1)], [dev(2)]]);
+    });
+
+  it('browsers that keep no id are people by their address: another address is another person', () => {
+    set('cards.repeat_by', 'device');
+    fromPool(1, 1, 'score', 1, 'first');
+    fromPool(1, 1, 'outcome', 1, 'first');
+    answer(who(1, { deviceId: null }), { roundId: 1, home: 1, away: 0 }, T + 1);
+    answer(who(2, { deviceId: null }), { roundId: 2, outcome: 'home' }, T + 2);
+    const s = settleRound(db, 2, { home: 1, away: 0 }, KICK, 'fares');
+    expect(s.rounds.map((t) => t.round.winnersList.map((w) => w.ip))).toEqual([['10.9.1.3'], ['10.9.2.3']]);
+  });
+
+  it('by lottery: the score\'s winners are drawn first, then who wins from the rest', () => {
+    fromPool(1, 1, 'score', 1, 'lottery');
+    pasted('W-1', 1, 'outcome', 'lottery');
+    for (const n of [1, 2, 3]) answer(who(n), { roundId: 1, home: 1, away: 0 }, T + n);
+    // the lottery takes the last one each time: no change of order; 1 wins the score, 2 who wins
+    const s = settleRound(db, 1, { home: 1, away: 0 }, KICK, 'fares', (n) => n - 1);
+    expect(s.rounds.map((t) => t.round.winnersList.map((w) => w.ip))).toEqual([['10.9.1.3'], ['10.9.2.3']]);
+    expect(previewResult(db, 1, { home: 1, away: 0 }, KICK).tiers.map((t) => t.kind)).toEqual(['score']);
+  });
+});
+
+describe('the owner\'s texts (ق-11.93)', () => {
+  it('the general one: its default, the owner\'s, none', () => {
+    fromPool();
+    const note = () => (predictLook(db, T, who(1)) as { note: string | null }).note;
+    expect(note()).toBe('توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!');
+    set('cards.predict.note', '  شجّع فريقك  ');
+    expect(note()).toBe('شجّع فريقك');
+    set('cards.predict.note', '');
+    expect(note()).toBeNull();
+    set('cards.predict.note', 5);
+    expect(note()).toBe('توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!');
+  });
+
+  it('a match\'s own: on both its rounds, at any time, even after the cards were given; empty clears it', () => {
+    fromPool(1, 1);
+    pasted('W-1', 1, 'outcome');
+    const notes = () => db.prepare('SELECT id, note FROM prediction_rounds ORDER BY id').all();
+    expect(changeRound(db, 1, { note: '  كرت 500 للنتيجة\nوكرت 200 للفائز ' }, T)).toMatchObject({ note: 'كرت 500 للنتيجة\nوكرت 200 للفائز' });
+    expect(notes()).toEqual([
+      { id: 1, note: 'كرت 500 للنتيجة\nوكرت 200 للفائز' },
+      { id: 2, note: 'كرت 500 للنتيجة\nوكرت 200 للفائز' },
+    ]);
+    settleRound(db, 1, { home: 0, away: 0 }, KICK, 'fares');
+    expect(changeRound(db, 2, { note: 'شكراً لكل من شارك' }, KICK + 60).note).toBe('شكراً لكل من شارك');
+    expect(changeRound(db, 2, { note: '   ' }, KICK + 60).note).toBeNull();
+    expect(changeRound(db, 1, { note: null }, KICK + 60).note).toBeNull();
+    expect(fails(() => changeRound(db, 1, { note: 'ن'.repeat(301) }, T)).publicMessage).toBe('نص المباراة 300 حرف على الأكثر.');
+    expect(changeRound(db, 1, { note: 'ن'.repeat(300) }, KICK + 60).note).toHaveLength(300);
+    // a round opened next to one with a text takes it
+    fromPool(2, 1);
+    changeRound(db, 3, { note: 'نص الأهلي' }, T);
+    expect(pasted('W-5', 2, 'outcome').note).toBe('نص الأهلي');
   });
 });

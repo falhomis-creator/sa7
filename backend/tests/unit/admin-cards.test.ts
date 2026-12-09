@@ -87,7 +87,7 @@ describe('the first tab', () => {
         // T130.1: who is left out now for downloading
         excluded: { devices: 0, addresses: 0 },
       },
-      predict: { enabled: false, problem: 'system_off', open: 0, waiting: 0 },
+      predict: { enabled: false, note: 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', problem: 'system_off', open: 0, waiting: 0 },
     });
   });
 
@@ -464,18 +464,22 @@ describe('the match prediction', () => {
 
   it('open, look, change, preview, approve: the answers and their codes; the log without a card', async () => {
     const list = await call('GET', '/api/admin/cards/rounds');
-    expect(list.body).toEqual({ rounds: [], upcoming: [{ matchId: 1, competition: 'دوري التجربة', home: 'الهلال', away: 'النصر', kickoff: new Date(KICK * 1000).toISOString().replace('.000Z', 'Z'), hidden: false, roundId: null }] });
+    expect(list.body).toEqual({ rounds: [], upcoming: [{ matchId: 1, competition: 'دوري التجربة', home: 'الهلال', away: 'النصر', kickoff: new Date(KICK * 1000).toISOString().replace('.000Z', 'Z'), hidden: false, rounds: { score: null, outcome: null } }] });
     const looked = await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'score', poolId: 1, winners: 2, commit: false });
     expect(looked).toEqual({ status: 200, body: { committed: false, look: { available: 3 }, round: null } });
     const made = await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'score', poolId: 1, winners: 2, commit: true });
     expect(made.status).toBe(201);
-    expect(made.body.round).toMatchObject({ id: 1, state: 'open', winners: 2, pool: { id: 1, name: 'عادي 200' }, createdBy: 'fares' });
+    expect(made.body.round).toMatchObject({ id: 1, state: 'open', winners: 2, draw: 'lottery', pool: { id: 1, name: 'عادي 200' }, createdBy: 'fares' });
     expect((await call('POST', '/api/admin/cards/rounds', { matchId: 2, kind: 'score', poolId: 1, winners: 1, commit: true })).status).toBe(409);
     expect((await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'score', commit: true })).status).toBe(422);
     const changed = await call('PUT', '/api/admin/cards/rounds/1', { winners: 3 });
     expect([changed.status, changed.body.winners]).toEqual([200, 3]);
     expect((await call('POST', '/api/admin/cards/rounds/1/cards', { cards: 'X-1', commit: true })).status).toBe(409);
-    expect((await call('POST', '/api/admin/cards/rounds/1/preview', { home: 1, away: 0 })).body).toEqual({ right: 0, winners: 0, late: 0 });
+    expect((await call('POST', '/api/admin/cards/rounds/1/preview', { home: 1, away: 0 })).body).toEqual({ tiers: [{ roundId: 1, kind: 'score', draw: 'lottery', right: 0, excluded: 0, winners: 0, late: 0 }] });
+    // the match's text: at any time; the draw: until the first prediction
+    const noted = await call('PUT', '/api/admin/cards/rounds/1', { note: 'الجائزة كرت 500', draw: 'first' });
+    expect([noted.status, noted.body.note, noted.body.draw]).toEqual([200, 'الجائزة كرت 500', 'first']);
+    expect((await call('PUT', '/api/admin/cards/rounds/1', { note: 'ن'.repeat(301) })).status).toBe(422);
     expect((await call('POST', '/api/admin/cards/rounds/1/settle', { home: 1, away: 0 })).status).toBe(409);
     expect((await call('POST', '/api/admin/cards/rounds/1/leftover', { action: 'delete' })).status).toBe(409);
     expect((await call('POST', '/api/admin/cards/rounds/abc/cancel')).status).toBe(404);
@@ -488,14 +492,14 @@ describe('the match prediction', () => {
     expect([pastedRound.status, pastedRound.body.round.winners]).toEqual([201, 5000]);
     // a body past fastify's own 1 MiB but within an upload's limit still reaches the check
     const lines = 'A-1\n'.repeat(209_750);
-    const big = await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'score', cards: lines, commit: false });
-    expect(Buffer.byteLength(JSON.stringify({ matchId: 1, kind: 'score', cards: lines, commit: false }))).toBeGreaterThan(1_048_576);
+    const big = await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'outcome', cards: lines, commit: false });
+    expect(Buffer.byteLength(JSON.stringify({ matchId: 1, kind: 'outcome', cards: lines, commit: false }))).toBeGreaterThan(1_048_576);
     expect(big.status).toBe(409);
     expect(logged).toContain('prediction round opened');
     expect(logged).toContain('prediction round cancelled');
     expect(logged).not.toMatch(/C-1|P-000000/);
     // the first tab: the prediction's line, the held cards
-    expect((await call('GET', '/api/admin/cards')).body.predict).toEqual({ enabled: false, problem: 'system_off', open: 1, waiting: 0 });
+    expect((await call('GET', '/api/admin/cards')).body.predict).toEqual({ enabled: false, note: 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', problem: 'system_off', open: 1, waiting: 0 });
     expect((await call('GET', '/api/admin/cards')).body.totals).toMatchObject({ available: 3, reserved: 5000 });
   });
 });

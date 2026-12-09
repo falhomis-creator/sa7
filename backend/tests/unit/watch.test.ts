@@ -1,6 +1,7 @@
 // T130.1 — stats/watch.ts: how long each address watched, from what reached the backend
-// (decisions ق-11.63, ق-11.72), fed by Activity (stats/now.ts) and nginx's copies of the live
-// playlists (stats/liveSeen.ts); and how the app wires it to the treasure.
+// (decisions ق-11.63, ق-11.72), fed by Activity (stats/now.ts); and how the app wires it to the
+// treasure. T131.2 (ق-11.98): a film's, an episode's or a video's answers only, never a song's, and
+// live channels not at all (nginx no longer copies their playlists to the backend).
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setPassword } from '../../src/admin/auth.js';
@@ -11,7 +12,8 @@ import { RATE_DEFAULTS } from '../../src/playback/rate.js';
 import type { AccessLog } from '../../src/stats/nginxLog.js';
 import { Activity } from '../../src/stats/now.js';
 import { ADDRESSES_MAX, GAP_MS, KEEP_MS, OPEN_MAX_MS, WatchMeter } from '../../src/stats/watch.js';
-import { DEFAULT_BLOCKED_AGENTS, type StreamPolicy } from '../../src/stream/authorize.js';
+import { issueGrant } from '../../src/playback/grants.js';
+import { DEFAULT_BLOCKED_AGENTS, type HlsSource, type StreamPolicy, watchedPlay } from '../../src/stream/authorize.js';
 
 const T0 = Date.parse('2026-12-08T12:00:00Z');
 const rid = (n: number) => n.toString(16).padStart(32, 'a');
@@ -170,6 +172,14 @@ describe('Activity feeds it', () => {
     a.seen('download', '10.9.3.3');
     a.finished(rid(2));
     expect(m.watchedS('10.9.3.3')).toBe(0);
+    // a song's answers are not watching (ق-11.98): neither its moment nor its request
+    a.seen('play', '10.9.5.3', null, undefined, false);
+    a.seen('play', '10.9.5.3', rid(3), undefined, false);
+    now += 100_000;
+    a.seen('play', '10.9.5.3', null, undefined, false);
+    expect(m.watchedS('10.9.5.3')).toBe(0);
+    a.finished(rid(3));
+    expect(m.size).toBe(2);
     // its own meter when none is given
     expect(new Activity().watch).toBeInstanceOf(WatchMeter);
   });
@@ -235,5 +245,84 @@ describe('the app wires it to the treasure', () => {
     now += 120_000;
     watchFrom('10.9.40.3');
     expect((await rollAs()).json()).toMatchObject({ box: true });
+  });
+});
+
+describe('only a film, an episode or a video is watching (ق-11.98)', () => {
+  const SECRET = 's'.repeat(64);
+  const NOW_S = Math.floor(T0 / 1000);
+  const jf = (n: number) => n.toString(16).padStart(32, '0');
+  const hls: HlsSource = { playlist: async () => '#EXTM3U\n', segment: () => '/_jf/videos/x/hls1/main/0.ts' };
+  const policy: StreamPolicy = { rate: { ...RATE_DEFAULTS }, blockedAgents: [...DEFAULT_BLOCKED_AGENTS], maintenance: false, remuxMax: 10 };
+  let db: Db;
+  let app: ReturnType<typeof buildApp>;
+  let activity: Activity;
+  beforeEach(() => {
+    db = openDatabase(':memory:');
+    migrate(db);
+    db.raw.exec(`INSERT INTO sections (id, jf_id, jf_name, kind, status) VALUES (1, '${jf(0xa1)}', 'أفلام', 'movies', 'active'), (2, '${jf(0xa2)}', 'شيلات', 'audio', 'active');`);
+    const t = db.prepare(`INSERT INTO titles (id, jf_id, section_id, kind, name, sort_name, compat, added_at, search_text, seen_run) VALUES (?, ?, ?, ?, 'x', 'x', 'web', 0, 'x', 1)`);
+    const f = db.prepare(`INSERT INTO media_files (id, jf_source_id, jf_item_id, title_id, file_name, size, bitrate, subtitle_tracks, seen_run) VALUES (?, ?, ?, ?, 'x.mp4', 1000000, 1000000, '[{"index":2,"text":true}]', 1)`);
+    for (const [n, kind] of [[1, 'movie'], [2, 'series'], [3, 'video'], [4, 'audio']] as const) {
+      t.run(n, jf(n), kind === 'audio' ? 2 : 1, kind);
+      f.run(n, jf(0x100 + n), jf(n), n);
+    }
+    activity = new Activity({ now: () => now });
+    app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, grantSecret: SECRET, stream: { now: () => now, policy: () => policy, hls }, activity });
+  });
+  afterEach(async () => {
+    await app.close();
+    db.close();
+  });
+  const grant = (ip: string, file: number, kind: 'f' | 'h', extra = 0) => issueGrant(SECRET, { kind, ip, expires: NOW_S + 7200, id: file, extra });
+  const ask = (ip: string, url: string) => app.inject({ method: 'GET', url, remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip } });
+  /** Every kind of /s/ answer of this file from this address, every 5 seconds for two minutes. */
+  async function playFor(ip: string, file: number, how: 'file' | 'mp3' | 'sub' | 'playlist' | 'segment') {
+    for (let i = 0; i <= 24; i++, now += 5000) {
+      const url =
+        how === 'file' || how === 'mp3'
+          ? `/s/${grant(ip, file, 'f', how === 'mp3' ? 1 : 0)}/x.mp4`
+          : how === 'sub'
+            ? `/s/${grant(ip, file, 'f')}/sub/2.vtt`
+            : how === 'playlist'
+              ? `/s/${grant(ip, file, 'h')}/index.m3u8`
+              : `/s/${grant(ip, file, 'h')}/hls/main/0.ts`;
+      const r = await ask(ip, url);
+      expect(r.statusCode, `${how} ${file}`).toBe(200);
+    }
+    now -= 5000;
+  }
+
+  it('a film, an episode and a video count, by each kind of answer', async () => {
+    let n = 0;
+    for (const file of [1, 2, 3])
+      for (const how of ['file', 'sub', 'playlist', 'segment'] as const) {
+        const ip = `10.9.${++n}.3`;
+        await playFor(ip, file, how);
+        expect(activity.watch.watchedS(ip), `${how} ${file}`).toBe(120);
+      }
+  });
+
+  it("a song does not, by any answer; nor a video's sound converted to MP3", async () => {
+    let n = 0;
+    for (const how of ['file', 'mp3', 'sub', 'playlist', 'segment'] as const) {
+      const ip = `10.9.${++n}.3`;
+      await playFor(ip, 4, how);
+      expect(activity.watch.watchedS(ip), how).toBe(0);
+    }
+    await playFor('10.9.9.3', 1, 'mp3');
+    expect(activity.watch.watchedS('10.9.9.3')).toBe(0);
+    // the answers were still remembered for the owner's "now" (playing is playing)
+    expect(activity.count('play', false)).toBeGreaterThan(0);
+  });
+
+  it('watchedPlay: the rule itself', () => {
+    expect([watchedPlay({ title_kind: 'movie' }), watchedPlay({ title_kind: 'series' }), watchedPlay({ title_kind: 'video' }), watchedPlay({ title_kind: 'audio' }), watchedPlay({ title_kind: 'movie' }, true)]).toEqual([true, true, true, false, false]);
+  });
+
+  it('nginx\'s old copy of a live playlist is no route any more', async () => {
+    const r = await app.inject({ method: 'GET', url: '/_sa7_live_seen', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': '10.9.1.3', 'x-sa7-live': '/live/live1.m3u8' } });
+    expect(r.statusCode).toBe(404);
+    expect(activity.watch.size).toBe(0);
   });
 });

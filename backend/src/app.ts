@@ -51,7 +51,6 @@ import { cardAdminRoutes } from './cards/admin.js';
 import { cardRoutes } from './cards/routes.js';
 import { TreasureDesk } from './cards/treasure.js';
 import type { Running } from './cards/downloaders.js';
-import { liveSeenRoutes } from './stats/liveSeen.js';
 
 export interface AppDeps {
   db: Db;
@@ -107,7 +106,7 @@ export interface AppDeps {
   /** T100: the match providers that fetch on this server (['football-data'] with FOOTBALL_DATA_TOKEN). Without it, manual matches only. */
   matches?: { providers: readonly string[]; refresh?: () => Promise<RunResult> };
   /** T129.4: the treasure's roll (0 <= x < 1); tests fix it. */
-  cards?: { random?: () => number };
+  cards?: { random?: () => number; lottery?: (n: number) => number };
 }
 
 /** Grants travel in /s/<grant>/ and /dl/<grant>/ paths: logs show only their start. */
@@ -208,7 +207,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
     });
   };
   // ق-11 (T129.1): the owner's side of the free cards: pools, uploads, the winners' log.
-  cardAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, running });
+  cardAdminRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, running, ...(d.cards?.lottery ? { lottery: d.cards.lottery } : {}) });
   // T129.3: what a subscriber sees of the free cards (the lucky hour, the treasure, the predictions, «كروتي»)
   cardRoutes(app, {
     db: d.db,
@@ -222,8 +221,6 @@ export function buildApp(d: AppDeps): FastifyInstance {
       running,
     }),
   });
-  // T130.1: nginx's copies of the live playlists (contract 5.7, decision ق-11.64)
-  liveSeenRoutes(app, { db: d.db, watch: activity.watch, now: d.stream?.now });
   // a saved setting reaches /s/, /api/play and the catalogue at once, not after the cache's seconds
   if (d.scan) adminScanRoutes(app, { ...d.scan, db: d.db });
   if (d.nasWatch) adminNasFolderRoutes(app, { now: d.admin?.now ?? d.stream?.now, ...d.nasWatch, db: d.db });
