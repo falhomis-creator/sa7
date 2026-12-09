@@ -2,17 +2,24 @@
  * Sa7 hotspot pages - one look for login.html, alogin.html and status.html (T135.2, decision q-12).
  * Loaded last in each page, after its own styles, and scoped to the page's body class
  * (sa7-login, sa7-alogin, sa7-status): it changes the look only, never a form, a field or a script.
+ *
+ * The idea: these are the pages of a scratch-card network. The one bold thing is the card's box on
+ * login.html, drawn as the silver strip of a scratch card that turns white ("scratched") when the
+ * subscriber types in it. Everything else is quiet paper and slate. Three colours carry meaning:
+ *   slate   the network: its buttons, its words      (the blue-grey of the Sa7net letters)
+ *   amber   the portal (Istiraha Net Sah): its offers and its door (the portal's own colour)
+ *   red     the check of the Sa7net mark: the success mark, errors, logging out
  * The line and the window of sa7promo.js carry the same values in their own small sheet.
  *
- * The values (no CSS variables: old Android browsers do not know them):
- *   page        #eef5f2 to #f6f8fa          surface   #ffffff, border #e2ebe7
- *   ink         #1d2a26                     muted     #5e6e69
- *   brand       #138a5e (dark #0f6f4b)      button    #17a06d to #11804f
- *   brand tint  #eaf6f0, border #cfe6da     accent    #e0a106, tint #fff6df, ink #8a5a00
- *   danger      #b42318, tint #fdecea       shadow    0 1px 2px rgba(16,42,33,.05), 0 8px 24px rgba(16,42,33,.07)
- *   corners     10 (chips), 14 (fields, buttons, inner boxes), 18 (cards)
- *   type        13 / 15 / 17 / 20 / 24 px, system fonts only
- * ASCII only; no MikroTik variable sign in this file.
+ *   paper   #f2f4f6     card    #ffffff, line #dde3e8 (strong #c9d2da)
+ *   slate   #18344c     hover   #10263a, tint #e9eef3       muted   #5a6a77
+ *   amber   #e9a412     ink     #4a3200, tint #fff7e3, line #efd38e
+ *   red     #c9302a     tint    #fdeeed, line #efc0bc
+ *   foil    #e2e7ec / #d6dde3 (the scratch strip)
+ *   corners 20 the scratch card and the window, 14 cards, 12 fields and buttons, 6 chips
+ *   type    12 / 14 / 16 / 20 / 25 px, the phone's own Arabic font (no font is downloaded)
+ *   depth   borders for every card; a shadow only for the scratch card and the window
+ * No CSS variables (old Android browsers do not know them). No MikroTik variable sign.
  */
 
 /* ------------------------------------------------------------ all three pages */
@@ -20,12 +27,10 @@ body.sa7-login,
 body.sa7-alogin,
 body.sa7-status {
   margin: 0;
-  background: #f6f8fa;
-  background: -webkit-linear-gradient(top, #eef5f2 0, #f6f8fa 420px, #f6f8fa 100%);
-  background: linear-gradient(180deg, #eef5f2 0, #f6f8fa 420px, #f6f8fa 100%);
-  color: #1d2a26;
-  font-family: "Segoe UI", Tahoma, "Noto Sans Arabic", "Droid Arabic Naskh", Arial, sans-serif;
-  font-size: 15px;
+  background: #f2f4f6;
+  color: #18344c;
+  font-family: "Segoe UI", "SF Arabic", "Geeza Pro", "Noto Sans Arabic", "Droid Arabic Naskh", Tahoma, Arial, sans-serif;
+  font-size: 16px;
   line-height: 1.6;
   -webkit-text-size-adjust: 100%;
   overflow-x: hidden;
@@ -42,223 +47,208 @@ body.sa7-status * {
 body.sa7-login .container-fluid {
   max-width: 1080px;
   margin: 0 auto !important;
-  padding: 16px 15px 28px;
+  padding: 18px 15px 32px;
 }
-body.sa7-login .modern-card {
-  background: #fff !important;
-  border: 1px solid #e2ebe7;
-  border-radius: 18px;
-  padding: 20px 18px;
-  margin-bottom: 16px;
-  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
-  box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
-}
-/* the card of the card: the first thing on the screen, and the clearest */
+
+/* the scratch card */
 body.sa7-login .col-md-3 > .modern-card {
-  border-top: 4px solid #138a5e;
-  padding: 22px 18px 20px;
+  background: #fff !important;
+  border: 1px solid #dde3e8;
+  border-radius: 20px;
+  padding: 18px 18px 20px;
+  margin-bottom: 16px;
+  -webkit-box-shadow: 0 1px 0 #dde3e8, 0 18px 34px -18px rgba(24, 52, 76, .45);
+  box-shadow: 0 1px 0 #dde3e8, 0 18px 34px -18px rgba(24, 52, 76, .45);
 }
 body.sa7-login .col-md-3 > .modern-card img {
-  max-height: 84px !important;
-  margin-bottom: 16px !important;
-}
-body.sa7-login #main_scratchnum {
-  height: 58px;
-  border: 2px solid #cfe0d8 !important;
-  border-radius: 14px !important;
-  background: #fbfdfc;
-  color: #1d2a26;
-  font-size: 22px !important;
-  font-weight: bold;
-  letter-spacing: 2px !important;
-  -webkit-box-shadow: none;
-  box-shadow: none;
-  -webkit-transition: border-color .15s, box-shadow .15s;
-  transition: border-color .15s, box-shadow .15s;
-}
-body.sa7-login #main_scratchnum::-webkit-input-placeholder { color: #8a9893; font-size: 16px; font-weight: normal; letter-spacing: 0; }
-body.sa7-login #main_scratchnum::placeholder { color: #8a9893; font-size: 16px; font-weight: normal; letter-spacing: 0; }
-body.sa7-login #main_scratchnum:focus {
-  border-color: #138a5e !important;
-  background: #fff;
-  outline: 0;
-  -webkit-box-shadow: 0 0 0 4px rgba(19, 138, 94, .15);
-  box-shadow: 0 0 0 4px rgba(19, 138, 94, .15);
+  max-height: 76px !important;
+  margin-bottom: 18px !important;
 }
 body.sa7-login .form-group { margin-bottom: 14px; }
+body.sa7-login #main_scratchnum {
+  height: 62px;
+  border: 1px solid #c9d2da !important;
+  border-radius: 12px !important;
+  background-color: #dde3e8;
+  background-image: -webkit-repeating-linear-gradient(135deg, #e2e7ec 0, #e2e7ec 7px, #d6dde3 7px, #d6dde3 14px);
+  background-image: repeating-linear-gradient(-45deg, #e2e7ec 0, #e2e7ec 7px, #d6dde3 7px, #d6dde3 14px);
+  color: #18344c;
+  font-size: 25px !important;
+  font-weight: bold;
+  letter-spacing: 3px !important;
+  font-variant-numeric: tabular-nums;
+  -webkit-box-shadow: inset 0 2px 3px rgba(24, 52, 76, .12);
+  box-shadow: inset 0 2px 3px rgba(24, 52, 76, .12);
+  -webkit-transition: background-color .2s, border-color .2s, box-shadow .2s;
+  transition: background-color .2s, border-color .2s, box-shadow .2s;
+}
+body.sa7-login #main_scratchnum::-webkit-input-placeholder { color: #44586a; font-size: 16px; font-weight: bold; letter-spacing: 0; }
+body.sa7-login #main_scratchnum::placeholder { color: #44586a; font-size: 16px; font-weight: bold; letter-spacing: 0; opacity: 1; }
+/* scratched: typing in it, or a card already in it */
+body.sa7-login #main_scratchnum:focus,
+body.sa7-login #main_scratchnum:not(:placeholder-shown) {
+  background-color: #fff;
+  background-image: none;
+  border-color: #18344c !important;
+  outline: 0;
+  -webkit-box-shadow: 0 0 0 3px rgba(24, 52, 76, .14);
+  box-shadow: 0 0 0 3px rgba(24, 52, 76, .14);
+}
 body.sa7-login .login-btn {
-  background: #11804f;
-  background: -webkit-linear-gradient(top, #17a06d 0, #11804f 100%);
-  background: linear-gradient(180deg, #17a06d 0, #11804f 100%);
+  background: #18344c !important;
   color: #fff !important;
   border: 0;
-  border-radius: 14px !important;
+  border-radius: 12px !important;
   font-weight: bold;
-  -webkit-box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
-  box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
+  -webkit-box-shadow: none;
+  box-shadow: none;
 }
 body.sa7-login .col-md-3 .login-btn {
-  height: 56px;
-  font-size: 19px;
+  height: 58px;
+  font-size: 20px;
 }
 body.sa7-login .login-btn:hover,
-body.sa7-login .login-btn:focus {
-  background: #0f6f4b;
-  color: #fff;
-}
-body.sa7-login .login-btn:active {
-  -webkit-box-shadow: 0 2px 6px rgba(17, 128, 79, .28);
-  box-shadow: 0 2px 6px rgba(17, 128, 79, .28);
-}
+body.sa7-login .login-btn:focus { background: #10263a !important; color: #fff !important; }
+body.sa7-login .login-btn:focus { outline: 0; -webkit-box-shadow: 0 0 0 3px rgba(24, 52, 76, .25); box-shadow: 0 0 0 3px rgba(24, 52, 76, .25); }
+body.sa7-login .login-btn:active { -webkit-transform: translateY(1px); transform: translateY(1px); }
 body.sa7-login .alert-danger {
-  background: #fdecea;
-  border: 1px solid #f5c9c4;
-  color: #8f1d14;
+  background: #fff;
+  border: 1px solid #efc0bc;
+  border-right: 4px solid #c9302a;
+  color: #8e1f1a;
   border-radius: 14px !important;
   padding: 12px 14px;
   margin-bottom: 16px;
 }
-/* the content column: calm, below the card */
-body.sa7-login .main .modern-card h4 {
-  color: #0f6f4b !important;
-  font-size: 17px !important;
-  border-bottom: 1px solid #e2ebe7 !important;
+
+/* the column of buying, prices and contact: plain cards, no shadow */
+body.sa7-login .main .modern-card,
+body.sa7-login .custom-table-wrapper,
+body.sa7-login .info-box {
+  background: #fff !important;
+  border: 1px solid #dde3e8 !important;
+  border-radius: 14px !important;
+  -webkit-box-shadow: none !important;
+  box-shadow: none !important;
 }
-body.sa7-login .main .modern-card p { color: #33433e; }
+body.sa7-login .main .modern-card { padding: 18px 16px; margin-bottom: 16px; }
+body.sa7-login .main .modern-card h4 {
+  color: #18344c !important;
+  font-size: 20px !important;
+  border-bottom: 1px solid #dde3e8 !important;
+}
+body.sa7-login .main .modern-card p { color: #2c4356 !important; }
 body.sa7-login .main span[style*="direction: ltr"] {
-  background: #f3f7f5 !important;
-  border: 1px solid #dbe6e1 !important;
+  background: #e9eef3 !important;
+  border: 1px solid #d2dbe3 !important;
   border-radius: 10px !important;
+  color: #18344c !important;
+  font-variant-numeric: tabular-nums;
 }
 body.sa7-login .main button[onclick^="copyNumber"] {
-  background: #eaf6f0 !important;
-  color: #0f6f4b !important;
-  border: 1px solid #cfe6da !important;
+  background: #fff !important;
+  color: #18344c !important;
+  border: 1px solid #c9d2da !important;
   border-radius: 10px !important;
 }
-body.sa7-login .main p[style*="#0d6efd"] { color: #0f6f4b !important; }
+body.sa7-login .main p[style*="#0d6efd"] { color: #18344c !important; }
 body.sa7-login .main div[style*="#fff3cd"] {
-  background: #fff6df !important;
-  color: #6b4a00 !important;
-  border-right-color: #e0a106 !important;
-  border-radius: 14px !important;
+  background: #fff7e3 !important;
+  color: #4a3200 !important;
+  border-right-color: #e9a412 !important;
+  border-radius: 12px !important;
 }
 body.sa7-login #claim-box {
-  border: 1px solid #e2ebe7 !important;
+  background: #f7f9fa !important;
+  border: 1px solid #dde3e8 !important;
   border-radius: 14px !important;
   -webkit-box-shadow: none !important;
   box-shadow: none !important;
 }
 body.sa7-login #claim-id {
-  border: 2px solid #dbe6e1 !important;
-  border-radius: 14px !important;
+  border: 1px solid #c9d2da !important;
+  border-radius: 12px !important;
+  color: #18344c;
 }
-body.sa7-login #claim-btn { border-radius: 14px !important; }
-body.sa7-login .custom-table-wrapper {
-  border: 1px solid #e2ebe7;
-  border-radius: 18px;
-  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
-  box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
-}
+body.sa7-login #claim-btn { border-radius: 12px !important; }
+body.sa7-login .custom-table-wrapper { overflow: hidden; }
 body.sa7-login .custom-table-wrapper .table thead th {
-  background: #11804f !important;
-  background: linear-gradient(180deg, #17a06d 0, #11804f 100%) !important;
-  font-size: 15px;
+  background: #18344c !important;
+  color: #fff !important;
+  font-size: 14px;
+  font-weight: bold;
 }
-body.sa7-login .table tbody td { padding: 12px 14px; border-top: 1px solid #edf2f0; }
-body.sa7-login .table-striped > tbody > tr:nth-of-type(odd) { background-color: #f8fbfa; }
-body.sa7-login .table tbody td[style*="#198754"] { color: #0f6f4b !important; }
+body.sa7-login .table tbody td { padding: 12px 14px; border-top: 1px solid #eef1f4; color: #18344c; }
+body.sa7-login .table-striped > tbody > tr:nth-of-type(odd) { background-color: #f8fafb; }
+body.sa7-login .table tbody td[style*="#198754"] { color: #18344c !important; font-variant-numeric: tabular-nums; }
 body.sa7-login .badge-blue {
-  background: #eaf6f0;
-  color: #0f6f4b;
-  border: 1px solid #cfe6da;
-  border-radius: 10px;
+  background: #e9eef3;
+  color: #18344c;
+  border-radius: 6px;
   font-weight: bold;
 }
 body.sa7-login .badge-yellow {
-  background: #fff6df;
-  color: #8a5a00;
-  border: 1px solid #f1dda6;
-  border-radius: 10px;
+  background: #fff7e3;
+  color: #4a3200;
+  border: 1px solid #efd38e;
+  border-radius: 6px;
 }
-body.sa7-login .info-box {
-  background: #fff;
-  border: 1px solid #e2ebe7;
-  border-right: 4px solid #138a5e;
-  border-radius: 14px;
-  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05);
-  box-shadow: 0 1px 2px rgba(16, 42, 33, .05);
-}
-body.sa7-login .info-box strong[style*="#0d6efd"] { color: #0f6f4b !important; }
+body.sa7-login .info-box { border-right: 3px solid #18344c !important; color: #2c4356; }
+body.sa7-login .info-box strong[style*="#0d6efd"] { color: #18344c !important; }
 @media (max-width: 420px) {
   body.sa7-login .container-fluid { padding-top: 12px; }
-  body.sa7-login .modern-card { padding: 18px 14px; }
   body.sa7-login .table thead th,
   body.sa7-login .table tbody td { padding: 10px 8px; }
 }
 
 /* ------------------------------------------------------------ alogin.html */
 body.sa7-alogin { text-align: center; }
-body.sa7-alogin .sa7-wrap { max-width: 420px; margin: 0 auto; padding: 40px 16px 32px; }
+body.sa7-alogin .sa7-wrap { max-width: 420px; margin: 0 auto; padding: 44px 16px 32px; }
 body.sa7-alogin .sa7-card {
   background: #fff;
-  border: 1px solid #e2ebe7;
-  border-top: 4px solid #138a5e;
-  border-radius: 18px;
-  padding: 26px 18px 20px;
-  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
-  box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+  border: 1px solid #dde3e8;
+  border-radius: 20px;
+  padding: 28px 18px 18px;
+  -webkit-box-shadow: 0 1px 0 #dde3e8, 0 18px 34px -18px rgba(24, 52, 76, .45);
+  box-shadow: 0 1px 0 #dde3e8, 0 18px 34px -18px rgba(24, 52, 76, .45);
 }
+/* the check of the Sa7net mark */
 body.sa7-alogin .ok-mark {
-  width: 64px;
-  height: 64px;
-  line-height: 64px;
+  width: 72px;
+  height: 72px;
+  line-height: 70px;
   margin: 0 auto 14px;
   border-radius: 50%;
-  background: #11804f;
-  background: linear-gradient(180deg, #17a06d 0, #11804f 100%);
-  color: #fff;
-  font-size: 32px;
-  -webkit-box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
-  box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
+  background: #fdeeed;
+  border: 1px solid #efc0bc;
+  color: #c9302a;
+  font-size: 40px;
+  font-weight: bold;
 }
-body.sa7-alogin h1 { font-size: 22px; margin: 0 0 4px; color: #1d2a26; }
-body.sa7-alogin p { margin: 0 0 20px; color: #5e6e69; }
+body.sa7-alogin h1 { font-size: 25px; line-height: 1.3; margin: 0 0 6px; color: #18344c; }
+body.sa7-alogin p { margin: 0 0 22px; color: #5a6a77; }
 body.sa7-alogin .btn {
   display: block;
   margin: 0 0 10px;
-  padding: 13px 12px;
-  border-radius: 14px;
-  background: #11804f;
-  background: linear-gradient(180deg, #17a06d 0, #11804f 100%);
-  color: #fff;
-  font-size: 17px;
+  padding: 14px 12px;
+  border-radius: 12px;
+  background: #e9a412;
+  color: #2b1d00;
+  font-size: 18px;
   font-weight: bold;
   text-decoration: none;
-  -webkit-box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
-  box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
 }
 body.sa7-alogin .btn-2 {
-  background: #eaf6f0;
-  color: #0f6f4b;
-  border: 1px solid #cfe6da;
-  -webkit-box-shadow: none;
-  box-shadow: none;
+  background: #fff;
+  color: #18344c;
+  border: 1px solid #c9d2da;
+  padding: 13px 12px;
 }
-body.sa7-alogin .small { display: inline-block; margin-top: 8px; padding: 6px 10px; color: #5e6e69; font-size: 15px; }
+body.sa7-alogin .small { display: inline-block; margin-top: 6px; padding: 8px 12px; color: #5a6a77; font-size: 14px; }
 
 /* ------------------------------------------------------------ status.html */
-body.sa7-status #kangndomain {
-  background: transparent !important;
-  max-width: 480px;
-  margin: 0 auto;
-  padding: 16px 12px 28px;
-  font-family: inherit;
-  font-size: 15px;
-  color: #1d2a26;
-}
 /* the template's table layout (its own script that turns it into blocks on phones needs jQuery,
-   which the page does not load): blocks, so the card's corners and top line draw as a card */
+   which the page does not load): blocks, so the card's corners draw as a card */
 body.sa7-status .kangndocontent-layout,
 body.sa7-status .kangndocontent-layout-row,
 body.sa7-status .kangndolayout-cell {
@@ -266,6 +256,15 @@ body.sa7-status .kangndolayout-cell {
   width: auto !important;
   border-collapse: separate !important;
   background: transparent;
+}
+body.sa7-status #kangndomain {
+  background: transparent !important;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 18px 12px 28px;
+  font-family: inherit;
+  font-size: 16px;
+  color: #18344c;
 }
 body.sa7-status .kangndosheet,
 body.sa7-status .kangndolayout-wrapper,
@@ -280,13 +279,12 @@ body.sa7-status .kangndopost {
 }
 body.sa7-status .kangndocontent .kangndopostcontent-0 .layout-item-0 {
   background: #fff !important;
-  color: #1d2a26 !important;
-  border: 1px solid #e2ebe7;
-  border-top: 4px solid #138a5e;
-  border-radius: 18px;
+  color: #18344c !important;
+  border: 1px solid #dde3e8;
+  border-radius: 20px;
   padding: 18px 16px !important;
-  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
-  box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+  -webkit-box-shadow: 0 1px 0 #dde3e8, 0 18px 34px -18px rgba(24, 52, 76, .45);
+  box-shadow: 0 1px 0 #dde3e8, 0 18px 34px -18px rgba(24, 52, 76, .45);
 }
 body.sa7-status .layout-item-0 > table { height: auto !important; }
 body.sa7-status .layout-item-0 table td { font-family: inherit; }
@@ -294,62 +292,66 @@ body.sa7-status .layout-item-0 .table {
   border: 0 !important;
   margin: 0 0 4px;
   background: transparent;
-  font-size: 15px;
+  font-size: 16px;
 }
 body.sa7-status .layout-item-0 .table td {
   border: 0 !important;
-  border-bottom: 1px solid #edf2f0 !important;
-  padding: 12px 4px !important;
-  color: #1d2a26;
+  border-bottom: 1px solid #eef1f4 !important;
+  padding: 13px 4px !important;
+  color: #18344c;
   font-weight: bold;
+  font-variant-numeric: tabular-nums;
   vertical-align: middle;
 }
-body.sa7-status .layout-item-0 .table td[align="right"] { color: #5e6e69; font-weight: normal; width: 46%; }
+body.sa7-status .layout-item-0 .table td[align="right"] { color: #5a6a77; font-weight: normal; width: 46%; }
 body.sa7-status .layout-item-0 .table tr:hover td { background: transparent; }
 body.sa7-status .layout-item-0 .label-primary {
   display: inline-block;
   margin-top: 4px;
-  background: #eaf6f0;
-  color: #0f6f4b;
-  border: 1px solid #cfe6da;
-  border-radius: 10px;
+  background: #e9eef3;
+  color: #18344c;
+  border-radius: 6px;
   font-weight: normal;
   font-size: 12px;
 }
-/* the portal's link of the page: a quiet button of the brand */
+/* the portal's link of the page: its door, in its colour */
 body.sa7-status .layout-item-0 div[style*="font-size: 18px"] a {
   display: block;
-  padding: 12px;
-  border-radius: 14px;
-  background: #eaf6f0;
-  border: 1px solid #cfe6da;
-  color: #0f6f4b !important;
+  padding: 13px 12px;
+  border-radius: 12px;
+  background: #fff7e3;
+  border: 1px solid #efd38e;
+  color: #4a3200 !important;
   font-family: inherit;
   font-size: 16px;
   text-decoration: none;
 }
 body.sa7-status .layout-item-0 input[type="submit"] {
-  height: 48px;
-  margin-top: 10px;
-  border-radius: 14px;
+  height: 50px;
+  margin-top: 12px;
+  border-radius: 12px;
   background: #fff;
-  border: 1px solid #f1cfcb;
-  color: #b42318;
+  border: 1px solid #efc0bc;
+  color: #c9302a;
   font-size: 16px;
   font-weight: bold;
   -webkit-box-shadow: none;
   box-shadow: none;
 }
-body.sa7-status .layout-item-0 input[type="submit"]:hover { background: #fdecea; }
+body.sa7-status .layout-item-0 input[type="submit"]:hover { background: #fdeeed; }
 body.sa7-status .kangndofooter {
   background: transparent !important;
-  color: #5e6e69 !important;
+  color: #5a6a77 !important;
   margin-top: 18px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14px;
 }
-body.sa7-status .kangndofooter p { color: #5e6e69 !important; margin: 4px 0; }
+body.sa7-status .kangndofooter p { color: #5a6a77 !important; margin: 4px 0; }
 body.sa7-status .kangndofooter a,
 body.sa7-status .kangndofooter a:link,
-body.sa7-status .kangndofooter a:visited { color: #0f6f4b !important; }
-body.sa7-status .kangndofooter .text-primary { color: #8a9893 !important; }
+body.sa7-status .kangndofooter a:visited { color: #18344c !important; text-decoration: underline; }
+body.sa7-status .kangndofooter .text-primary { color: #8796a2 !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  body.sa7-login #main_scratchnum { -webkit-transition: none; transition: none; }
+}

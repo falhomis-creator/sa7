@@ -28,6 +28,13 @@ LOGIN = [
     ('  </body>\r\n</html>', '    ' + INCLUDE.format(page='login') + '  </body>\r\n</html>'),
     # the form has no "username" field: this line threw an error on every load (and focused nothing)
     ('        document.login.username.focus();\r\n', ''),
+    # the old ads of sa7tv.com (the owner approved removing them, 2026-12-09 18:21): their layer never
+    # showed (jquery.min.js ends with jQuery.noConflict(), so their $.ajax threw on every load) while
+    # their hidden frame loaded http://sa7tv.com/Sa7Ads.aspx with every opening of the page
+    ('CUT', '        .adsdiv {\r\n', '        .osframe { width: 100%; height: 93%; border:0px; }\r\n        \r\n'),
+    ('    <div class="adsdiv" id="Sa7Ads"></div>\r\n', ''),
+    ('CUT', '    <!-- قسم الإعلانات -->\r\n', '        </div>\r\n    </div>\r\n\r\n'),
+    ('CUT', '    <script>\r\n    function Sa7Init() {', '        OnLd();\r\n    </script>\r\n\r\n'),
     # jquery.3.min.js is not in the folder: a 404 on every load
     ('    <script src="jquery.3.min.js"></script>\r\n', ''),
     # «نسخ الرقم»: navigator.clipboard does not exist on an http page, so the button did nothing;
@@ -58,7 +65,20 @@ STATUS = [
 
 
 def patch(text: str, changes: list, name: str) -> str:
-    for old, new in changes:
+    """(old, new): old once, replaced. ('CUT', start, end): from start to the first end after it, both
+    included, removed; start once, end after it."""
+    for change in changes:
+        if change[0] == 'CUT':
+            _, start, end = change
+            if text.count(start) != 1:
+                raise SystemExit(f'{name}: expected once, found {text.count(start)}: {start[:70]!r}')
+            i = text.index(start)
+            j = text.find(end, i)
+            if j < 0:
+                raise SystemExit(f'{name}: no end after {start[:40]!r}: {end[:40]!r}')
+            text = text[:i] + text[j + len(end):]
+            continue
+        old, new = change
         n = text.count(old)
         if n != 1:
             raise SystemExit(f'{name}: expected once, found {n}: {old[:70]!r}')

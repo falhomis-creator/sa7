@@ -343,12 +343,14 @@ describe('sa7theme.css: one look for the three pages', () => {
 });
 
 describe('the line and the window: their own look', () => {
-  it('the window\'s main button stands out, «إغلاق / موافق» is the quiet one', async () => {
+  it('the window\'s main button stands out in the portal\'s amber, «إغلاق / موافق» is the quiet one', async () => {
     load().alogin();
     await settle();
     const css = document.getElementById('sa7hs-css')?.textContent ?? '';
-    expect(css).toMatch(/\.sa7hs-main\{background:#11804f;[^}]*color:#fff/);
-    expect(css).toMatch(/\.sa7hs-ok\{background:#eef3f1;color:#33433e/);
+    expect(css).toMatch(/\.sa7hs-main\{background:#e9a412;color:#2b1d00;/);
+    expect(css).toMatch(/\.sa7hs-ok\{background:#fff;color:#18344c;border:1px solid #c9d2da/);
+    // the entrance stays still for those who ask for less motion
+    expect(css).toContain('@media (prefers-reduced-motion:reduce){.sa7hs-box{-webkit-animation:none;animation:none}}');
     expect(document.querySelectorAll('#sa7hs-css')).toHaveLength(1);
   });
 });
