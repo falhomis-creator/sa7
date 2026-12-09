@@ -200,6 +200,29 @@ describe('the congratulations panel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('T132 (ق-11.104): the cards of one prize in one panel, the first first, each with its copy button, seen together; then the next', async () => {
+    const pred = (id: number, prize: number) => card(id, { method: 'prediction', match: 'الهلال × النصر', tier: 'score', prize, seen: false });
+    mine = () => json({ keepDays: 30, items: [card(9, { method: 'lucky', seen: false, prize: null }), pred(7, 5), pred(6, 5), pred(5, 5), card(1)] });
+    const client = makeQueryClient();
+    frame('/', client);
+    const panel = await screen.findByRole('dialog', { name: 'مبروك! ربحت كروتاً مجانية' });
+    expect(within(panel).getByText('أصبت النتيجة بالضبط في مباراة الهلال × النصر. لك 3 كروت.')).toBeTruthy();
+    const list = within(panel).getByRole('list', { name: 'كروتك' });
+    expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'الكرت 1 من 348217735نسخ الكرت',
+      'الكرت 2 من 348217736نسخ الكرت',
+      'الكرت 3 من 348217737نسخ الكرت',
+    ]);
+    expect(within(panel).getAllByRole('button', { name: 'نسخ الكرت' })).toHaveLength(3);
+    expect(within(panel).getByText('أدخل كل كرت منها في صفحة دخول الشبكة. تجدها أيضاً في «كروتي» من صفحة «المزيد».')).toBeTruthy();
+    await waitFor(() => expect(seens().map((c) => c.body)).toEqual([{ deviceId: readDevice().id, ids: [5, 6, 7] }]));
+    fireEvent.click(within(panel).getByRole('button', { name: 'إغلاق' }));
+    const next = await screen.findByRole('dialog', { name: 'مبروك! ربحت كرتاً مجانياً' });
+    expect(within(next).getByText('من ساعة الحظ.')).toBeTruthy();
+    expect(within(next).queryByRole('list')).toBeNull();
+    await waitFor(() => expect(seens().map((c) => c.body?.ids)).toEqual([[5, 6, 7], [9]]));
+  });
+
   it('nothing when every card was seen', async () => {
     frame();
     await waitFor(() => expect(looks()).toHaveLength(1));

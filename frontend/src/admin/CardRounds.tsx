@@ -61,6 +61,8 @@ export interface RoundAdmin {
   pairId: number | null;
   pool: { id: number; name: string } | null;
   winners: number;
+  /** The cards each winner takes, together (T132, ق-11.100). */
+  perWinner: number;
   state: 'open' | 'waiting' | 'settled' | 'cancelled';
   predictions: number;
   cards: { held: number; given: number; leftover: number };
@@ -69,7 +71,8 @@ export interface RoundAdmin {
   closedAt: string | null;
   closedBy: string | null;
   cancelReason: 'owner' | 'postponed' | 'cancelled' | null;
-  winnersList: { code: string; ip: string; device: string; pick: { home: number | null; away: number | null; outcome: Outcome }; predictedAt: string }[];
+  /** Each winner's cards, the first first (T132). */
+  winnersList: { codes: string[]; ip: string; device: string; pick: { home: number | null; away: number | null; outcome: Outcome }; predictedAt: string }[];
   createdAt: string;
   createdBy: string | null;
 }
@@ -97,6 +100,9 @@ export interface TierPreview {
   right: number;
   excluded: number;
   winners: number;
+  /** T132: the cards each winner takes, and the cards that go (winners × perWinner). */
+  perWinner: number;
+  cards: number;
   late: number;
 }
 
@@ -104,6 +110,7 @@ export interface TierPreview {
 const PASTE_MAX_BYTES = 1_000_000;
 /** The owner's texts (the backend's limit, counted after trimming). */
 export const PREDICT_NOTE_MAX = 300;
+const WINNERS: CountForms = { none: 'لا فائزين', one: 'فائز واحد', two: 'فائزان', few: 'فائزين', many: 'فائزاً', unit: 'فائز' };
 const PREDICTIONS: CountForms = { none: 'لا توقعات', one: 'توقع واحد', two: 'توقعان', few: 'توقعات', many: 'توقعاً', unit: 'توقع' };
 export const KIND: Record<PredictKind, string> = { score: 'النتيجة بالضبط', outcome: 'الفائز أو التعادل' };
 /** The prize, as the owner reads it in a form: the bigger first. */
@@ -112,6 +119,16 @@ export const DRAW: Record<DrawMode, string> = { lottery: 'بالقرعة', first
 const DRAW_LONG: Record<DrawMode, string> = { lottery: 'القرعة بين التوقعات الصحيحة', first: 'الأسبقية: لأسبق التوقعات الصحيحة' };
 const CANCELLED: Record<NonNullable<RoundAdmin['cancelReason']>, string> = { owner: 'ألغيتَ التوقع.', postponed: 'أُجّلت المباراة، فأُلغي التوقع وحده.', cancelled: 'أُلغيت المباراة، فأُلغي التوقع وحده.' };
 const chars = (t: string): number => [...t.trim()].length;
+/** «كل كرت جديد» / «كل كرتين جديدين» / «كل 3 كروت جديدة»: the pasted cards that make one winner. */
+const newCards = (per: number): string => (per === 1 ? 'كل كرت جديد' : per === 2 ? 'كل كرتين جديدين' : `كل ${count(per)} كروت جديدة`);
+/** The most cards one winner of a prize takes (the backend's limit, ق-11.100). */
+export const PER_WINNER_MAX = 10;
+/** Pasted cards and the cards each winner takes: the winners they make, or why not (ق-11.102), as the backend says it. */
+export function pastedWinners(fresh: number, per: number): { winners: number } | { problem: string } {
+  if (fresh % per === 0) return { winners: fresh / per };
+  const below = fresh - (fresh % per);
+  return { problem: `عدد الكروت الجديدة ${count(fresh)} لا ينقسم على ${count(per)} (الكروت لكل فائز): يلزم ${below > 0 ? `${count(below)} أو ${count(below + per)}` : count(per)}.` };
+}
 
 /** Why subscribers do not see the prediction (ق-11.48). */
 export function predictProblemText(p: PredictAdmin): string | null {
@@ -225,10 +242,15 @@ export function PredictCard({ predict, go }: { predict: PredictAdmin; go: () => 
 }
 
 // ---------------------------------------------------------------- opening a match
-function LookLines({ look }: { look: PastedLook }) {
+function LookLines({ look, per = 1 }: { look: PastedLook; per?: number }) {
+  const made = pastedWinners(look.fresh, per);
   return (
     <ul className="space-y-0.5 text-sm" aria-label="فحص الكروت">
-      <li>جديدة: {count(look.fresh)} (عدد الفائزين)</li>
+      <li>
+        جديدة: {count(look.fresh)}
+        {look.fresh > 0 && 'winners' in made && ` (${per > 1 ? `${counted(made.winners, WINNERS)}، ${counted(per, CARDS)} لكل فائز` : 'عدد الفائزين'})`}
+      </li>
+      {look.fresh > 0 && 'problem' in made && <li className="text-danger">{made.problem}</li>}
       {look.duplicates.inFile + look.duplicates.existing > 0 && (
         <li className="text-warn">
           مكررة: {count(look.duplicates.inFile + look.duplicates.existing)}
@@ -256,28 +278,41 @@ function useTierChoice(kind: PredictKind, matchId: number, pools: PoolChoice[], 
   const [source, setSource] = useState<'pool' | 'own'>('pool');
   const [pool, setPool] = useState<string>(usable[0] ? String(usable[0].id) : '');
   const [winners, setWinners] = useState(kind === 'score' ? '1' : '3');
+  const [perWinner, setPerWinner] = useState('1');
   const [draw, setDraw] = useState<DrawMode>('lottery');
   const [text, setText] = useState('');
   const [look, setLook] = useState<PastedLook | null>(null);
   const n = whole(winners, 1, 10_000);
+  const per = whole(perWinner, 1, PER_WINNER_MAX);
+  // the pool holds winners × the cards each takes (ق-11.101)
+  const need = n !== null && per !== null ? n * per : null;
   const chosen = usable.find((p) => String(p.id) === pool);
   const pasted = text.replace(/\r\n?/g, '\n');
   const tooBig = new TextEncoder().encode(JSON.stringify(pasted)).length > PASTE_MAX_BYTES;
-  const body = (commit: boolean) => ({ matchId, kind, draw, ...(source === 'pool' ? { poolId: Number(pool), winners: n } : { cards: pasted }), commit });
+  const body = (commit: boolean) => ({ matchId, kind, draw, perWinner: per ?? 1, ...(source === 'pool' ? { poolId: Number(pool), winners: n } : { cards: pasted }), commit });
   const check = useMutation({
     mutationFn: () => adminApi.post<{ look: PastedLook }>('/api/admin/cards/rounds', body(false)),
     onSuccess: (r) => setLook(r.look),
   });
-  const short = source === 'pool' && chosen !== undefined && n !== null && n > chosen.available;
-  const ready = source === 'pool' ? chosen !== undefined && n !== null && !short : look !== null && look.fresh > 0 && !tooBig;
-  return { kind, usable, on, setOn, source, setSource, pool, setPool, winners, setWinners, n, chosen, draw, setDraw, text, setText, look, setLook, tooBig, body, check, short, ready };
+  const short = source === 'pool' && chosen !== undefined && need !== null && need > chosen.available;
+  const divides = look !== null && per !== null && 'winners' in pastedWinners(look.fresh, per);
+  const ready = per !== null && (source === 'pool' ? chosen !== undefined && n !== null && !short : look !== null && look.fresh > 0 && divides && !tooBig);
+  return { kind, usable, on, setOn, source, setSource, pool, setPool, winners, setWinners, n, perWinner, setPerWinner, per, need, chosen, draw, setDraw, text, setText, look, setLook, tooBig, body, check, short, ready };
 }
 type TierChoice = ReturnType<typeof useTierChoice>;
 
 /** A prize's part of the setup form: on or off, its cards, its winners, how they are drawn. */
 function TierFields({ t, matchId, opened }: { t: TierChoice; matchId: number; opened: boolean }) {
-  const ids = { pool: useId(), winners: useId(), text: useId() };
+  const ids = { pool: useId(), winners: useId(), per: useId(), text: useId() };
   const name = `${t.kind}-${matchId}`;
+  const perField = (
+    <div className="flex flex-col gap-1">
+      <label htmlFor={ids.per} className="text-xs text-muted">
+        عدد الكروت لكل فائز
+      </label>
+      <input id={ids.per} inputMode="numeric" value={t.perWinner} onChange={(e) => t.setPerWinner(e.target.value)} aria-invalid={t.per === null} className={`${INPUT} w-24 max-w-full`} />
+    </div>
+  );
   if (opened)
     return (
       <fieldset className="space-y-1 rounded-lg border border-line p-3">
@@ -334,11 +369,14 @@ function TierFields({ t, matchId, opened }: { t: TierChoice; matchId: number; op
                 </label>
                 <input id={ids.winners} inputMode="numeric" value={t.winners} onChange={(e) => t.setWinners(e.target.value)} aria-invalid={t.n === null} className={`${INPUT} w-24 max-w-full`} />
               </div>
+              {perField}
+              {t.need !== null && t.per !== null && t.per > 1 && <p className="pb-2 text-xs text-muted">يُحجز {counted(t.need, CARDS)}.</p>}
             </div>
           ) : (
             <div className="space-y-2">
+              {perField}
               <label htmlFor={ids.text} className="text-xs text-muted">
-                الصق الكروت، كرت في كل سطر. كل كرت جديد لفائز، ولا تدخل رصيد أي فئة.
+                الصق الكروت، كرت في كل سطر. {newCards(t.per ?? 1)} لفائز، ولا تدخل رصيد أي فئة.
               </label>
               <textarea
                 id={ids.text}
@@ -351,14 +389,15 @@ function TierFields({ t, matchId, opened }: { t: TierChoice; matchId: number; op
                 }}
                 className={`${INPUT} block w-full font-mono`}
               />
-              {t.look && <LookLines look={t.look} />}
+              {t.look && <LookLines look={t.look} per={t.per ?? 1} />}
               <button type="button" onClick={() => t.check.mutate()} disabled={t.check.isPending || !t.text.trim() || t.tooBig} className={SOFT}>
                 {t.check.isPending ? 'يُفحص…' : 'افحص الكروت'}
               </button>
             </div>
           )}
           {t.n === null && t.source === 'pool' && <Problem>عدد الفائزين صحيح من 1 إلى 10,000.</Problem>}
-          {t.short && t.chosen && <Problem>{`في «${t.chosen.name}» ${count(t.chosen.available)} كرت متاح فقط.`}</Problem>}
+          {t.per === null && <Problem>عدد الكروت لكل فائز صحيح من 1 إلى {count(PER_WINNER_MAX)}.</Problem>}
+          {t.short && t.chosen && <Problem>{`في «${t.chosen.name}» ${count(t.chosen.available)} كرت متاح فقط، والمطلوب ${count(t.need ?? 0)}.`}</Problem>}
           {t.tooBig && t.source === 'own' && <Problem>الكروت أكثر مما يُلصق مرة واحدة: الصقها على دفعتين، الثانية بعد فتح التوقع.</Problem>}
           {t.check.error && <Problem>{said(t.check.error, 'تعذّر الفحص، حاول مرة أخرى.')}</Problem>}
         </>
@@ -435,18 +474,25 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
   const [kind, setKind] = useState(round.kind);
   const [draw, setDraw] = useState(round.draw);
   const [winners, setWinners] = useState(String(round.winners));
+  const [perWinner, setPerWinner] = useState(String(round.perWinner));
   const [text, setText] = useState('');
   const [look, setLook] = useState<PastedLook | null>(null);
   const [cancelling, setCancelling] = useState(false);
-  const ids = { kind: useId(), draw: useId(), winners: useId(), text: useId() };
+  const ids = { kind: useId(), draw: useId(), winners: useId(), per: useId(), text: useId() };
   const n = whole(winners, 1, 10_000);
+  const per = whole(perWinner, 1, PER_WINNER_MAX);
+  // a match's own cards stay as they are: the cards each takes divide them (ق-11.102)
+  const own = round.pool === null ? round.cards.held : 0;
+  const ownWinners = round.pool === null && per !== null ? pastedWinners(own, per) : null;
   const refresh = () => void qc.invalidateQueries({ queryKey: KEY });
   const change = useMutation({
     mutationFn: () =>
       adminApi.put('/api/admin/cards/rounds/' + round.id, {
         ...(kind !== round.kind ? { kind } : {}),
         ...(draw !== round.draw ? { draw } : {}),
+        // the winners' box is a pool's only: a match's own cards make their winners
         ...(n !== null && n !== round.winners ? { winners: n } : {}),
+        ...(per !== null && per !== round.perWinner ? { perWinner: per } : {}),
       }),
     onSuccess: refresh,
   });
@@ -462,7 +508,8 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
   });
   const cancel = useMutation({ mutationFn: () => adminApi.post(`/api/admin/cards/rounds/${round.id}/cancel`), onSuccess: refresh });
   const predicted = round.predictions > 0;
-  const changed = kind !== round.kind || draw !== round.draw || (round.pool !== null && n !== null && n !== round.winners);
+  const changed = kind !== round.kind || draw !== round.draw || (round.pool !== null && n !== null && n !== round.winners) || (per !== null && per !== round.perWinner);
+  const blocked = n === null || per === null || (ownWinners !== null && 'problem' in ownWinners);
   const error = change.error ?? check.error ?? add.error ?? cancel.error;
 
   return (
@@ -503,16 +550,25 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
             <input id={ids.winners} inputMode="numeric" value={winners} onChange={(e) => setWinners(e.target.value)} aria-invalid={n === null} className={`${INPUT} w-24`} />
           </div>
         )}
-        <button type="button" disabled={!changed || change.isPending || n === null} onClick={() => change.mutate()} className={MAIN}>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={ids.per} className="text-xs text-muted">
+            عدد الكروت لكل فائز
+          </label>
+          <input id={ids.per} inputMode="numeric" value={perWinner} onChange={(e) => setPerWinner(e.target.value)} aria-invalid={per === null} className={`${INPUT} w-24`} />
+        </div>
+        <button type="button" disabled={!changed || change.isPending || blocked} onClick={() => change.mutate()} className={MAIN}>
           {change.isPending ? 'يُحفظ…' : 'احفظ'}
         </button>
       </div>
       {predicted && <p className="text-xs text-muted">لا يتغيّر النوع ولا طريقة التوزيع بعد أول توقع.</p>}
       {round.pool && n === null && <Problem>عدد الفائزين صحيح من 1 إلى 10,000.</Problem>}
+      {per === null && <Problem>عدد الكروت لكل فائز صحيح من 1 إلى {count(PER_WINNER_MAX)}.</Problem>}
+      {round.pool && n !== null && per !== null && (n !== round.winners || per !== round.perWinner) && <p className="text-xs text-muted">تُحجز لها {counted(n * per, CARDS)} من «{round.pool.name}».</p>}
+      {ownWinners !== null && per !== round.perWinner && ('problem' in ownWinners ? <Problem>{`كروت هذه المباراة ${count(own)}، ولا تنقسم على ${count(per ?? 1)} (الكروت لكل فائز): اختر عدداً يقسمها، أو ألصق كروتاً تكمّلها.`}</Problem> : <p className="text-xs text-muted">كروتها {count(own)}: {counted(ownWinners.winners, WINNERS)}.</p>)}
       {!round.pool && (
         <div className="space-y-2">
           <label htmlFor={ids.text} className="text-xs text-muted">
-            كروت خاصة أخرى لهذه الجائزة (كل كرت جديد فائز آخر)
+            {`كروت خاصة أخرى لهذه الجائزة (${newCards(round.perWinner)} فائز آخر)`}
           </label>
           <textarea
             id={ids.text}
@@ -525,12 +581,12 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
             }}
             className={`${INPUT} block w-full font-mono`}
           />
-          {look && <LookLines look={look} />}
+          {look && <LookLines look={look} per={round.perWinner} />}
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => check.mutate()} disabled={check.isPending || !text.trim()} className={SOFT}>
               افحص الكروت
             </button>
-            <button type="button" onClick={() => add.mutate()} disabled={add.isPending || !look || look.fresh === 0} className={SOFT}>
+            <button type="button" onClick={() => add.mutate()} disabled={add.isPending || !look || look.fresh === 0 || look.fresh % round.perWinner !== 0} className={SOFT}>
               أضفها
             </button>
           </div>
@@ -558,11 +614,14 @@ function ChangeOpen({ round }: { round: RoundAdmin }) {
 
 /** «النتيجة بالضبط: أصاب 4 توقعات، ويفوز 2 من 2.» for each prize of the match (ق-11.92). */
 function previewLine(t: TierPreview, r: RoundAdmin | undefined): string {
-  const cards = r?.winners ?? t.winners;
+  const places = r?.winners ?? t.winners;
+  // T132: the cards held for it and those that go (winners × the cards each takes)
+  const held = places * t.perWinner;
   let line = `${KIND[t.kind]} (${DRAW[t.draw]}): أصاب ${counted(t.right, PREDICTIONS)}`;
-  if (t.excluded > 0) line += `، يخرج منها ${count(t.excluded)} لأن أصحابها أخذوا كرت النتيجة`;
-  line += `، ويفوز ${count(t.winners)} من ${count(cards)}.`;
-  if (r && t.winners < cards) line += r.pool ? ` يعود ${count(cards - t.winners)} إلى «${r.pool.name}».` : ` ويبقى ${count(cards - t.winners)} من كروتها لتنقلها أو تحذفها.`;
+  if (t.excluded > 0) line += `، يخرج منها ${count(t.excluded)} لأن أصحابها أخذوا جائزة النتيجة`;
+  line += `، ويفوز ${count(t.winners)} من ${count(places)}`;
+  line += t.perWinner > 1 ? `، لكل فائز ${counted(t.perWinner, CARDS)} (${counted(t.cards, CARDS)}).` : '.';
+  if (r && t.cards < held) line += r.pool ? ` يعود ${count(held - t.cards)} إلى «${r.pool.name}».` : ` ويبقى ${count(held - t.cards)} من كروتها لتنقلها أو تحذفها.`;
   if (t.late > 0) line += ` ولا يُحسب ما أُرسل بعد الصافرة: ${count(t.late)}.`;
   return line;
 }
@@ -705,7 +764,7 @@ function Winners({ round: r, now }: { round: RoundAdmin; now: number }) {
         <caption className="sr-only">الفائزون بكروت {KIND[r.kind]}</caption>
         <thead className="text-xs text-muted">
           <tr>
-            <th className="py-1 text-start font-normal">الكرت</th>
+            <th className="py-1 text-start font-normal">{r.perWinner > 1 ? 'الكروت' : 'الكرت'}</th>
             <th className="py-1 text-start font-normal">التوقع</th>
             <th className="py-1 text-start font-normal">العنوان والجهاز</th>
             <th className="py-1 text-start font-normal">وقته</th>
@@ -713,12 +772,17 @@ function Winners({ round: r, now }: { round: RoundAdmin; now: number }) {
         </thead>
         <tbody>
           {r.winnersList.map((w) => (
-            <tr key={w.code} className="border-t border-line">
+            <tr key={w.codes[0]} className="border-t border-line">
               <td className="py-1.5">
-                <span className="flex items-center gap-2">
-                  <Code>{w.code}</Code>
-                  <CopyCode code={w.code} />
-                </span>
+                {/* every card of the winner, the first first (T132) */}
+                <ul className="space-y-1">
+                  {w.codes.map((code) => (
+                    <li key={code} className="flex items-center gap-2">
+                      <Code>{code}</Code>
+                      <CopyCode code={code} />
+                    </li>
+                  ))}
+                </ul>
               </td>
               <td className="py-1.5">{pickWords(r, w.pick)}</td>
               <td className="py-1.5">
@@ -741,7 +805,8 @@ function TierBlock({ round: r, pools, now }: { round: RoundAdmin; pools: PoolCho
         <span className="font-medium">{r.kind === 'score' ? '🏆' : '⚽'} {KIND[r.kind]}</span>
         <span className="text-muted">
           {' '}
-          · {counted(r.winners, CARDS)} {r.pool ? `من «${r.pool.name}»` : 'خاصة بالمباراة'} · {DRAW[r.draw]} · {counted(r.predictions, PREDICTIONS)}
+          · {counted(r.winners * r.perWinner, CARDS)}
+          {r.perWinner > 1 && ` (${counted(r.winners, WINNERS)}، ${counted(r.perWinner, CARDS)} لكل فائز)`} {r.pool ? `من «${r.pool.name}»` : 'خاصة بالمباراة'} · {DRAW[r.draw]} · {counted(r.predictions, PREDICTIONS)}
           {r.state === 'settled' && ` · صُرف ${count(r.cards.given)}`}
         </span>
       </p>

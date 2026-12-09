@@ -20,12 +20,12 @@ vi.unmock('../src/components/MatchPredict');
 const HOME = { announcements: [], matches: null, trending: null, suggestEnabled: false, tabs: [], rows: [] } as unknown as HomeResponse;
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
 const m = (id: number, home: string, away: string): TodayMatch => ({ id, competition: 'دوري روشن', home, away, kickoff: '2026-12-07T18:00:00Z', kickoffLocal: '21:00', status: 'scheduled', score: null, channelId: null });
-type One = Omit<SubMatch, 'tiers'> & Pick<SubTier, 'kind' | 'winners' | 'verdict' | 'card'> & { tiers?: SubTier[] };
+type One = Omit<SubMatch, 'tiers'> & Pick<SubTier, 'kind' | 'winners' | 'verdict'> & { card: SubTier['cards'][number] | null; perWinner?: number; tiers?: SubTier[] };
 /** A match of one prize (unless `tiers` is given): its kind, cards, verdict and card are the prize's. */
 const round = (more: Partial<One> = {}): SubMatch => {
   const o: One = { id: 4, matchId: 1, competition: 'دوري روشن', home: 'الهلال', away: 'النصر', kind: 'score', winners: 2, kickoff: '2026-12-07T18:00:00Z', locksInS: 3600, state: 'open', note: null, mine: null, result: null, verdict: null, card: null, ...more };
-  const { kind, winners, verdict, card, tiers, ...rest } = o;
-  return { ...rest, tiers: tiers ?? [{ roundId: o.id, kind, winners, state: o.state, verdict, card }] };
+  const { kind, winners, verdict, card, perWinner = 1, tiers, ...rest } = o;
+  return { ...rest, tiers: tiers ?? [{ roundId: o.id, kind, winners, perWinner, state: o.state, verdict, cards: card ? [card] : [] }] };
 };
 const look = (...matches: SubMatch[]) => json({ status: 'active', note: null, matches });
 
@@ -258,6 +258,8 @@ describe('the line after the kickoff', () => {
   });
   it('won by another phone of this line: said, without its number', async () => {
     expect(await (await after(round({ state: 'settled', locksInS: 0, mine, result: { home: 2, away: 1 }, verdict: 'won', card: null }))).findByText('أصاب توقع هذا الخط، وصُرف كرته لجهازه.')).toBeTruthy();
+    cleanupAll();
+    expect(await (await after(round({ state: 'settled', locksInS: 0, mine, result: { home: 2, away: 1 }, verdict: 'won', card: null, perWinner: 3 }))).findByText('أصاب توقع هذا الخط، وصُرفت كروته لجهازه.')).toBeTruthy();
   });
 
   it('won: the card in the sheet, with the result and "نسخ الكرت"', async () => {
@@ -271,6 +273,47 @@ describe('the line after the kickoff', () => {
     expect(sheet.queryByRole('button', { name: /أرسل|عدّل/ })).toBeNull();
     // shown here: seen, so no congratulations panel for it later (T129.6)
     await waitFor(() => expect(calls.filter((c) => c.url === '/api/cards/seen').map((c) => c.body)).toEqual([{ deviceId: readDevice().id, ids: [12] }]));
+  });
+});
+
+describe('the cards each winner takes (T132, ق-11.100, ق-11.104)', () => {
+  const mine = { home: 2, away: 1, outcome: 'home' as const, at: '2026-12-07T15:00:00Z' };
+  it('the prize counts all its cards, and how many each winner takes past one; the offer all the match\'s cards', async () => {
+    looked = () =>
+      look(
+        round({
+          tiers: [
+            { roundId: 4, kind: 'score', winners: 2, perWinner: 3, state: 'open', verdict: null, cards: [] },
+            { roundId: 5, kind: 'outcome', winners: 5, perWinner: 1, state: 'open', verdict: null, cards: [] },
+          ],
+        }),
+      );
+    openHome();
+    fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: 'توقّع واربح · 11 كرتاً' }));
+    const sheet = within(await screen.findByRole('dialog', { name: 'توقّع واربح' }));
+    expect(sheet.getByRole('list', { name: 'الجوائز' }).textContent).toBe('🏆النتيجة بالضبط:6 كروت· 3 كروت لكل فائز⚽الفائز أو التعادل:5 كروت');
+    cleanupAll();
+    looked = () => look(round({ winners: 1, perWinner: 2 }));
+    openHome();
+    fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: 'توقّع واربح · كرتان' }));
+    expect(within(await screen.findByRole('dialog')).getByRole('list', { name: 'الجوائز' }).textContent).toBe('🏆النتيجة بالضبط:كرتان· كرتان لكل فائز');
+  });
+
+  it('won: every card in the sheet, the first first, each with its copy button; all seen together', async () => {
+    const cards = [12, 13, 14].map((id) => ({ id, code: `4821773${id}`, wonAt: '2026-12-07T20:10:00Z' }));
+    looked = () =>
+      look(round({ state: 'settled', locksInS: 0, mine, result: { home: 2, away: 1 }, tiers: [{ roundId: 4, kind: 'score', winners: 1, perWinner: 3, state: 'settled', verdict: 'won', cards }] }));
+    openHome();
+    fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: 'مبروك! أصبت النتيجة بالضبط: اعرض كروتك' }));
+    const sheet = within(await screen.findByRole('dialog', { name: 'مبروك! أصبت التوقع' }));
+    expect(sheet.getByText('أصبت النتيجة بالضبط. لك 3 كروت مجانية: أدخل كل كرت منها في صفحة دخول الشبكة.')).toBeTruthy();
+    expect(within(sheet.getByRole('list', { name: 'كروتك' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'الكرت 1 من 3482177312نسخ الكرت',
+      'الكرت 2 من 3482177313نسخ الكرت',
+      'الكرت 3 من 3482177314نسخ الكرت',
+    ]);
+    expect(sheet.getAllByRole('button', { name: 'نسخ الكرت' })).toHaveLength(3);
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/cards/seen').map((c) => c.body)).toEqual([{ deviceId: readDevice().id, ids: [12, 13, 14] }]));
   });
 });
 
@@ -298,8 +341,8 @@ describe('two prizes for a match (T131.3, ق-11.90 to ق-11.95)', () => {
     round({
       note: 'الجائزة الكبرى كرت 500\nوالفائز كرت 200',
       tiers: [
-        { roundId: 4, kind: 'score', winners: 2, state: more.state ?? 'open', verdict: null, card: null },
-        { roundId: 5, kind: 'outcome', winners: 10, state: more.state ?? 'open', verdict: null, card: null },
+        { roundId: 4, kind: 'score', winners: 2, state: more.state ?? 'open', verdict: null, perWinner: 1, cards: [] },
+        { roundId: 5, kind: 'outcome', winners: 10, state: more.state ?? 'open', verdict: null, perWinner: 1, cards: [] },
       ],
       ...more,
     });
@@ -384,8 +427,8 @@ describe('two prizes for a match (T131.3, ق-11.90 to ق-11.95)', () => {
         result: { home: 2, away: 1 },
         mine: { home: 2, away: 1, outcome: 'home', at: '2026-12-07T15:00:00Z' },
         tiers: [
-          { roundId: 4, kind: 'score', winners: 2, state: 'settled', verdict: score, card: withCard === 'score' ? card : null },
-          { roundId: 5, kind: 'outcome', winners: 10, state: 'settled', verdict: winner, card: withCard === 'outcome' ? card : null },
+          { roundId: 4, kind: 'score', winners: 2, state: 'settled', verdict: score, perWinner: 1, cards: withCard === 'score' ? [card] : [] },
+          { roundId: 5, kind: 'outcome', winners: 10, state: 'settled', verdict: winner, perWinner: 1, cards: withCard === 'outcome' ? [card] : [] },
         ],
       });
     looked = () => look(settled('won', 'won_other', 'score'));

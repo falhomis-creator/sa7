@@ -11,7 +11,7 @@
 //     upload LOOK (commit: false) of about 1 MB to a pool that does not exist (422), to see nginx
 //     let a whole cards file through
 //
-//   1. the database: migrations 013_free_cards, 014_predictions, 015_download_hours and 016_predict_tiers and the copy before them; the
+//   1. the database: migrations 013_free_cards to 017_cards_per_winner and the copy before them; the
 //      switches as set; the pools (free, held, given); the matches opened for predictions; the
 //      winners by way, today and in all; and the books balance: every card given has one winner
 //      and every winner a given card; no card held for a match that is closed; a match's own cards
@@ -144,7 +144,7 @@ const n = (sql, ...args) => Number(db.prepare(sql).get(...args)?.n ?? 0);
 
 // ---------------------------------------------------------------- 1. the database
 function database() {
-  heading('1. The database (migrations 013_free_cards, 014_predictions, 015_download_hours and 016_predict_tiers)');
+  heading('1. The database (migrations 013_free_cards to 017_cards_per_winner)');
   if (!fs.existsSync(DB)) {
     fail('data\\sa7.db', `${DB} not found`);
     return false;
@@ -173,9 +173,14 @@ function database() {
     return false;
   }
   pass('Migration 016_predict_tiers (T131)', `applied ${at(16)}`);
-  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[3456]\.db$/.test(f)).sort() : [];
+  if (!at(17)) {
+    fail('Migration 017_cards_per_winner (T132)', 'not applied: git pull, then deploy.ps1, then run this again');
+    return false;
+  }
+  pass('Migration 017_cards_per_winner (T132)', `applied ${at(17)}`);
+  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[34567]\.db$/.test(f)).sort() : [];
   if (copies.length) pass('The copy before migrating', `data\\backups\\${copies.at(-1)}`);
-  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db to -016.db: was the database new?');
+  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db to -017.db: was the database new?');
 
   // the switches as set
   const on = (k) => (setting(k) === true ? 'on' : 'off');
@@ -211,6 +216,8 @@ function database() {
   const now = nowS();
   // T131: a match may have both prizes (a round each); the rounds are counted, and how they are drawn
   info('Prediction rounds by draw', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND draw = 'lottery'")} open by lottery, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND draw = 'first'")} open to the earliest; ${n("SELECT count(DISTINCT provider || ' ' || provider_match_id) AS n FROM prediction_rounds WHERE status = 'open' AND kind = 'score' AND provider || ' ' || provider_match_id IN (SELECT provider || ' ' || provider_match_id FROM prediction_rounds WHERE status = 'open' AND kind = 'outcome')")} match(es) with both prizes`);
+  // T132: the cards each winner takes
+  info('Cards per winner', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND per_winner > 1")} open prize(s) giving a winner more than one card; ${n("SELECT count(*) AS n FROM card_wins WHERE lead_id IS NOT NULL")} card(s) given with a winner's first`);
   info('Prediction rounds', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at > ?", now)} open, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at <= ?", now)} waiting for a result, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'settled'")} given out, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'cancelled'")} cancelled`);
   const today = yemenDay(now);
   const by = (m, day) => n(`SELECT count(*) AS n FROM card_wins WHERE method = ?${day ? ' AND day = ?' : ''}`, ...(day ? [m, day] : [m]));
@@ -225,6 +232,21 @@ function database() {
   const heldLost = n("SELECT count(*) AS n FROM cards c WHERE c.status = 'reserved' AND NOT EXISTS (SELECT 1 FROM prediction_rounds r WHERE r.id = c.round_id)");
   if (heldClosed || heldLost) fail('No card held for a match that is over', `${heldClosed} held for a closed match, ${heldLost} for no match: they would never come back to their pool`);
   else pass('No card held for a match that is over', `${n("SELECT count(*) AS n FROM cards WHERE status = 'reserved'")} held, each for an open match`);
+  // T132 (ق-11.101, ق-11.103): a pool's open prize holds winners × per_winner; a winner's cards are all of one round and one winner, the first named by them
+  const heldWrong = n(
+    "SELECT count(*) AS n FROM prediction_rounds r WHERE r.status = 'open' AND r.pool_id IS NOT NULL AND (SELECT count(*) FROM cards c WHERE c.round_id = r.id AND c.status = 'reserved') <> r.winners * r.per_winner",
+  );
+  const strayCards = n(
+    `SELECT count(*) AS n FROM card_wins w LEFT JOIN card_wins l ON l.id = w.lead_id
+      WHERE w.lead_id IS NOT NULL AND (l.id IS NULL OR l.lead_id IS NOT NULL OR l.round_id IS NOT w.round_id OR l.ip IS NOT w.ip OR l.device_id IS NOT w.device_id)`,
+  );
+  const shortWinners = n(
+    `SELECT count(*) AS n FROM predictions p JOIN prediction_rounds r ON r.id = p.round_id
+      WHERE p.win_id IS NOT NULL AND (SELECT count(*) FROM card_wins w WHERE w.id = p.win_id OR w.lead_id = p.win_id) <> r.per_winner`,
+  );
+  if (heldWrong || strayCards || shortWinners)
+    fail('Each winner\'s cards (T132)', `${heldWrong} open prize(s) holding other than winners × cards each, ${strayCards} card(s) not of their winner's first, ${shortWinners} winner(s) with another count of cards: send me logs\\verify\\cards.json`);
+  else pass('Each winner\'s cards (T132)', 'every open prize holds winners × cards each, and every winner took all their cards together');
   const left = n("SELECT count(*) AS n FROM cards c JOIN prediction_rounds r ON r.id = c.round_id WHERE c.pool_id IS NULL AND c.status = 'available' AND r.status <> 'open'");
   if (left) info('A match\'s own cards left', `${left}: «التوقعات» in the cards page, move them to a pool or delete them`);
   return true;

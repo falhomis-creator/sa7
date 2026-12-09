@@ -2,7 +2,7 @@
 // ق-11.47): its switch and line, opening a match from a pool or with its own cards, changing it before
 // the kickoff, the result with how many win before the button, the winners, the cards left.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { byMatch, pickWords, predictProblemText, predictRule, type RoundAdmin, type RoundsList, type TierPreview, type UpcomingMatch } from '../src/admin/CardRounds';
@@ -28,6 +28,7 @@ const round = (id: number, more: Partial<RoundAdmin> = {}): RoundAdmin => ({
   pairId: null,
   pool: { id: 1, name: 'عادي 200' },
   winners: 3,
+  perWinner: 1,
   state: 'open',
   predictions: 0,
   cards: { held: 3, given: 0, leftover: 0 },
@@ -106,7 +107,7 @@ function backend(c: Call): Response {
   const preview = /^\/api\/admin\/cards\/rounds\/(\d+)\/preview$/.exec(path);
   if (preview) {
     if (previewed) return json({ tiers: previewed });
-    return json({ tiers: matchOf(Number(preview[1])).map((r) => (b.home === 2 && b.away === 1 ? { roundId: r.id, kind: r.kind, draw: r.draw, right: 5, excluded: 0, winners: 3, late: 1 } : { roundId: r.id, kind: r.kind, draw: r.draw, right: 1, excluded: 0, winners: 1, late: 0 })) });
+    return json({ tiers: matchOf(Number(preview[1])).map((r) => (b.home === 2 && b.away === 1 ? { roundId: r.id, kind: r.kind, draw: r.draw, right: 5, excluded: 0, winners: 3, perWinner: r.perWinner, cards: 3 * r.perWinner, late: 1 } : { roundId: r.id, kind: r.kind, draw: r.draw, right: 1, excluded: 0, winners: 1, perWinner: r.perWinner, cards: r.perWinner, late: 0 })) });
   }
   const settle = /^\/api\/admin\/cards\/rounds\/(\d+)\/settle$/.exec(path);
   if (settle) {
@@ -251,13 +252,13 @@ describe('opening a match', () => {
     expect(within(form.getByLabelText('الفئة')).getAllByRole('option').map((o) => o.textContent)).toEqual(['عادي 200 (40 متاح)', 'مميز 500 (2 متاح)']);
     fireEvent.change(form.getByLabelText('الفئة'), { target: { value: '2' } });
     fireEvent.change(form.getByLabelText('عدد الفائزين'), { target: { value: '3' } });
-    expect(form.getByRole('alert').textContent).toBe('في «مميز 500» 2 كرت متاح فقط.');
+    expect(form.getByRole('alert').textContent).toBe('في «مميز 500» 2 كرت متاح فقط، والمطلوب 3.');
     expect((form.getByRole('button', { name: 'فعّل التوقع' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(form.getByLabelText('عدد الفائزين'), { target: { value: '0' } });
     expect(form.getByText('عدد الفائزين صحيح من 1 إلى 10,000.')).toBeTruthy();
     fireEvent.change(form.getByLabelText('عدد الفائزين'), { target: { value: '2' } });
     fireEvent.click(form.getByRole('button', { name: 'فعّل التوقع' }));
-    await waitFor(() => expect(sent('POST', '/api/admin/cards/rounds')[0]?.body).toEqual({ matchId: 1, kind: 'score', draw: 'lottery', poolId: 2, winners: 2, commit: true }));
+    await waitFor(() => expect(sent('POST', '/api/admin/cards/rounds')[0]?.body).toEqual({ matchId: 1, kind: 'score', draw: 'lottery', perWinner: 1, poolId: 2, winners: 2, commit: true }));
     // no text written: none sent
     expect(sent('PUT', '/api/admin/cards/rounds/9')).toEqual([]);
     expect(await article()).toBeTruthy();
@@ -278,13 +279,13 @@ describe('opening a match', () => {
     fireEvent.click(winner.getByRole('button', { name: 'افحص الكروت' }));
     const look = await winner.findByRole('list', { name: 'فحص الكروت' });
     expect(within(look).getAllByRole('listitem').map((l) => l.textContent)).toEqual(['جديدة: 2 (عدد الفائزين)', 'مكررة: 2 (رُفع من قبل: K-1)']);
-    expect(sent('POST', '/api/admin/cards/rounds')[0]?.body).toEqual({ matchId: 1, kind: 'outcome', draw: 'first', cards: 'M-1\nM-2\nM-2\nK-1', commit: false });
+    expect(sent('POST', '/api/admin/cards/rounds')[0]?.body).toEqual({ matchId: 1, kind: 'outcome', draw: 'first', perWinner: 1, cards: 'M-1\nM-2\nM-2\nK-1', commit: false });
     fireEvent.change(form.getByLabelText('نص هذه المباراة (اختياري)'), { target: { value: 'الجائزة الكبرى كرت 500' } });
     fireEvent.click(form.getByRole('button', { name: 'فعّل التوقع' }));
     await waitFor(() =>
       expect(sent('POST', '/api/admin/cards/rounds').slice(1).map((c) => c.body)).toEqual([
-        { matchId: 1, kind: 'score', draw: 'lottery', poolId: 1, winners: 1, commit: true },
-        { matchId: 1, kind: 'outcome', draw: 'first', cards: 'M-1\nM-2\nM-2\nK-1', commit: true },
+        { matchId: 1, kind: 'score', draw: 'lottery', perWinner: 1, poolId: 1, winners: 1, commit: true },
+        { matchId: 1, kind: 'outcome', draw: 'first', perWinner: 1, cards: 'M-1\nM-2\nM-2\nK-1', commit: true },
       ]),
     );
     await waitFor(() => expect(sent('PUT', '/api/admin/cards/rounds/10').map((c) => c.body)).toEqual([{ note: 'الجائزة الكبرى كرت 500' }]));
@@ -311,7 +312,7 @@ describe('opening a match', () => {
     expect((form.getByRole('button', { name: 'فعّل التوقع' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(add);
     fireEvent.click(form.getByRole('button', { name: 'فعّل التوقع' }));
-    await waitFor(() => expect(sent('POST', '/api/admin/cards/rounds')[0]?.body).toEqual({ matchId: 4, kind: 'outcome', draw: 'lottery', poolId: 1, winners: 3, commit: true }));
+    await waitFor(() => expect(sent('POST', '/api/admin/cards/rounds')[0]?.body).toEqual({ matchId: 4, kind: 'outcome', draw: 'lottery', perWinner: 1, poolId: 1, winners: 3, commit: true }));
   });
 
   it('a refusal is said in the form', async () => {
@@ -415,8 +416,8 @@ describe('waiting for the result', () => {
   it('both prizes: one form, one button, a line for each; who wins without the score\'s winners', async () => {
     list = { ...list, rounds: pair(1, { state: 'waiting', predictions: 9 }, { draw: 'first' }) };
     previewed = [
-      { roundId: 1, kind: 'score', draw: 'lottery', right: 4, excluded: 0, winners: 3, late: 0 },
-      { roundId: 2, kind: 'outcome', draw: 'first', right: 40, excluded: 3, winners: 10, late: 2 },
+      { roundId: 1, kind: 'score', draw: 'lottery', right: 4, excluded: 0, winners: 3, perWinner: 1, cards: 3, late: 0 },
+      { roundId: 2, kind: 'outcome', draw: 'first', right: 40, excluded: 3, winners: 10, perWinner: 1, cards: 10, late: 2 },
     ];
     await open();
     expect(screen.getAllByRole('form', { name: /^نتيجة / })).toHaveLength(1);
@@ -425,7 +426,7 @@ describe('waiting for the result', () => {
     fireEvent.change(form.getByLabelText('أهداف الهلال'), { target: { value: '1' } });
     fireEvent.change(form.getByLabelText('أهداف النصر'), { target: { value: '0' } });
     const lines = within(await form.findByRole('status', { name: 'من يفوز بهذه النتيجة' })).getAllByRole('listitem').map((l) => l.textContent);
-    expect(lines).toEqual(['النتيجة بالضبط (بالقرعة): أصاب 4 توقعات، ويفوز 3 من 3.', 'الفائز أو التعادل (للأسبق): أصاب 40 توقعاً، يخرج منها 3 لأن أصحابها أخذوا كرت النتيجة، ويفوز 10 من 10. ولا يُحسب ما أُرسل بعد الصافرة: 2.']);
+    expect(lines).toEqual(['النتيجة بالضبط (بالقرعة): أصاب 4 توقعات، ويفوز 3 من 3.', 'الفائز أو التعادل (للأسبق): أصاب 40 توقعاً، يخرج منها 3 لأن أصحابها أخذوا جائزة النتيجة، ويفوز 10 من 10. ولا يُحسب ما أُرسل بعد الصافرة: 2.']);
     // each prize waiting can still be cancelled alone
     expect(screen.getAllByRole('button', { name: 'ألغِ هذه الجائزة' })).toHaveLength(2);
     fireEvent.click(form.getByRole('button', { name: 'اعتمد النتيجة ووزّع الكروت' }));
@@ -453,7 +454,7 @@ describe('waiting for the result', () => {
 
 describe('closed', () => {
   it('settled: the result and the winners of each prize, each card with its copy button', async () => {
-    const w = (code: string, ip: string, device: string, pick: { home: number | null; away: number | null; outcome: 'home' }, at: number) => ({ code, ip, device, pick, predictedAt: iso(at) });
+    const w = (code: string, ip: string, device: string, pick: { home: number | null; away: number | null; outcome: 'home' }, at: number) => ({ codes: [code], ip, device, pick, predictedAt: iso(at) });
     list = {
       ...list,
       rounds: pair(
@@ -499,5 +500,132 @@ describe('closed', () => {
     expect(a.queryByLabelText('نص هذه المباراة')).toBeNull();
     expect(within(await article('الأهلي ضد الاتحاد')).getByText('أُلغيت المباراة، فأُلغي التوقع وحده.')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'انتهت (2)' })).toBeTruthy();
+  });
+});
+
+describe('the cards each winner takes (T132, ق-11.100 to ق-11.104)', () => {
+  const look = (fresh: number) => json({ committed: false, look: { lines: fresh, fresh, duplicates: { inFile: 0, existing: 0, samples: [] }, invalid: { count: 0, samples: [] } }, round: null });
+
+  it('opening: 1 by default; the pool holds winners × the cards each takes; 1 to 10', async () => {
+    await open();
+    fireEvent.change(screen.getByLabelText('المباراة'), { target: { value: '1' } });
+    const form = within(await screen.findByRole('form', { name: 'فتح التوقع: الهلال ضد النصر' }));
+    const score = within(form.getByRole('group', { name: 'الجائزة الكبرى: النتيجة بالضبط' }));
+    expect((score.getByLabelText('عدد الكروت لكل فائز') as HTMLInputElement).value).toBe('1');
+    expect(score.queryByText(/يُحجز/)).toBeNull();
+    fireEvent.change(score.getByLabelText('عدد الفائزين'), { target: { value: '2' } });
+    fireEvent.change(score.getByLabelText('عدد الكروت لكل فائز'), { target: { value: '3' } });
+    expect(score.getByText('يُحجز 6 كروت.')).toBeTruthy();
+    // a pool short of the 6
+    fireEvent.change(score.getByLabelText('الفئة'), { target: { value: '2' } });
+    expect(form.getByRole('alert').textContent).toBe('في «مميز 500» 2 كرت متاح فقط، والمطلوب 6.');
+    fireEvent.change(score.getByLabelText('الفئة'), { target: { value: '1' } });
+    for (const bad of ['0', '11', 'x']) {
+      fireEvent.change(score.getByLabelText('عدد الكروت لكل فائز'), { target: { value: bad } });
+      expect(form.getByText('عدد الكروت لكل فائز صحيح من 1 إلى 10.')).toBeTruthy();
+      expect((form.getByRole('button', { name: 'فعّل التوقع' }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    fireEvent.change(score.getByLabelText('عدد الكروت لكل فائز'), { target: { value: '3' } });
+    fireEvent.click(form.getByRole('button', { name: 'فعّل التوقع' }));
+    await waitFor(() => expect(sent('POST', '/api/admin/cards/rounds')[0]?.body).toEqual({ matchId: 1, kind: 'score', draw: 'lottery', perWinner: 3, poolId: 1, winners: 2, commit: true }));
+  });
+
+  it('opening with pasted cards: their count must divide by the cards each takes; the winners they make', async () => {
+    let fresh = 7;
+    override = (c) => (c.method === 'POST' && c.url === '/api/admin/cards/rounds' && c.body?.commit === false ? look(fresh) : null);
+    await open();
+    fireEvent.change(screen.getByLabelText('المباراة'), { target: { value: '1' } });
+    const form = within(await screen.findByRole('form', { name: 'فتح التوقع: الهلال ضد النصر' }));
+    const score = within(form.getByRole('group', { name: 'الجائزة الكبرى: النتيجة بالضبط' }));
+    fireEvent.click(score.getByRole('radio', { name: 'كروت خاصة لهذه المباراة' }));
+    expect(score.getByText('الصق الكروت، كرت في كل سطر. كل كرت جديد لفائز، ولا تدخل رصيد أي فئة.')).toBeTruthy();
+    fireEvent.change(score.getByLabelText('عدد الكروت لكل فائز'), { target: { value: '2' } });
+    expect(score.getByText('الصق الكروت، كرت في كل سطر. كل كرتين جديدين لفائز، ولا تدخل رصيد أي فئة.')).toBeTruthy();
+    fireEvent.change(score.getByLabelText('عدد الكروت لكل فائز'), { target: { value: '3' } });
+    expect(score.getByText('الصق الكروت، كرت في كل سطر. كل 3 كروت جديدة لفائز، ولا تدخل رصيد أي فئة.')).toBeTruthy();
+    fireEvent.change(score.getByLabelText(/الصق الكروت/), { target: { value: 'M-1\nM-2\nM-3\nM-4\nM-5\nM-6\nM-7' } });
+    fireEvent.click(score.getByRole('button', { name: 'افحص الكروت' }));
+    let lines = await score.findByRole('list', { name: 'فحص الكروت' });
+    expect(within(lines).getAllByRole('listitem').map((l) => l.textContent)).toEqual(['جديدة: 7', 'عدد الكروت الجديدة 7 لا ينقسم على 3 (الكروت لكل فائز): يلزم 6 أو 9.']);
+    expect((form.getByRole('button', { name: 'فعّل التوقع' }) as HTMLButtonElement).disabled).toBe(true);
+    fresh = 6;
+    fireEvent.change(score.getByLabelText(/الصق الكروت/), { target: { value: 'M-1\nM-2\nM-3\nM-4\nM-5\nM-6' } });
+    fireEvent.click(score.getByRole('button', { name: 'افحص الكروت' }));
+    lines = await score.findByRole('list', { name: 'فحص الكروت' });
+    expect(within(lines).getAllByRole('listitem').map((l) => l.textContent)).toEqual(['جديدة: 6 (فائزان، 3 كروت لكل فائز)']);
+    fireEvent.click(form.getByRole('button', { name: 'فعّل التوقع' }));
+    await waitFor(() => expect(sent('POST', '/api/admin/cards/rounds').at(-1)?.body).toEqual({ matchId: 1, kind: 'score', draw: 'lottery', perWinner: 3, cards: 'M-1\nM-2\nM-3\nM-4\nM-5\nM-6', commit: true }));
+  });
+
+  it('an open prize: its line counts its cards; the cards each takes changed: the pool\'s line, or whether its own cards divide', async () => {
+    list = { ...list, rounds: [round(1, { winners: 2, perWinner: 3, cards: { held: 6, given: 0, leftover: 0 } }), round(2, { matchId: 2, home: 'الأهلي', away: 'الاتحاد', pool: null, winners: 3, perWinner: 3, cards: { held: 9, given: 0, leftover: 0 } })] };
+    await open();
+    const a = within(await article());
+    expect(a.getByText(/· 6 كروت \(فائزان، 3 كروت لكل فائز\) من «عادي 200» · بالقرعة/)).toBeTruthy();
+    expect((a.getByLabelText('عدد الكروت لكل فائز') as HTMLInputElement).value).toBe('3');
+    fireEvent.change(a.getByLabelText('عدد الكروت لكل فائز'), { target: { value: '4' } });
+    expect(a.getByText('تُحجز لها 8 كروت من «عادي 200».')).toBeTruthy();
+    fireEvent.click(a.getByRole('button', { name: 'احفظ' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/cards/rounds/1')[0]?.body).toEqual({ perWinner: 4 }));
+    // its own cards: 9, by 2 does not divide; by 9 makes one winner
+    const own = within(await article('الأهلي ضد الاتحاد'));
+    expect(own.getByText('كروت خاصة أخرى لهذه الجائزة (كل 3 كروت جديدة فائز آخر)')).toBeTruthy();
+    fireEvent.change(own.getByLabelText('عدد الكروت لكل فائز'), { target: { value: '2' } });
+    expect(own.getByRole('alert').textContent).toBe('كروت هذه المباراة 9، ولا تنقسم على 2 (الكروت لكل فائز): اختر عدداً يقسمها، أو ألصق كروتاً تكمّلها.');
+    expect((own.getByRole('button', { name: 'احفظ' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(own.getByLabelText('عدد الكروت لكل فائز'), { target: { value: '9' } });
+    expect(own.getByText('كروتها 9: فائز واحد.')).toBeTruthy();
+    fireEvent.click(own.getByRole('button', { name: 'احفظ' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/cards/rounds/2')[0]?.body).toEqual({ perWinner: 9 }));
+  });
+
+  it('more pasted for a prize of 3 a winner: fewer than 3, or not a multiple, cannot be added', async () => {
+    let fresh = 2;
+    override = (c) => (c.method === 'POST' && /\/cards$/.test(c.url) ? json({ committed: c.body?.commit === true, look: { lines: fresh, fresh, duplicates: { inFile: 0, existing: 0, samples: [] }, invalid: { count: 0, samples: [] } }, round: list.rounds[0] }) : null);
+    list = { ...list, rounds: [round(1, { pool: null, winners: 1, perWinner: 3, cards: { held: 3, given: 0, leftover: 0 } })] };
+    await open();
+    const a = within(await article());
+    fireEvent.change(a.getByLabelText(/كروت خاصة أخرى/), { target: { value: 'N-1\nN-2' } });
+    fireEvent.click(a.getByRole('button', { name: 'افحص الكروت' }));
+    let lines = await a.findByRole('list', { name: 'فحص الكروت' });
+    expect(within(lines).getAllByRole('listitem').map((l) => l.textContent)).toEqual(['جديدة: 2', 'عدد الكروت الجديدة 2 لا ينقسم على 3 (الكروت لكل فائز): يلزم 3.']);
+    expect((a.getByRole('button', { name: 'أضفها' }) as HTMLButtonElement).disabled).toBe(true);
+    fresh = 3;
+    fireEvent.change(a.getByLabelText(/كروت خاصة أخرى/), { target: { value: 'N-1\nN-2\nN-3' } });
+    fireEvent.click(a.getByRole('button', { name: 'افحص الكروت' }));
+    lines = await a.findByRole('list', { name: 'فحص الكروت' });
+    expect(within(lines).getAllByRole('listitem').map((l) => l.textContent)).toEqual(['جديدة: 3 (فائز واحد، 3 كروت لكل فائز)']);
+    fireEvent.click(a.getByRole('button', { name: 'أضفها' }));
+    await waitFor(() => expect(sent('POST', '/api/admin/cards/rounds/1/cards').at(-1)?.body).toEqual({ cards: 'N-1\nN-2\nN-3', commit: true }));
+  });
+
+  it('the preview: the winners and their cards; the closed prize: every winner\'s cards, each copied', async () => {
+    list = { ...list, rounds: [round(1, { state: 'waiting', winners: 2, perWinner: 3, predictions: 5, cards: { held: 6, given: 0, leftover: 0 } })] };
+    previewed = [{ roundId: 1, kind: 'score', draw: 'lottery', right: 1, excluded: 0, winners: 1, perWinner: 3, cards: 3, late: 0 }];
+    await open();
+    const a = within(await article());
+    fireEvent.change(a.getByLabelText('أهداف الهلال'), { target: { value: '2' } });
+    fireEvent.change(a.getByLabelText('أهداف النصر'), { target: { value: '1' } });
+    await waitFor(() => expect(a.getByRole('status', { name: 'من يفوز بهذه النتيجة' }).textContent).toBe('النتيجة بالضبط (بالقرعة): أصاب توقع واحد، ويفوز 1 من 2، لكل فائز 3 كروت (3 كروت). يعود 3 إلى «عادي 200».'));
+    cleanup();
+    list = {
+      ...list,
+      rounds: [
+        round(1, {
+          state: 'settled',
+          result: { home: 2, away: 1 },
+          perWinner: 3,
+          winners: 1,
+          cards: { held: 0, given: 3, leftover: 0 },
+          winnersList: [{ codes: ['48217731', '48217732', '48217733'], ip: '10.9.2.3', device: 'android', pick: { home: 2, away: 1, outcome: 'home' }, predictedAt: iso(S - 600) }],
+        }),
+      ],
+    };
+    await open();
+    const s = within(await article());
+    const table = within(s.getByRole('table', { name: 'الفائزون بكروت النتيجة بالضبط' }));
+    expect(table.getByRole('columnheader', { name: 'الكروت' })).toBeTruthy();
+    expect(within(table.getAllByRole('row')[1] as HTMLElement).getAllByRole('listitem').map((li) => li.textContent?.slice(0, 8))).toEqual(['48217731', '48217732', '48217733']);
+    expect(s.getByText(/· صُرف 3/)).toBeTruthy();
   });
 });

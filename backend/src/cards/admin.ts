@@ -110,23 +110,23 @@ export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
     const r = createRound(db, req.body, nowS(), who(req));
     // a look has no round; a save always has one
     if (!r.round) return r;
-    req.log.info({ admin: who(req), round: r.round.id, match: r.round.matchId, kind: r.round.kind, draw: r.round.draw, pool: r.round.pool?.id ?? null, winners: r.round.winners }, 'prediction round opened');
+    req.log.info({ admin: who(req), round: r.round.id, match: r.round.matchId, kind: r.round.kind, draw: r.round.draw, pool: r.round.pool?.id ?? null, winners: r.round.winners, per: r.round.perWinner }, 'prediction round opened');
     return reply.code(201).send(r);
   });
   app.put<{ Params: { id: string } }>('/api/admin/cards/rounds/:id', async (req) => {
     const r = changeRound(db, round(req.params.id), req.body, nowS());
-    req.log.info({ admin: who(req), round: r.id, kind: r.kind, winners: r.winners, draw: r.draw }, 'prediction round changed');
+    req.log.info({ admin: who(req), round: r.id, kind: r.kind, winners: r.winners, per: r.perWinner, draw: r.draw }, 'prediction round changed');
     return r;
   });
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/cards', { bodyLimit: UPLOAD_BODY_MAX }, async (req) => {
     const r = addRoundCards(db, round(req.params.id), req.body, nowS(), who(req));
-    if (r.committed) req.log.info({ admin: who(req), round: r.round.id, added: r.look.fresh }, 'prediction cards added');
+    if (r.committed) req.log.info({ admin: who(req), round: r.round.id, added: r.look.fresh, winners: r.round.winners }, 'prediction cards added');
     return r;
   });
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/preview', async (req) => previewResult(db, round(req.params.id), req.body, nowS()));
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/settle', async (req) => {
     const r = settleRound(db, round(req.params.id), req.body, nowS(), who(req), d.lottery);
-    for (const t of r.rounds) req.log.info({ admin: who(req), round: t.round.id, kind: t.round.kind, draw: t.round.draw, given: t.given, returned: t.returned, leftover: t.leftover }, 'prediction round settled');
+    for (const t of r.rounds) req.log.info({ admin: who(req), round: t.round.id, kind: t.round.kind, draw: t.round.draw, per: t.round.perWinner, winners: t.winners, given: t.given, returned: t.returned, leftover: t.leftover }, 'prediction round settled');
     return r;
   });
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/cancel', async (req) => {

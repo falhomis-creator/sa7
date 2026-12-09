@@ -63,9 +63,9 @@ describe('«كروتي»', () => {
     const mine = myCards(db, who(1), T);
     expect(mine.keepDays).toBe(30);
     expect(mine.items).toEqual([
-      { id: 3, code: 'K-03', method: 'prediction', match: 'الهلال × النصر', tier: 'score', wonAt: iso(T - 3600), seen: false },
-      { id: 2, code: treasure.code, method: 'treasure', match: null, tier: null, wonAt: iso(T - DAY), seen: true },
-      { id: 1, code: lucky.code, method: 'lucky', match: null, tier: null, wonAt: iso(T - 2 * DAY), seen: true },
+      { id: 3, code: 'K-03', method: 'prediction', match: 'الهلال × النصر', tier: 'score', prize: 3, wonAt: iso(T - 3600), seen: false },
+      { id: 2, code: treasure.code, method: 'treasure', match: null, tier: null, prize: null, wonAt: iso(T - DAY), seen: true },
+      { id: 1, code: lucky.code, method: 'lucky', match: null, tier: null, prize: null, wonAt: iso(T - 2 * DAY), seen: true },
     ]);
     expect(myCards(db, who(3), T).items).toEqual([]);
   });

@@ -30,8 +30,8 @@ const match = (more: Partial<SubMatch> = {}): SubMatch => ({
   mine: null,
   result: null,
   tiers: [
-    { roundId: 4, kind: 'score', winners: 1, state: 'open', verdict: null, card: null },
-    { roundId: 5, kind: 'outcome', winners: 10, state: 'open', verdict: null, card: null },
+    { roundId: 4, kind: 'score', winners: 1, state: 'open', verdict: null, perWinner: 1, cards: [] },
+    { roundId: 5, kind: 'outcome', winners: 10, state: 'open', verdict: null, perWinner: 1, cards: [] },
   ],
   ...more,
 });
@@ -71,7 +71,7 @@ describe('«توقّع واربح» on the home page', () => {
       json({
         status: 'active',
         note: 'أهلاً بكم!\nتوقّع وفُز',
-        matches: [match({ note: 'الجائزة الكبرى كرت 500' }), match({ id: 7, matchId: null, home: 'الأهلي', away: 'الاتحاد', kickoff: inS(86_400 + 3600), locksInS: 86_400 + 3600, tiers: [{ roundId: 7, kind: 'outcome', winners: 3, state: 'open', verdict: null, card: null }] })],
+        matches: [match({ note: 'الجائزة الكبرى كرت 500' }), match({ id: 7, matchId: null, home: 'الأهلي', away: 'الاتحاد', kickoff: inS(86_400 + 3600), locksInS: 86_400 + 3600, tiers: [{ roundId: 7, kind: 'outcome', winners: 3, state: 'open', verdict: null, perWinner: 1, cards: [] }] })],
       });
     openHome();
     const c = await card();
@@ -117,7 +117,7 @@ describe('«توقّع واربح» on the home page', () => {
         status: 'active',
         note: null,
         matches: [
-          match({ state: 'settled', locksInS: 0, result: { home: 2, away: 1 }, mine: { home: null, away: null, outcome: 'home', at: inS(-9000) }, tiers: [{ roundId: 4, kind: 'outcome', winners: 3, state: 'settled', verdict: 'right', card: null }] }),
+          match({ state: 'settled', locksInS: 0, result: { home: 2, away: 1 }, mine: { home: null, away: null, outcome: 'home', at: inS(-9000) }, tiers: [{ roundId: 4, kind: 'outcome', winners: 3, state: 'settled', verdict: 'right', perWinner: 1, cards: [] }] }),
           match({ id: 8, home: 'الشباب', away: 'الرائد', state: 'settled', locksInS: 0, result: { home: 0, away: 0 } }),
           match({ id: 9, home: 'الفتح', away: 'الخليج', state: 'cancelled', locksInS: 0 }),
           // cancelled before its kickoff (postponed), with this phone's prediction: said, no closing, no prizes

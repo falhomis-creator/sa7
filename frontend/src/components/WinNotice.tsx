@@ -4,15 +4,18 @@
 // so a reload does not bring it back; it stays until closed (✕, «إغلاق» or Esc; a tap outside it does
 // nothing, ق-11.97). Then the next one, if any.
 // Not over a player (/watch/, /live/<id>): the picture first. No answer: nothing, never an error.
+// T132 (ق-11.104): a prediction's winner may take several cards; those of one prize (`prize`) show
+// in one panel, every one with its copy button, and are marked seen together.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router';
 import { deviceId } from '../device/store';
 import { api } from '../lib/api';
-import { METHOD_NAME, MY_CARDS_KEY, TIER_WON, useMyCards, type MyCard } from '../lib/myCards';
+import { counted } from '../lib/format';
+import { CARDS, METHOD_NAME, MY_CARDS_KEY, TIER_WON, useMyCards, type MyCard } from '../lib/myCards';
 import { onPlayer } from './AnnouncementBar';
-import { CardCode } from './CardCode';
+import { CardCodes } from './CardCode';
 import { CardDialog } from './CardDialog';
 
 export function winLine(c: Pick<MyCard, 'method' | 'match' | 'tier'>): string {
@@ -30,28 +33,37 @@ export function WinNotice() {
   const [marked, setMarked] = useState<number[]>([]);
   const [closed, setClosed] = useState<number[]>([]);
   const seen = useMutation({
-    mutationFn: (id: number) => api.post('/api/cards/seen', { deviceId: deviceId(), ids: [id] }),
-    onMutate: (id) => setMarked((m) => [...m, id]),
+    mutationFn: (ids: number[]) => api.post('/api/cards/seen', { deviceId: deviceId(), ids }),
+    onMutate: (ids) => setMarked((m) => [...m, ...ids]),
   });
   // the oldest first (the answer is the newest first); no .at(): the network's older phones lack it
   const waiting = onPlayer(pathname) ? [] : (q.data?.items.filter((c) => !closed.includes(c.id) && (!c.seen || marked.includes(c.id))) ?? []);
   const card = waiting.length ? (waiting[waiting.length - 1] as MyCard) : null;
-  const id = card?.id ?? null;
+  // the cards of its prize with it, the first first (T132)
+  const group = card === null ? [] : card.prize == null ? [card] : waiting.filter((c) => c.prize === card.prize).sort((a, b) => a.id - b.id);
+  const ids = group.map((c) => c.id).join(',');
   const mark = seen.mutate;
-  const done = id !== null && marked.includes(id);
+  // the group is marked together: its first one tells
+  const done = card !== null && marked.includes(card.id);
   useEffect(() => {
-    if (id !== null && !done) mark(id);
-  }, [id, done, mark]);
+    if (ids && !done) mark(ids.split(',').map(Number));
+  }, [ids, done, mark]);
   if (!card) return null;
   const close = () => {
-    setClosed((c) => [...c, card.id]);
+    setClosed((c) => [...c, ...group.map((x) => x.id)]);
     void qc.invalidateQueries({ queryKey: MY_CARDS_KEY });
   };
+  const many = group.length > 1;
   return (
-    <CardDialog title="مبروك! ربحت كرتاً مجانياً" close={close}>
-      <p className="text-sm">{winLine(card)}</p>
-      <CardCode code={card.code} />
-      <p className="text-sm text-muted">أدخله في صفحة دخول الشبكة. تجده أيضاً في «كروتي» من صفحة «المزيد».</p>
+    <CardDialog title={many ? 'مبروك! ربحت كروتاً مجانية' : 'مبروك! ربحت كرتاً مجانياً'} close={close}>
+      <p className="text-sm">
+        {winLine(card)}
+        {many && ` لك ${counted(group.length, CARDS)}.`}
+      </p>
+      <CardCodes cards={group} />
+      <p className="text-sm text-muted">
+        {many ? 'أدخل كل كرت منها في صفحة دخول الشبكة. تجدها أيضاً في «كروتي» من صفحة «المزيد».' : 'أدخله في صفحة دخول الشبكة. تجده أيضاً في «كروتي» من صفحة «المزيد».'}
+      </p>
     </CardDialog>
   );
 }

@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { deviceId, keepCards } from '../device/store';
 import { api } from './api';
+import type { CountForms } from './format';
 
 export type CardMethod = 'lucky' | 'treasure' | 'prediction';
 export interface MyCard {
@@ -15,6 +16,8 @@ export interface MyCard {
   match: string | null;
   /** T131.2: the prize of a prediction's card (ق-11.92); null for the other ways, absent in a card kept before. */
   tier?: 'score' | 'outcome' | null;
+  /** T132: the first card of its winner's prize, the same for all of them (ق-11.104); null for the other ways, absent in a card kept before. */
+  prize?: number | null;
   wonAt: string;
   seen: boolean;
 }
@@ -23,6 +26,8 @@ export interface MyCards {
   items: MyCard[];
 }
 
+/** «كرت واحد»، «كرتان»، «3 كروت»: the cards counted (shared by the prediction, the congratulations panel). */
+export const CARDS: CountForms = { none: 'لا كروت', one: 'كرت واحد', two: 'كرتان', few: 'كروت', many: 'كرتاً', unit: 'كرت' };
 export const MY_CARDS_KEY = ['cards', 'mine'] as const;
 export const METHOD_NAME: Record<CardMethod, string> = { lucky: 'ساعة الحظ', treasure: 'هدية المشاهدة', prediction: 'توقّع المباراة' };
 /** What a prediction's winner got right (T131.3, ق-11.92): the card of the match, «كروتي» and the congratulations panel. */

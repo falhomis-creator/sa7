@@ -12,14 +12,17 @@
 //
 // Under a match of today's card (MatchesCard.tsx), one line: the offer, this phone's prediction, or
 // how it ended (PredictBar). The same line ends each match of the home page's card.
+//
+// T132 (ق-11.100, ق-11.104): a prize may give each winner several cards, together: the prize's line
+// and the offer count them all (winners × perWinner), and the winner's sheet shows every one.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { deviceId } from '../device/store';
 import { api, ApiError } from '../lib/api';
-import { counted, type CountForms } from '../lib/format';
-import { MY_CARDS_KEY, TIER_WON } from '../lib/myCards';
-import { CardCode } from './CardCode';
+import { counted } from '../lib/format';
+import { CARDS, MY_CARDS_KEY, TIER_WON } from '../lib/myCards';
+import { CardCodes } from './CardCode';
 import { CardDialog } from './CardDialog';
 
 export type PredictKind = 'score' | 'outcome';
@@ -37,10 +40,13 @@ export interface SubTier {
   roundId: number;
   kind: PredictKind;
   winners: number;
+  /** The cards each winner takes, together (T132, ق-11.100). */
+  perWinner: number;
   state: MatchState;
   /** won; right but not among the winners; wrong; or not in who wins because the score's card is theirs (ق-11.91). */
   verdict: 'won' | 'right' | 'wrong' | 'won_other' | null;
-  card: { id: number; code: string; wonAt: string } | null;
+  /** This phone's cards of the prize, the first first; empty: none here. */
+  cards: { id: number; code: string; wonAt: string }[];
 }
 export interface SubMatch {
   /** Where the prediction is sent. */
@@ -66,7 +72,7 @@ export const PREDICT_KEY = ['cards', 'predict'] as const;
 /** The most goals a phone can send for one team (the backend's limit). */
 export const PICK_MAX = 20;
 
-export const CARDS: CountForms = { none: 'لا كروت', one: 'كرت واحد', two: 'كرتان', few: 'كروت', many: 'كرتاً', unit: 'كرت' };
+export { CARDS };
 /** The prize's name, as the card and the sheet say it. */
 export const TIER_NAME: Record<PredictKind, string> = { score: 'النتيجة بالضبط', outcome: 'الفائز أو التعادل' };
 
@@ -86,8 +92,10 @@ const scoreFor = (o: Outcome | null): [number, number] => (o === 'home' ? [1, 0]
 
 /** The prize with this phone's card, if any. */
 export const wonTier = (m: Pick<SubMatch, 'tiers'>): SubTier | undefined => m.tiers.find((t) => t.verdict === 'won');
+/** A prize's cards: winners × the cards each takes (T132). */
+export const tierCards = (t: Pick<SubTier, 'winners' | 'perWinner'>): number => t.winners * t.perWinner;
 
-/** «🏆 النتيجة بالضبط: كرتان» for each prize: the kind and the cards, nothing of how they are drawn (ق-11.94, ق-11.99). */
+/** «🏆 النتيجة بالضبط: كرتان» for each prize: the kind and the cards (« · 3 كروت لكل فائز» past one), nothing of how they are drawn (ق-11.94, ق-11.99, ق-11.104). */
 export function PrizeLines({ m }: { m: Pick<SubMatch, 'tiers'> }) {
   return (
     <ul aria-label="الجوائز" className="space-y-1 text-sm">
@@ -95,7 +103,8 @@ export function PrizeLines({ m }: { m: Pick<SubMatch, 'tiers'> }) {
         <li key={t.roundId} className="flex items-center gap-2">
           <span aria-hidden>{t.kind === 'score' ? '🏆' : '⚽'}</span>
           <span className="text-muted">{TIER_NAME[t.kind]}:</span>
-          <span className="font-medium">{counted(t.winners, CARDS)}</span>
+          <span className="font-medium">{counted(tierCards(t), CARDS)}</span>
+          {t.perWinner > 1 && <span className="text-muted">· {counted(t.perWinner, CARDS)} لكل فائز</span>}
         </li>
       ))}
     </ul>
@@ -148,7 +157,7 @@ export function usePredictions(enabled: boolean): Map<number, SubMatch> {
 export function MatchAction({ m, offer = 'توقّع واربح' }: { m: SubMatch; offer?: string }) {
   const [open, setOpen] = useState(false);
   const won = wonTier(m);
-  const cards = m.tiers.reduce((n, t) => n + t.winners, 0);
+  const cards = m.tiers.reduce((n, t) => n + tierCards(t), 0);
   let body: ReactNode;
   if (m.state === 'open')
     body = m.mine ? (
@@ -165,11 +174,11 @@ export function MatchAction({ m, offer = 'توقّع واربح' }: { m: SubMatc
   else if (m.state === 'waiting') body = <p className="text-sm text-muted">{m.mine ? `توقعك: ${pickText(m, m.mine)} · بانتظار النتيجة` : 'أُقفل التوقع لهذه المباراة.'}</p>;
   else if (m.state === 'cancelled') body = m.mine ? <p className="text-sm text-muted">أُلغي التوقع لهذه المباراة.</p> : null;
   // won on this line by another phone that has cards of its own: its number is not shown here (ق-11.12)
-  else if (won && !won.card) body = <p className="text-sm text-muted">أصاب توقع هذا الخط، وصُرف كرته لجهازه.</p>;
+  else if (won && !won.cards.length) body = <p className="text-sm text-muted">{won.perWinner > 1 ? 'أصاب توقع هذا الخط، وصُرفت كروته لجهازه.' : 'أصاب توقع هذا الخط، وصُرف كرته لجهازه.'}</p>;
   else if (won)
     body = (
       <button type="button" onClick={() => setOpen(true)} className="rounded-full bg-ok/15 px-3 py-1 text-sm font-medium text-ok">
-        مبروك! {TIER_WON[won.kind]}: اعرض كرتك
+        مبروك! {TIER_WON[won.kind]}: {won.cards.length > 1 ? 'اعرض كروتك' : 'اعرض كرتك'}
       </button>
     );
   // settled with this phone's prediction (hasLine: never shown without one or a card).
@@ -239,15 +248,16 @@ export function PredictSheet({ match, close }: { match: SubMatch; close: () => v
   const answer = send.data;
   const now = answer?.match ?? m;
   const won = m.state === 'settled' ? wonTier(m) : undefined;
-  // the card shown here counts as seen: no congratulations panel for it later (ق-11.57)
-  const wonId = won?.card ? won.card.id : null;
+  // the cards shown here count as seen: no congratulations panel for them later (ق-11.57)
+  const wonCards = won?.cards ?? [];
+  const wonIds = wonCards.map((c) => c.id).join(',');
   useEffect(() => {
-    if (wonId === null) return;
+    if (!wonIds) return;
     void api
-      .post('/api/cards/seen', { deviceId: deviceId(), ids: [wonId] })
+      .post('/api/cards/seen', { deviceId: deviceId(), ids: wonIds.split(',').map(Number) })
       .then(() => qc.invalidateQueries({ queryKey: MY_CARDS_KEY }))
       .catch(() => undefined);
-  }, [wonId, qc]);
+  }, [wonIds, qc]);
   const addScore = () => {
     const [h, a] = scoreFor(outcome);
     setHome(h);
@@ -262,7 +272,7 @@ export function PredictSheet({ match, close }: { match: SubMatch; close: () => v
 
   return (
     <CardDialog
-      title={won?.card ? 'مبروك! أصبت التوقع' : 'توقّع واربح'}
+      title={won && wonCards.length ? 'مبروك! أصبت التوقع' : 'توقّع واربح'}
       subtitle={
         <>
           {m.home} ضد {m.away} · {m.competition}
@@ -270,11 +280,15 @@ export function PredictSheet({ match, close }: { match: SubMatch; close: () => v
       }
       close={close}
     >
-      {won?.card ? (
+      {won && wonCards.length ? (
         <>
           {m.result && <p className="text-sm">النتيجة: {resultText(m, m.result)}.</p>}
-          <p className="text-sm">{TIER_WON[won.kind]}. كرتك المجاني: أدخله في صفحة دخول الشبكة.</p>
-          <CardCode code={won.card.code} />
+          <p className="text-sm">
+            {wonCards.length > 1
+              ? `${TIER_WON[won.kind]}. لك ${counted(wonCards.length, CARDS)} مجانية: أدخل كل كرت منها في صفحة دخول الشبكة.`
+              : `${TIER_WON[won.kind]}. كرتك المجاني: أدخله في صفحة دخول الشبكة.`}
+          </p>
+          <CardCodes cards={wonCards} />
         </>
       ) : answer?.ok ? (
         <p role="status" className="text-sm">

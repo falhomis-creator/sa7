@@ -294,8 +294,8 @@ describe('the match prediction', () => {
     const settled = await app.inject({ method: 'POST', url: '/api/admin/cards/rounds/1/settle', remoteAddress: '127.0.0.1', headers: { cookie, 'x-sa7-admin': '1' }, payload: { home: 2, away: 1 } });
     expect(settled.statusCode).toBe(200);
     expect(settled.json().rounds).toHaveLength(1);
-    expect((await rounds('10.9.1.3', dev(1))).json().matches[0]).toMatchObject({ state: 'settled', tiers: [{ verdict: 'won', card: { code: 'SECRET-01' } }] });
-    expect((await rounds('10.9.2.3', dev(2))).json().matches[0]).toMatchObject({ tiers: [{ verdict: 'wrong', card: null }] });
+    expect((await rounds('10.9.1.3', dev(1))).json().matches[0]).toMatchObject({ state: 'settled', tiers: [{ verdict: 'won', cards: [{ code: 'SECRET-01' }] }] });
+    expect((await rounds('10.9.2.3', dev(2))).json().matches[0]).toMatchObject({ tiers: [{ verdict: 'wrong', cards: [] }] });
     expect(logged).toContain('prediction sent');
     expect(logged).toContain('prediction round settled');
     expect(logged).not.toContain('SECRET-0');
@@ -326,7 +326,7 @@ describe('«كروتي» and seen', () => {
     const r = await mine('10.9.77.3', dev(1));
     expect(r.statusCode).toBe(200);
     expect(r.headers['cache-control']).toBe('no-store');
-    expect(r.json()).toEqual({ keepDays: 30, items: [{ id: 1, code: 'SECRET-01', method: 'lucky', match: null, tier: null, wonAt: '2026-12-07T18:00:30Z', seen: true }] });
+    expect(r.json()).toEqual({ keepDays: 30, items: [{ id: 1, code: 'SECRET-01', method: 'lucky', match: null, tier: null, prize: null, wonAt: '2026-12-07T18:00:30Z', seen: true }] });
     expect((await mine('10.9.78.3', dev(2))).json().items).toEqual([]);
     // an id in another shape is no id: no cards, not the address's (ق-11.57)
     expect((await mine('10.9.1.3', 'not an id')).json().items).toEqual([]);

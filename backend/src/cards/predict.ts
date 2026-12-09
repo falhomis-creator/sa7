@@ -20,6 +20,11 @@
 // person a match), each by its draw. Outside the day's cap and the repeat rule (ق-11.21). How the
 // cards are drawn is the owner's business and never in a subscriber's answer (ق-11.99). Card
 // numbers are never logged: the callers log row ids and counts (ق-11.24).
+//
+// T132 ("017_cards_per_winner"; ق-11.100 to ق-11.105): every winner of a prize takes the same number
+// of cards (per_winner, 1 to 10), together. A pool holds winners × per_winner of its cards; pasted
+// cards are that many (their count a whole number of winners). A winner's cards are one row each in
+// the winners' log: the first is the prediction's (win_id), the others name it (lead_id).
 
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
@@ -47,6 +52,8 @@ export const PICK_MAX = 20;
 export const RESULT_MAX = 99;
 /** The most winners a match can have. */
 export const WINNERS_MAX = 10_000;
+/** The most cards one winner of a prize takes (ق-11.100). */
+export const PER_WINNER_MAX = 10;
 /** A closed round stays on the subscriber's card this long after its kickoff. */
 export const SHOWN_AFTER_S = 2 * 86_400;
 /** How far ahead the owner's list of matches to open reaches. */
@@ -110,6 +117,7 @@ interface RoundRow {
   created_by: string | null;
   draw: DrawMode;
   note: string | null;
+  per_winner: number;
 }
 
 interface MatchRow {
@@ -232,11 +240,13 @@ export interface SubTier {
   roundId: number;
   kind: PredictKind;
   winners: number;
+  /** The cards each winner takes, together (ق-11.100); the prize's cards are winners × perWinner. */
+  perWinner: number;
   state: RoundState;
   /** After the cards were given: won, right but not among the winners, not right, or not drawn here because the score's card is theirs (ق-11.91). */
   verdict: 'won' | 'right' | 'wrong' | 'won_other' | null;
-  /** The card, for its winner (ق-11.12's rule for another browser on the winner's address); `id` is the win's, for "seen". */
-  card: { id: number; code: string; wonAt: string } | null;
+  /** The cards, for their winner (ق-11.12's rule for another browser on the winner's address), the first first; `id` is the win's, for "seen". Empty: none here. */
+  cards: { id: number; code: string; wonAt: string }[];
 }
 
 export interface SubMatch {
@@ -264,25 +274,28 @@ export type PredictLook = { status: 'hidden' } | { status: 'active'; note: strin
 
 const matchKey = (r: Pick<RoundRow, 'provider' | 'provider_match_id'>): string => `${r.provider}\u0000${r.provider_match_id}`;
 
+/** A winner's cards in the winners' log: the prediction's first, then those that name it (ق-11.103). */
+const winsOf = (db: Db, winId: number) =>
+  db
+    .prepare('SELECT w.id, w.method, w.won_at, w.device_id, c.code FROM card_wins w JOIN cards c ON c.id = w.card_id WHERE w.id = ? OR w.lead_id = ? ORDER BY w.id')
+    .all(winId, winId) as { id: number; method: 'prediction'; won_at: number; device_id: string | null; code: string }[];
+
 function subTier(db: Db, r: RoundRow, p: PredictionRow | undefined, wonOther: boolean, who: Person, nowS: number): SubTier {
-  let card: SubTier['card'] = null;
-  if (p?.win_id) {
-    const w = db.prepare('SELECT w.method, w.won_at, w.device_id, c.code FROM card_wins w JOIN cards c ON c.id = w.card_id WHERE w.id = ?').get(p.win_id) as
-      | { method: 'prediction'; won_at: number; device_id: string | null; code: string }
-      | undefined;
-    if (w) {
+  const cards: SubTier['cards'] = [];
+  if (p?.win_id)
+    for (const w of winsOf(db, p.win_id)) {
       const shown = shownAgain(db, who, w);
-      if (shown.code !== null) card = { id: p.win_id, code: shown.code, wonAt: iso(w.won_at) };
+      if (shown.code !== null) cards.push({ id: w.id, code: shown.code, wonAt: iso(w.won_at) });
     }
-  }
   const settled = r.status === 'settled';
   return {
     roundId: r.id,
     kind: r.kind,
     winners: r.winners,
+    perWinner: r.per_winner,
     state: stateOf(r, nowS),
     verdict: settled && p ? (p.win_id ? 'won' : wonOther ? 'won_other' : right(r, p) ? 'right' : 'wrong') : null,
-    card,
+    cards,
   };
 }
 
@@ -423,7 +436,8 @@ export interface UpcomingMatch {
 }
 
 export interface RoundWinner {
-  code: string;
+  /** The winner's cards, the first first (ق-11.100). */
+  codes: string[];
   ip: string;
   device: string;
   pick: { home: number | null; away: number | null; outcome: Outcome };
@@ -447,6 +461,8 @@ export interface RoundAdmin {
   /** The pool the cards are held from; null: cards pasted for this match. */
   pool: { id: number; name: string } | null;
   winners: number;
+  /** The cards each winner takes (ق-11.100). */
+  perWinner: number;
   state: RoundState;
   predictions: number;
   cards: {
@@ -487,6 +503,7 @@ function roundAdmin(db: Db, r: RoundRow, nowS: number): RoundAdmin {
     pairId: pair?.id ?? null,
     pool,
     winners: r.winners,
+    perWinner: r.per_winner,
     state: stateOf(r, nowS),
     predictions: n('SELECT COUNT(*) AS n FROM predictions WHERE round_id = ?', r.id),
     cards: {
@@ -504,11 +521,17 @@ function roundAdmin(db: Db, r: RoundRow, nowS: number): RoundAdmin {
         ? (
             db
               .prepare(
-                `SELECT c.code, w.ip, w.device, p.home, p.away, p.outcome, p.predicted_at FROM predictions p JOIN card_wins w ON w.id = p.win_id JOIN cards c ON c.id = w.card_id
+                `SELECT p.win_id, w.ip, w.device, p.home, p.away, p.outcome, p.predicted_at FROM predictions p JOIN card_wins w ON w.id = p.win_id
                   WHERE p.round_id = ? ORDER BY p.predicted_at, p.id`,
               )
-              .all(r.id) as { code: string; ip: string; device: string; home: number | null; away: number | null; outcome: Outcome; predicted_at: number }[]
-          ).map((x) => ({ code: x.code, ip: x.ip, device: x.device, pick: { home: x.home, away: x.away, outcome: x.outcome }, predictedAt: iso(x.predicted_at) }))
+              .all(r.id) as { win_id: number; ip: string; device: string; home: number | null; away: number | null; outcome: Outcome; predicted_at: number }[]
+          ).map((x) => ({
+            codes: winsOf(db, x.win_id).map((w) => w.code),
+            ip: x.ip,
+            device: x.device,
+            pick: { home: x.home, away: x.away, outcome: x.outcome },
+            predictedAt: iso(x.predicted_at),
+          }))
         : [],
     createdAt: iso(r.created_at),
     createdBy: r.created_by,
@@ -604,6 +627,23 @@ function addOwn(db: Db, r: Pick<RoundRow, 'id' | 'home' | 'away'>, fresh: string
   for (const code of fresh) add.run(code, r.id, batch.id);
 }
 
+/**
+ * Pasted cards make whole winners (ق-11.102): their count divided by the cards each winner takes.
+ * `pasted`: new cards being pasted (the owner may paste another count); otherwise the match's own
+ * cards, when the cards each winner takes change.
+ */
+function wholeWinners(cards: number, per: number, pasted = true): number {
+  if (cards % per === 0) return cards / per;
+  const below = cards - (cards % per);
+  const fits = below > 0 ? `${below} أو ${below + per}` : `${per}`;
+  throw new AppError('VALIDATION', {
+    message: pasted
+      ? `عدد الكروت الجديدة ${cards} لا ينقسم على ${per} (الكروت لكل فائز): يلزم ${fits}.`
+      : `كروت هذه المباراة ${cards}، ولا تنقسم على ${per} (الكروت لكل فائز): اختر عدداً يقسمها، أو ألصق كروتاً تكمّلها.`,
+    details: { [pasted ? 'cards' : 'perWinner']: `${cards} cards are not a whole number of winners of ${per}` },
+  });
+}
+
 const reserve = (db: Db, roundId: number, poolId: number, count: number): number =>
   Number(
     db
@@ -629,6 +669,8 @@ const createBody = z
     draw: z.enum(['lottery', 'first']).default('lottery'),
     poolId: z.number().int().positive().optional(),
     winners: z.number().int().min(1).max(WINNERS_MAX).optional(),
+    /** The cards each winner takes, together (ق-11.100). */
+    perWinner: z.number().int().min(1).max(PER_WINNER_MAX).default(1),
     cards: z.string().max(1_000_000).optional(),
     commit: z.boolean(),
   })
@@ -644,7 +686,8 @@ export interface CreateAnswer {
 /**
  * POST /api/admin/cards/rounds: opens a match for predictions (ق-11.17), one kind; the other kind
  * may be opened too (ق-11.89). Its cards are held from a pool at once (ق-11.20), or pasted for it
- * alone (ق-11.19), where every new card is a winner's. Drawn by lottery unless the owner says
+ * alone (ق-11.19): winners × perWinner of them, held from the pool; pasted, perWinner new cards a
+ * winner (ق-11.101, ق-11.102). Drawn by lottery unless the owner says
  * otherwise (ق-11.85). A round of who wins opened next to the score's takes the predictions already
  * made there, each with the winner its score makes and its time (ق-11.90); it takes the match's text.
  * `commit: false` only looks. A match not started and not postponed; one round for a match.
@@ -654,7 +697,7 @@ export function createRound(db: Db, raw: unknown, nowS: number, admin: string | 
   const fromPool = b.poolId !== undefined;
   if (fromPool === (b.cards !== undefined)) throw new AppError('VALIDATION', { details: { body: 'the cards come from a pool (poolId, winners) or are pasted (cards)' } });
   if (fromPool && b.winners === undefined) throw new AppError('VALIDATION', { details: { winners: 'how many winners' } });
-  if (!fromPool && b.winners !== undefined) throw new AppError('VALIDATION', { details: { winners: 'pasted cards: one winner for each new card' } });
+  if (!fromPool && b.winners !== undefined) throw new AppError('VALIDATION', { details: { winners: 'pasted cards: one winner for each perWinner new cards' } });
   refreshRounds(db, nowS);
   return db.tx((): CreateAnswer => {
     const m = db.prepare(`${MATCH} WHERE m.id = ?`).get(b.matchId) as MatchRow | undefined;
@@ -669,7 +712,7 @@ export function createRound(db: Db, raw: unknown, nowS: number, admin: string | 
       const available = (db.prepare("SELECT COUNT(*) AS n FROM cards WHERE pool_id = ? AND status = 'available'").get(b.poolId as number) as { n: number }).n;
       look = { available };
       if (!b.commit) return { committed: false, look, round: null };
-      usablePool(db, b.poolId as number, b.winners as number);
+      usablePool(db, b.poolId as number, (b.winners as number) * b.perWinner);
     } else {
       const l = looked(db, b.cards as string);
       look = l.look;
@@ -678,15 +721,15 @@ export function createRound(db: Db, raw: unknown, nowS: number, admin: string | 
       if (!fresh.length) throw new AppError('VALIDATION', { message: 'لا كرت جديداً فيما ألصقته: كل ما فيه رُفع من قبل أو غير صالح.', details: { cards: 'no new card' } });
     }
     const n = shownNames(loadNames(db), m);
-    const winners = fromPool ? (b.winners as number) : fresh.length;
+    const winners = fromPool ? (b.winners as number) : wholeWinners(fresh.length, b.perWinner);
     const pair = tiersOf(db, m)[0];
     const r = db
       .prepare(
-        `INSERT INTO prediction_rounds (provider, provider_match_id, competition, home, away, kickoff_at, kind, pool_id, winners, created_at, created_by, draw, note)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        `INSERT INTO prediction_rounds (provider, provider_match_id, competition, home, away, kickoff_at, kind, pool_id, winners, created_at, created_by, draw, note, per_winner)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
-      .get(m.provider, m.provider_match_id, n.competition, n.home, n.away, m.kickoff_at, b.kind, fromPool ? (b.poolId as number) : null, winners, nowS, admin, b.draw, pair?.note ?? null) as unknown as RoundRow;
-    if (fromPool) reserve(db, r.id, b.poolId as number, winners);
+      .get(m.provider, m.provider_match_id, n.competition, n.home, n.away, m.kickoff_at, b.kind, fromPool ? (b.poolId as number) : null, winners, nowS, admin, b.draw, pair?.note ?? null, b.perWinner) as unknown as RoundRow;
+    if (fromPool) reserve(db, r.id, b.poolId as number, winners * b.perWinner);
     else addOwn(db, r, fresh, look as PastedLook, nowS, admin);
     // the score's predictions already made enter who wins with the winner they make (ق-11.90)
     if (b.kind === 'outcome' && pair?.kind === 'score')
@@ -702,12 +745,13 @@ const changeBody = z
   .object({
     kind: z.enum(['score', 'outcome']).optional(),
     winners: z.number().int().min(1).max(WINNERS_MAX).optional(),
+    perWinner: z.number().int().min(1).max(PER_WINNER_MAX).optional(),
     draw: z.enum(['lottery', 'first']).optional(),
     /** The match's text; null or empty: none (ق-11.93). */
     note: z.string().max(NOTE_MAX * 4).nullable().optional(),
   })
   .strict()
-  .refine((b) => b.kind !== undefined || b.winners !== undefined || b.draw !== undefined || b.note !== undefined, { message: 'nothing to change' });
+  .refine((b) => b.kind !== undefined || b.winners !== undefined || b.perWinner !== undefined || b.draw !== undefined || b.note !== undefined, { message: 'nothing to change' });
 
 /** The match's text as the registry keeps texts: trimmed, one form of each letter; null when empty. */
 function noteText(raw: string | null): string | null {
@@ -719,7 +763,8 @@ function noteText(raw: string | null): string | null {
 /**
  * PUT /api/admin/cards/rounds/{id}. The match's text, at any time (ق-11.93), on all its rounds.
  * The rest before the kickoff: the kind and the draw while nobody predicted (ق-11.87); the
- * winners of a pool's round.
+ * winners of a pool's round; the cards each winner takes (ق-11.101: the pool holds the difference,
+ * or takes it back; a match's own cards make whole winners again, ق-11.102).
  */
 export function changeRound(db: Db, id: number, raw: unknown, nowS: number): RoundAdmin {
   const b = parse(changeBody, raw);
@@ -727,7 +772,7 @@ export function changeRound(db: Db, id: number, raw: unknown, nowS: number): Rou
   return db.tx(() => {
     const r = getRound(db, id);
     if (b.note !== undefined) db.prepare('UPDATE prediction_rounds SET note = ? WHERE provider = ? AND provider_match_id = ?').run(noteText(b.note), r.provider, r.provider_match_id);
-    if (b.kind === undefined && b.winners === undefined && b.draw === undefined) return roundAdmin(db, getRound(db, id), nowS);
+    if (b.kind === undefined && b.winners === undefined && b.perWinner === undefined && b.draw === undefined) return roundAdmin(db, getRound(db, id), nowS);
     beforeKickoff(r, nowS);
     const predicted = () => db.prepare('SELECT 1 FROM predictions WHERE round_id = ? LIMIT 1').get(id) !== undefined;
     if (b.kind !== undefined && b.kind !== r.kind) {
@@ -739,13 +784,25 @@ export function changeRound(db: Db, id: number, raw: unknown, nowS: number): Rou
       if (predicted()) throw new AppError('CONFLICT', { message: 'توقّع مشتركون: لا تتغيّر طريقة التوزيع بعد أول توقع.' });
       db.prepare('UPDATE prediction_rounds SET draw = ? WHERE id = ?').run(b.draw, id);
     }
-    if (b.winners !== undefined && b.winners !== r.winners) {
-      if (r.pool_id === null) throw new AppError('VALIDATION', { details: { winners: 'pasted cards: add cards to add winners' } });
-      if (b.winners > r.winners) {
-        usablePool(db, r.pool_id, b.winners - r.winners);
-        reserve(db, id, r.pool_id, b.winners - r.winners);
-      } else release(db, id, r.winners - b.winners);
-      db.prepare('UPDATE prediction_rounds SET winners = ? WHERE id = ?').run(b.winners, id);
+    const per = b.perWinner ?? r.per_winner;
+    if (r.pool_id === null) {
+      // the match's own cards stay as they are: the winners follow the cards each takes
+      const own = (db.prepare("SELECT COUNT(*) AS n FROM cards WHERE round_id = ? AND pool_id IS NULL AND status = 'available'").get(id) as { n: number }).n;
+      const winners = per === r.per_winner ? r.winners : wholeWinners(own, per, false);
+      if (b.winners !== undefined && b.winners !== winners) throw new AppError('VALIDATION', { details: { winners: 'pasted cards: add cards to add winners' } });
+      if (per !== r.per_winner) db.prepare('UPDATE prediction_rounds SET winners = ?, per_winner = ? WHERE id = ?').run(winners, per, id);
+    } else {
+      const winners = b.winners ?? r.winners;
+      if (winners !== r.winners || per !== r.per_winner) {
+        // what the pool holds for it now, and what it is to hold: winners × the cards each takes (ق-11.101)
+        const held = (db.prepare("SELECT COUNT(*) AS n FROM cards WHERE round_id = ? AND status = 'reserved'").get(id) as { n: number }).n;
+        const need = winners * per;
+        if (need > held) {
+          usablePool(db, r.pool_id, need - held);
+          reserve(db, id, r.pool_id, need - held);
+        } else release(db, id, held - need);
+        db.prepare('UPDATE prediction_rounds SET winners = ?, per_winner = ? WHERE id = ?').run(winners, per, id);
+      }
     }
     return roundAdmin(db, getRound(db, id), nowS);
   });
@@ -753,7 +810,7 @@ export function changeRound(db: Db, id: number, raw: unknown, nowS: number): Rou
 
 const pasteBody = z.object({ cards: z.string().max(1_000_000), commit: z.boolean() }).strict();
 
-/** POST /api/admin/cards/rounds/{id}/cards: more cards of its own for a match, before the kickoff; one more winner each. */
+/** POST /api/admin/cards/rounds/{id}/cards: more cards of its own for a match, before the kickoff; one more winner for each perWinner of them (ق-11.102). */
 export function addRoundCards(db: Db, id: number, raw: unknown, nowS: number, admin: string | null): { committed: boolean; look: PastedLook; round: RoundAdmin } {
   const b = parse(pasteBody, raw);
   refreshRounds(db, nowS);
@@ -764,8 +821,9 @@ export function addRoundCards(db: Db, id: number, raw: unknown, nowS: number, ad
     const { look, fresh } = looked(db, b.cards);
     if (!b.commit) return { committed: false, look, round: roundAdmin(db, r, nowS) };
     if (!fresh.length) throw new AppError('VALIDATION', { message: 'لا كرت جديداً فيما ألصقته: كل ما فيه رُفع من قبل أو غير صالح.', details: { cards: 'no new card' } });
+    const more = wholeWinners(fresh.length, r.per_winner);
     addOwn(db, r, fresh, look, nowS, admin);
-    db.prepare('UPDATE prediction_rounds SET winners = winners + ? WHERE id = ?').run(fresh.length, id);
+    db.prepare('UPDATE prediction_rounds SET winners = winners + ? WHERE id = ?').run(more, id);
     return { committed: true, look, round: roundAdmin(db, getRound(db, id), nowS) };
   });
 }
@@ -796,8 +854,11 @@ export interface TierPreview {
   right: number;
   /** Of them, those the score's card takes out of who wins (ق-11.91); 0 for the score's prize. */
   excluded: number;
-  /** Cards that go: the right ones left, up to the round's winners. */
+  /** Winners: the right ones left, up to the round's winners. */
   winners: number;
+  /** The cards each winner takes, and the cards that go: winners × perWinner (ق-11.104). */
+  perWinner: number;
+  cards: number;
   /** Right but made after the kickoff: they never win (ق-11.51). */
   late: number;
 }
@@ -834,13 +895,15 @@ export function previewResult(db: Db, id: number, raw: unknown, nowS: number): {
       scoreRight = list;
       scoreWins = winners;
     }
-    out.push({ roundId: r.id, kind: r.kind, draw: r.draw, right: list.length, excluded, winners, late });
+    out.push({ roundId: r.id, kind: r.kind, draw: r.draw, right: list.length, excluded, winners, perWinner: r.per_winner, cards: winners * r.per_winner, late });
   }
   return { tiers: out };
 }
 
 export interface TierSettled {
   round: RoundAdmin;
+  /** Winners who took their cards, and the cards they took (winners × its perWinner, ق-11.103). */
+  winners: number;
   given: number;
   /** The pool's held cards that went back to it. */
   returned: number;
@@ -857,7 +920,8 @@ export interface SettleAnswer {
  * POST /api/admin/cards/rounds/{id}/settle: "اعتمد النتيجة ووزّع الكروت" (ق-11.22, ق-11.92), once
  * for the match: every open prize of it, with one result, after the kickoff. In one transaction,
  * the score's prize first: its right predictions in their draw's order (the lottery's, or the
- * earliest first), each taking the round's oldest card and written in the winners' log (outside
+ * earliest first), each taking the round's oldest cards, as many as its perWinner and all together
+ * (ق-11.103), each card a row of the winners' log, the first the prediction's (outside
  * the cap and the repeat rule, ق-11.21); then who wins, among those who did not win the score's
  * card (ق-11.91). The pool's cards nobody won go back to it. A result is not changed after this.
  */
@@ -870,34 +934,43 @@ export function settleRound(db: Db, id: number, raw: unknown, nowS: number, admi
     if (nowS < r0.kickoff_at) throw new AppError('CONFLICT', { message: 'لم تبدأ المباراة بعد: تُعتمد النتيجة بعد الصافرة.' });
     const day = yemenDay(nowS);
     const mode = readCardSettings(db).repeatBy;
-    const write = db.prepare("INSERT INTO card_wins (card_id, method, round_id, ip, device_id, device, day, won_at) VALUES (?, 'prediction', ?, ?, ?, ?, ?, ?) RETURNING id");
+    const write = db.prepare(
+      "INSERT INTO card_wins (card_id, method, round_id, ip, device_id, device, day, won_at, lead_id) VALUES (?, 'prediction', ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    );
     const mark = db.prepare('UPDATE predictions SET win_id = ? WHERE id = ?');
+    const give = db.prepare("UPDATE cards SET status = 'won' WHERE id = ?");
     const won: PredictionRow[] = [];
-    const done: { id: number; given: number; returned: number }[] = [];
+    const done: { id: number; winners: number; given: number; returned: number }[] = [];
     for (const r of tiersOf(db, r0).filter((x) => x.status === 'open')) {
-      const take = db.prepare(
-        `UPDATE cards SET status = 'won' WHERE id = (SELECT id FROM cards WHERE round_id = ? AND ${r.pool_id === null ? "pool_id IS NULL AND status = 'available'" : "status = 'reserved'"} ORDER BY id LIMIT 1) RETURNING id`,
-      );
+      const take = db.prepare(`SELECT id FROM cards WHERE round_id = ? AND ${r.pool_id === null ? "pool_id IS NULL AND status = 'available'" : "status = 'reserved'"} ORDER BY id LIMIT ?`);
       let list = rightOnes(db, r, b.home, b.away);
       if (r.kind === 'outcome') list = list.filter((p) => !won.some((w) => samePerson(mode, p, w)));
       if (r.draw === 'lottery') list = shuffled(list, lottery);
+      let winners = 0;
       let given = 0;
       for (const p of list.slice(0, r.winners)) {
-        const card = take.get(r.id) as { id: number } | undefined;
-        if (!card) break;
-        const w = write.get(card.id, r.id, p.ip, p.device_id, p.device, day, nowS) as { id: number };
-        mark.run(w.id, p.id);
+        const cards = take.all(r.id, r.per_winner) as { id: number }[];
+        // all of a winner's cards or none (ق-11.103): the round holds winners × perWinner, so this is a guard
+        if (cards.length < r.per_winner) break;
+        let lead: number | null = null;
+        for (const c of cards) {
+          give.run(c.id);
+          const w = write.get(c.id, r.id, p.ip, p.device_id, p.device, day, nowS, lead) as { id: number };
+          lead ??= w.id;
+        }
+        mark.run(lead, p.id);
         won.push(p);
-        given++;
+        winners++;
+        given += cards.length;
       }
       const returned = release(db, r.id);
       db.prepare("UPDATE prediction_rounds SET status = 'settled', home_score = ?, away_score = ?, closed_at = ?, closed_by = ? WHERE id = ?").run(b.home, b.away, nowS, admin, r.id);
-      done.push({ id: r.id, given, returned });
+      done.push({ id: r.id, winners, given, returned });
     }
     return {
       rounds: done.map((d) => {
         const round = roundAdmin(db, getRound(db, d.id), nowS);
-        return { round, given: d.given, returned: d.returned, leftover: round.cards.leftover };
+        return { round, winners: d.winners, given: d.given, returned: d.returned, leftover: round.cards.leftover };
       }),
     };
   });

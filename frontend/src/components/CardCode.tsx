@@ -27,3 +27,20 @@ export function CardCode({ code }: { code: string }) {
     </div>
   );
 }
+
+/** Several cards of one prize (T132, ق-11.104): each with its own copy button, numbered when more than one. */
+export function CardCodes({ cards }: { cards: readonly { id: number; code: string }[] }) {
+  if (cards.length === 1) return <CardCode code={(cards[0] as { code: string }).code} />;
+  return (
+    <ol aria-label="كروتك" className="space-y-4">
+      {cards.map((c, i) => (
+        <li key={c.id} className="space-y-1">
+          <p className="text-xs text-muted">
+            الكرت {i + 1} من {cards.length}
+          </p>
+          <CardCode code={c.code} />
+        </li>
+      ))}
+    </ol>
+  );
+}

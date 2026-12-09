@@ -475,7 +475,12 @@ describe('the match prediction', () => {
     const changed = await call('PUT', '/api/admin/cards/rounds/1', { winners: 3 });
     expect([changed.status, changed.body.winners]).toEqual([200, 3]);
     expect((await call('POST', '/api/admin/cards/rounds/1/cards', { cards: 'X-1', commit: true })).status).toBe(409);
-    expect((await call('POST', '/api/admin/cards/rounds/1/preview', { home: 1, away: 0 })).body).toEqual({ tiers: [{ roundId: 1, kind: 'score', draw: 'lottery', right: 0, excluded: 0, winners: 0, late: 0 }] });
+    // T132: the cards each winner takes, through the route; 1 to 10
+    expect((await call('PUT', '/api/admin/cards/rounds/1', { perWinner: 11 })).status).toBe(422);
+    const per = await call('PUT', '/api/admin/cards/rounds/1', { perWinner: 2, winners: 1 });
+    expect([per.status, per.body.winners, per.body.perWinner, per.body.cards.held]).toEqual([200, 1, 2, 2]);
+    expect((await call('PUT', '/api/admin/cards/rounds/1', { perWinner: 1, winners: 3 })).body).toMatchObject({ winners: 3, perWinner: 1, cards: { held: 3 } });
+    expect((await call('POST', '/api/admin/cards/rounds/1/preview', { home: 1, away: 0 })).body).toEqual({ tiers: [{ roundId: 1, kind: 'score', draw: 'lottery', right: 0, excluded: 0, winners: 0, perWinner: 1, cards: 0, late: 0 }] });
     // the match's text: at any time; the draw: until the first prediction
     const noted = await call('PUT', '/api/admin/cards/rounds/1', { note: 'الجائزة كرت 500', draw: 'first' });
     expect([noted.status, noted.body.note, noted.body.draw]).toEqual([200, 'الجائزة كرت 500', 'first']);

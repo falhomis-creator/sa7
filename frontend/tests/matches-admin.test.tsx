@@ -264,7 +264,7 @@ describe('a day\'s matches', () => {
     change(within(form).getByLabelText('عدد الفائزين'), '5');
     rounds = { ...rounds, upcoming: [{ ...rounds.upcoming[0]!, rounds: { score: null, outcome: 4 } }] };
     fireEvent.click(within(form).getByRole('button', { name: 'فعّل التوقع' }));
-    await waitFor(() => expect(last()).toEqual({ method: 'POST', url: '/api/admin/cards/rounds', body: { matchId: 10, kind: 'outcome', draw: 'lottery', poolId: 1, winners: 5, commit: true } }));
+    await waitFor(() => expect(last()).toEqual({ method: 'POST', url: '/api/admin/cards/rounds', body: { matchId: 10, kind: 'outcome', draw: 'lottery', perWinner: 1, poolId: 1, winners: 5, commit: true } }));
     // one prize open: the way to it, and the other still to add
     const opened = await within(row('ريال مدريد - Man City')).findByRole('link', { name: 'التوقع مفعّل' });
     expect(opened.getAttribute('href')).toBe('/admin/cards?tab=predictions');
