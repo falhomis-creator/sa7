@@ -190,7 +190,8 @@ describe('the sheet', () => {
     expect(sheet.getByRole('radio', { name: 'تعادل' }).getAttribute('aria-checked')).toBe('true');
     fireEvent.click(sheet.getByRole('button', { name: 'أرسل توقعي' }));
     expect((await sheet.findByRole('status')).textContent).toMatch(/وصل توقعك \(الفائز أو التعادل\): تعادل/);
-    expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'draw', name: 'سامي' });
+    // who wins: no name asked, none sent (the owner, 15:23)
+    expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'draw' });
   });
 
   it('refused: the reason, and no send button once locked; an error without an answer says why', async () => {
@@ -400,11 +401,13 @@ describe('two prizes, one path (T134, ق-11.106)', () => {
     fireEvent.click(sheet.getByRole('button', { name: /^الفائز أو التعادل/ }));
     expect(sheet.queryByRole('group', { name: 'النتيجة بالضبط' })).toBeNull();
     expect(sheet.getAllByRole('radio').map((r) => r.textContent)).toEqual(['فوز الهلال', 'تعادل', 'فوز النصر']);
+    // no name on this path
+    expect(sheet.queryByRole('textbox', { name: 'اسمك' })).toBeNull();
     expect(send(sheet).disabled).toBe(true);
     fireEvent.click(sheet.getByRole('radio', { name: 'فوز النصر' }));
     fireEvent.click(send(sheet));
     expect((await sheet.findByRole('status')).textContent).toBe('وصل توقعك (الفائز أو التعادل): فوز النصر. يُقفل التوقع عند صافرة البداية.');
-    expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'away', name: 'سامي' });
+    expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'away' });
   });
 
   it('a prediction made: its path chosen, its pick back; switching is said and sends the other path alone', async () => {
@@ -421,7 +424,7 @@ describe('two prizes, one path (T134, ق-11.106)', () => {
     expect(sheet.getAllByRole('radio').filter((r) => r.getAttribute('aria-checked') === 'true')).toEqual([]);
     fireEvent.click(sheet.getByRole('radio', { name: 'تعادل' }));
     fireEvent.click(send(sheet));
-    await waitFor(() => expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'draw', name: 'سامي' }));
+    await waitFor(() => expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'draw' }));
     fireEvent.click(sheet.getByRole('button', { name: 'إغلاق' }));
     // back to the score: its numbers as they were
     sheet = await openSheet();
@@ -520,5 +523,49 @@ describe('«اسمك» (T134, ق-11.108)', () => {
     fireEvent.click(sheet.getByRole('button', { name: 'عدّل توقعي' }));
     await sheet.findByRole('alert');
     expect(localStorage.getItem('sa7.predictorName')).toBeNull();
+  });
+});
+
+describe('the name on the exact score\'s path alone (the owner, 15:23)', () => {
+  it('none before a path; the score shows it, who wins hides it; who wins sends without one, even with none kept', async () => {
+    localStorage.clear();
+    looked = () =>
+      look(
+        round({
+          tiers: [
+            { roundId: 4, kind: 'score', winners: 1, perWinner: 1, state: 'open', verdict: null, cards: [] },
+            { roundId: 5, kind: 'outcome', winners: 3, perWinner: 1, state: 'open', verdict: null, cards: [] },
+          ],
+        }),
+      );
+    openHome();
+    fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: /توقّع واربح/ }));
+    const sheet = within(await screen.findByRole('dialog'));
+    expect(sheet.queryByRole('textbox', { name: 'اسمك' })).toBeNull();
+    fireEvent.click(sheet.getByRole('button', { name: /^النتيجة بالضبط/ }));
+    expect(sheet.getByRole('textbox', { name: 'اسمك' })).toBeTruthy();
+    expect((sheet.getByRole('button', { name: 'أرسل توقعي' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(sheet.getByRole('button', { name: /^الفائز أو التعادل/ }));
+    expect(sheet.queryByRole('textbox', { name: 'اسمك' })).toBeNull();
+    expect(sheet.queryByText(/يظهر اسمك/)).toBeNull();
+    fireEvent.click(sheet.getByRole('radio', { name: 'تعادل' }));
+    const send = sheet.getByRole('button', { name: 'أرسل توقعي' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'draw' }));
+    // nothing kept: no name was given
+    expect(localStorage.getItem('sa7.predictorName')).toBeNull();
+  });
+
+  it('a match of who wins alone: no name at all', async () => {
+    localStorage.clear();
+    looked = () => look(round({ kind: 'outcome', winners: 1 }));
+    openHome();
+    fireEvent.click(await (await line('الهلال ضد النصر')).findByRole('button', { name: /توقّع واربح/ }));
+    const sheet = within(await screen.findByRole('dialog'));
+    expect(sheet.queryByRole('textbox', { name: 'اسمك' })).toBeNull();
+    fireEvent.click(sheet.getByRole('radio', { name: 'فوز الهلال' }));
+    fireEvent.click(sheet.getByRole('button', { name: 'أرسل توقعي' }));
+    await waitFor(() => expect(posts()[0]?.body).toEqual({ deviceId: readDevice().id, roundId: 4, outcome: 'home' }));
   });
 });

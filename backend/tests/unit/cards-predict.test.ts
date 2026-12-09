@@ -1124,6 +1124,25 @@ describe('T134: the predictor\'s name, and the score\'s winners named on the hom
     expect(cleanName('\u202Bسا\u0000مي\u2029\tنور ')).toBe('سا مي نور');
   });
 
+  it('who wins needs no name (the owner, 15:23): sent without one, or switched to from the score; the score\'s path still asks it', () => {
+    fromPool(1, 1, 'score', 1, 'first');
+    pasted('W-1', 1, 'outcome', 'first');
+    expect(predict(db, who(1), { roundId: 1, outcome: 'home' }, T + 1)).toMatchObject({ ok: true, created: true, match: { mine: { kind: 'outcome', name: null } } });
+    expect(row(1)).toEqual({ predictor_name: null, shown_name: null, name_hidden: 0, predicted_at: T + 1 });
+    expect(fails(() => predict(db, who(1), { roundId: 1, home: 1, away: 0 }, T + 2)).details).toEqual({ name: '2 to 40 letters' });
+    named(1, { roundId: 1, home: 1, away: 0 }, 'سامي', T + 3);
+    expect(row(1)).toMatchObject({ predictor_name: 'سامي' });
+    // back to who wins without a name: none kept
+    expect(predict(db, who(1), { roundId: 1, outcome: 'draw' }, T + 4)).toMatchObject({ ok: true, created: false, match: { mine: { kind: 'outcome', name: null } } });
+    expect(row(1)).toEqual({ predictor_name: null, shown_name: null, name_hidden: 0, predicted_at: T + 4 });
+    // a match of who wins alone
+    match(4, 'fd-4', KICK, 'الفيحاء', 'الرائد');
+    pasted('W-9', 4, 'outcome');
+    expect(predict(db, who(2), { roundId: 3, outcome: 'away' }, T)).toMatchObject({ ok: true, created: true });
+    // a name that is sent is checked even here
+    expect(fails(() => predict(db, who(3), { roundId: 3, outcome: 'away', name: 'س' }, T)).details).toHaveProperty('name');
+  });
+
   it('the owner corrects or hides a name; it follows the person across a switch of path; a hidden one stays hidden', () => {
     fromPool(1, 1, 'score', 1, 'first');
     pasted('W-1', 1, 'outcome', 'first');

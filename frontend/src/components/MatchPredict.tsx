@@ -18,8 +18,9 @@
 //
 // T134 (FR-1616; ق-11.106 to ق-11.111) replaces T131's one prediction for both: one path a match.
 // With both prizes, two buttons choose it: the exact score (the goals alone) or who wins (the winner
-// alone); the other path is left when the subscriber switches, until the kickoff. «اسمك» is asked
-// (2 to 40 letters), kept in this browser for the next match (lib/predictorName.ts).
+// alone); the other path is left when the subscriber switches, until the kickoff. «اسمك» is asked on
+// the exact score's path alone (2 to 40 letters; its winners are named on the home page), kept in this
+// browser for the next match (lib/predictorName.ts); who wins shows no name and sends none.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState, type ReactNode } from 'react';
@@ -258,12 +259,11 @@ export function PredictSheet({ match, close }: { match: SubMatch; close: () => v
   const [name, setName] = useState(() => readName() ?? m.mine?.name ?? '');
   const [nameTouched, setNameTouched] = useState(false);
   const ids = { name: useId(), hint: useId() };
-  const ready = nameOk(name) && (path === 'score' || (path === 'outcome' && outcome !== null));
+  const ready = path === 'score' ? nameOk(name) : path === 'outcome' && outcome !== null;
   const send = useMutation({
-    mutationFn: () =>
-      api.post<PredictAnswer>('/api/cards/predict', { deviceId: deviceId(), roundId: m.id, ...(path === 'score' ? { home, away } : { outcome }), name: cleanName(name) }),
+    mutationFn: () => api.post<PredictAnswer>('/api/cards/predict', { deviceId: deviceId(), roundId: m.id, ...(path === 'score' ? { home, away, name: cleanName(name) } : { outcome }) }),
     onSuccess: () => {
-      keepName(name);
+      if (path === 'score') keepName(name);
       void qc.invalidateQueries({ queryKey: PREDICT_KEY });
     },
   });
@@ -355,26 +355,28 @@ export function PredictSheet({ match, close }: { match: SubMatch; close: () => v
               <Stepper team={m.away} value={away} set={setAway} />
             </div>
           )}
-          <div className="space-y-1">
-            <label htmlFor={ids.name} className="block text-sm font-medium">
-              اسمك
-            </label>
-            <input
-              id={ids.name}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onBlur={() => setNameTouched(true)}
-              maxLength={NAME_MAX * 2}
-              autoComplete="nickname"
-              enterKeyHint="done"
-              aria-invalid={nameTouched && !nameOk(name)}
-              aria-describedby={ids.hint}
-              className="w-full rounded-xl border border-line bg-surface-2 px-3 py-2"
-            />
-            <p id={ids.hint} className={`text-xs ${nameTouched && !nameOk(name) ? 'text-danger' : 'text-muted'}`}>
-              {nameTouched && !nameOk(name) ? `اكتب اسمك: من ${NAME_MIN} إلى ${NAME_MAX} حرفاً.` : 'إن فزت بالنتيجة بالضبط يظهر اسمك في الرئيسية.'}
-            </p>
-          </div>
+          {path === 'score' && (
+            <div className="space-y-1">
+              <label htmlFor={ids.name} className="block text-sm font-medium">
+                اسمك
+              </label>
+              <input
+                id={ids.name}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={() => setNameTouched(true)}
+                maxLength={NAME_MAX * 2}
+                autoComplete="nickname"
+                enterKeyHint="done"
+                aria-invalid={nameTouched && !nameOk(name)}
+                aria-describedby={ids.hint}
+                className="w-full rounded-xl border border-line bg-surface-2 px-3 py-2"
+              />
+              <p id={ids.hint} className={`text-xs ${nameTouched && !nameOk(name) ? 'text-danger' : 'text-muted'}`}>
+                {nameTouched && !nameOk(name) ? `اكتب اسمك: من ${NAME_MIN} إلى ${NAME_MAX} حرفاً.` : 'إن فزت بالنتيجة بالضبط يظهر اسمك في الرئيسية.'}
+              </p>
+            </div>
+          )}
           {answer && !answer.ok && (
             <p role="alert" className="text-sm text-danger">
               {REFUSED[answer.reason]}

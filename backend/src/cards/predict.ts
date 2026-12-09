@@ -429,8 +429,8 @@ const pickBody = z
     home: z.number().int().min(0).max(PICK_MAX).optional(),
     away: z.number().int().min(0).max(PICK_MAX).optional(),
     outcome: z.enum(['home', 'draw', 'away']).optional(),
-    /** The predictor's name (ق-11.108). */
-    name: nameSchema,
+    /** The predictor's name (ق-11.108): asked on the exact score's path alone. */
+    name: nameSchema.optional(),
   })
   .strict();
 
@@ -442,7 +442,7 @@ export type PredictAnswer = { ok: true; created: boolean; match: SubMatch } | { 
  * when the pick changed; the name always). `from`: their row in the match's other prize, left for
  * this one: the owner's correction and hiding of the name go with it (ق-11.109).
  */
-function put(db: Db, r: RoundRow, who: Person, pick: { home: number | null; away: number | null; outcome: Outcome; name: string }, nowS: number, from?: PredictionRow): boolean {
+function put(db: Db, r: RoundRow, who: Person, pick: { home: number | null; away: number | null; outcome: Outcome; name: string | null }, nowS: number, from?: PredictionRow): boolean {
   const p = mine(db, r.id, who);
   if (!p) {
     db.prepare(
@@ -466,7 +466,7 @@ function put(db: Db, r: RoundRow, who: Person, pick: { home: number | null; away
 }
 
 /**
- * POST /api/cards/predict: { roundId (any round of the match), home and away, or outcome, name }.
+ * POST /api/cards/predict: { roundId (any round of the match), home, away and name, or outcome (name?) }.
  * One prediction a person a match, on one path (ق-11.106): the score's goals alone go to the score's
  * round, who wins alone to the winner's round, never both; the other path's row, if any, goes (a
  * switch before the kickoff). Until the kickoff by the server's clock.
@@ -486,6 +486,8 @@ export function predict(db: Db, who: Person, raw: unknown, nowS: number): Predic
     // one path: the goals alone, or who wins alone (ق-11.106)
     if (scored && b.outcome !== undefined) throw new AppError('VALIDATION', { details: { body: 'one path: the score (home, away) or who wins (outcome), not both' } });
     if (scored && !score) throw new AppError('VALIDATION', { details: { body: 'this match asks who wins: outcome' } });
+    // the name: on the exact score's path, whose winners are named on the home page; who wins needs none (ق-11.108)
+    if (scored && b.name === undefined) throw new AppError('VALIDATION', { details: { name: `${NAME_MIN} to ${NAME_MAX} letters` } });
     if (!scored && (b.outcome === undefined || !winner)) throw new AppError('VALIDATION', { details: { body: winner ? 'who wins: outcome' : 'this match asks for the score: home and away' } });
     // the prizes of a match share its kickoff (refreshRounds): one state for all
     if (stateOf(tiers[0] as RoundRow, nowS) !== 'open') return { ok: false, reason: 'locked', match: subMatch(db, tiers, who, nowS) };
@@ -494,7 +496,7 @@ export function predict(db: Db, who: Person, raw: unknown, nowS: number): Predic
     const left = other ? mine(db, other.id, who) : undefined;
     if (left) db.prepare('DELETE FROM predictions WHERE id = ?').run(left.id);
     const pick = scored ? { home: b.home as number, away: b.away as number, outcome: outcomeOf(b.home as number, b.away as number) } : { home: null, away: null, outcome: b.outcome as Outcome };
-    const created = put(db, to, who, { ...pick, name: b.name }, nowS, left) && !left;
+    const created = put(db, to, who, { ...pick, name: b.name ?? null }, nowS, left) && !left;
     return { ok: true, created, match: subMatch(db, tiers, who, nowS) };
   });
 }

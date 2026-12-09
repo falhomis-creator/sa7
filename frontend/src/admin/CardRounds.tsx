@@ -17,7 +17,8 @@
 //
 // T134 (FR-1616; ق-11.106 to ق-11.111): one path a subscriber a match, so each prize's preview and
 // draw count its own predictions alone. The predictor's name: next to each prediction (a prize's
-// list, opened on demand) and each winner, corrected or hidden by the owner (NameCell). The exact
+// list, opened on demand) and each winner, corrected or hidden by the owner (NameCell); asked on the
+// exact score's path alone, so who wins shows no name column unless a prediction has one. The exact
 // score's winners are named on the home page for cards.predict.winners_hours after the result (set
 // in PredictCard), and per match after it: other hours, or hidden now (WinnersShown).
 
@@ -911,9 +912,13 @@ function PredictionsList({ round: r, now }: { round: RoundAdmin; now: number }) 
     staleTime: 0,
   });
   if (r.predictions === 0) return null;
+  // the name is the exact score's (who wins asks none): its column there, or where a prediction has one
+  const named = r.kind === 'score' || (q.data?.items.some((p) => p.name !== null || p.shownName !== null) ?? false);
   return (
     <details onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)} className="text-sm">
-      <summary className="cursor-pointer text-accent">التوقعات وأسماء أصحابها ({count(r.predictions)})</summary>
+      <summary className="cursor-pointer text-accent">
+        {r.kind === 'score' ? 'التوقعات وأسماء أصحابها' : 'التوقعات'} ({count(r.predictions)})
+      </summary>
       {q.isPending && open && <p className="py-2 text-muted">يُحمَّل…</p>}
       {q.isError && <Problem>{said(q.error, 'تعذّر التحميل، حاول مرة أخرى.')}</Problem>}
       {q.data && (
@@ -922,7 +927,7 @@ function PredictionsList({ round: r, now }: { round: RoundAdmin; now: number }) 
             <caption className="sr-only">توقعات {KIND[r.kind]}</caption>
             <thead className="text-xs text-muted">
               <tr>
-                <th className="py-1 text-start font-normal">الاسم</th>
+                {named && <th className="py-1 text-start font-normal">الاسم</th>}
                 <th className="py-1 text-start font-normal">التوقع</th>
                 <th className="py-1 text-start font-normal">وقته</th>
                 <th className="py-1 text-start font-normal">العنوان والجهاز</th>
@@ -931,9 +936,11 @@ function PredictionsList({ round: r, now }: { round: RoundAdmin; now: number }) 
             <tbody>
               {q.data.items.map((p) => (
                 <tr key={p.predictionId} className="border-t border-line align-top">
-                  <td className="py-1.5">
-                    <NameCell key={`${p.name}-${p.shownName}-${p.hidden}`} v={p} />
-                  </td>
+                  {named && (
+                    <td className="py-1.5">
+                      <NameCell key={`${p.name}-${p.shownName}-${p.hidden}`} v={p} />
+                    </td>
+                  )}
                   <td className="py-1.5">
                     {pickWords(r, p.pick)}
                     {p.won && <span className="ms-1 text-ok">· فاز</span>}
@@ -997,13 +1004,14 @@ function WinnersShown({ round: r, now }: { round: RoundAdmin; now: number }) {
 
 function Winners({ round: r, now }: { round: RoundAdmin; now: number }) {
   if (r.winnersList.length === 0) return <p className="text-sm text-muted">لم يفز أحد بهذه الجائزة.</p>;
+  const named = r.kind === 'score' || r.winnersList.some((w) => w.name !== null || w.shownName !== null);
   return (
     <div className="relative overflow-x-auto">
       <table className="w-full min-w-[38rem] text-sm">
         <caption className="sr-only">الفائزون بكروت {KIND[r.kind]}</caption>
         <thead className="text-xs text-muted">
           <tr>
-            <th className="py-1 text-start font-normal">الاسم</th>
+            {named && <th className="py-1 text-start font-normal">الاسم</th>}
             <th className="py-1 text-start font-normal">{r.perWinner > 1 ? 'الكروت' : 'الكرت'}</th>
             <th className="py-1 text-start font-normal">التوقع</th>
             <th className="py-1 text-start font-normal">العنوان والجهاز</th>
@@ -1013,9 +1021,11 @@ function Winners({ round: r, now }: { round: RoundAdmin; now: number }) {
         <tbody>
           {r.winnersList.map((w) => (
             <tr key={w.codes[0]} className="border-t border-line align-top">
-              <td className="py-1.5">
-                <NameCell key={`${w.name}-${w.shownName}-${w.hidden}`} v={w} />
-              </td>
+              {named && (
+                <td className="py-1.5">
+                  <NameCell key={`${w.name}-${w.shownName}-${w.hidden}`} v={w} />
+                </td>
+              )}
               <td className="py-1.5">
                 {/* every card of the winner, the first first (T132) */}
                 <ul className="space-y-1">

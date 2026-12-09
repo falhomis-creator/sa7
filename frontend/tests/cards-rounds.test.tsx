@@ -727,6 +727,43 @@ describe('T134: names and the winners on the home page (ق-11.108 to ق-11.111)'
     await waitFor(() => expect(sent('PUT', '/api/admin/cards/predictions/5')[3]?.body).toEqual({ hidden: false }));
   });
 
+  it('who wins: no name column unless a prediction has one; the score\'s always', async () => {
+    const w = (id: number, name: string | null) => ({ ...v(id, name), codes: [`5900000${id}`], ip: '10.9.4.3', device: 'android', pick: { home: null, away: null, outcome: 'home' as const }, predictedAt: iso(S - 400) });
+    list = {
+      ...list,
+      rounds: pair(
+        1,
+        { state: 'settled', result: { home: 2, away: 1 }, cards: { held: 0, given: 0, leftover: 0 }, winnersList: [], predictions: 1 },
+        { winnersList: [w(1, null)], cards: { held: 0, given: 1, leftover: 0 }, predictions: 1 },
+      ),
+    };
+    predictionsOf = { 2: [p(9, null, { pick: { home: null, away: null, outcome: 'home' }, won: true })], 1: [p(8, null)] };
+    await open();
+    const a = within(await article());
+    const outcome = within(a.getByRole('region', { name: 'الفائز أو التعادل' }));
+    const winners = within(outcome.getByRole('table', { name: 'الفائزون بكروت الفائز أو التعادل' }));
+    expect(winners.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['الكرت', 'التوقع', 'العنوان والجهاز', 'وقته']);
+    expect(winners.queryByRole('button', { name: 'عدّل الاسم' })).toBeNull();
+    const details = outcome.getByText('التوقعات (1)').closest('details') as HTMLDetailsElement;
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    const list2 = within(await outcome.findByRole('table', { name: 'توقعات الفائز أو التعادل' }));
+    expect(list2.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['التوقع', 'وقته', 'العنوان والجهاز']);
+    // the score's prize: its list with names, even without one
+    const score = within(a.getByRole('region', { name: 'النتيجة بالضبط' }));
+    const d2 = score.getByText('التوقعات وأسماء أصحابها (1)').closest('details') as HTMLDetailsElement;
+    d2.open = true;
+    fireEvent(d2, new Event('toggle'));
+    const list1 = within(await score.findByRole('table', { name: 'توقعات النتيجة بالضبط' }));
+    expect(list1.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['الاسم', 'التوقع', 'وقته', 'العنوان والجهاز']);
+    cleanup();
+    // who wins with a name (made before this rule): its column
+    list = { ...list, rounds: list.rounds.map((r) => (r.kind === 'outcome' ? { ...r, winnersList: [w(1, 'سالم')] } : r)) };
+    await open();
+    const o2 = within(within(await article()).getByRole('region', { name: 'الفائز أو التعادل' }));
+    expect(within(o2.getByRole('table', { name: 'الفائزون بكروت الفائز أو التعادل' })).getAllByRole('columnheader')[0]?.textContent).toBe('الاسم');
+  });
+
   it('the exact score\'s settled prize: until when its winners are named; other hours; hidden now; nothing for who wins', async () => {
     // two hours before the panel's clock (12:00, 7 December)
     const closed = Math.floor(Date.parse('2026-12-07T10:00:00Z') / 1000);
