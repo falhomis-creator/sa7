@@ -124,6 +124,68 @@ describe('signing in', () => {
     expect(screen.getByText('fares')).toBeTruthy();
   });
 
+  /** The server's answers to /me take this long from now on, as over the network (the form had time to go). */
+  const slowMe = (ms: number) => {
+    const fast = fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/admin/me') await new Promise((r) => setTimeout(r, ms));
+        return fast(url, init);
+      }),
+    );
+  };
+
+  it('what is being typed stays: no asking /me again while signed out, and no new form (the 401 loop, 2026-12-09)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      slowMe(300);
+      renderAt('/admin');
+      const name = (await screen.findByLabelText('اسم المستخدم')) as HTMLInputElement;
+      const asked = calls.filter((c) => c.url === '/api/admin/me').length;
+      fireEvent.change(name, { target: { value: 'far' } });
+      fireEvent.change(screen.getByLabelText('كلمة المرور'), { target: { value: 'half a pass' } });
+      // more than the panel's 10 seconds of asking, with the server still saying 401
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(25_000);
+      });
+      // the same form, its text kept
+      expect(screen.getByLabelText('اسم المستخدم')).toBe(name);
+      expect(name.value).toBe('far');
+      expect((screen.getByLabelText('كلمة المرور') as HTMLInputElement).value).toBe('half a pass');
+      expect(calls.filter((c) => c.url === '/api/admin/me')).toHaveLength(asked);
+      // the network back after a cut: still nothing asked, nothing cleared
+      await act(async () => {
+        window.dispatchEvent(new Event('offline'));
+        window.dispatchEvent(new Event('online'));
+        window.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(calls.filter((c) => c.url === '/api/admin/me')).toHaveLength(asked);
+      expect(name.value).toBe('far');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a 401 of /me asked while the form is on screen (another page of the panel ended its session) keeps the form and its text', async () => {
+    renderAt('/admin');
+    const name = (await screen.findByLabelText('اسم المستخدم')) as HTMLInputElement;
+    fireEvent.change(name, { target: { value: 'fares' } });
+    slowMe(200);
+    await act(async () => {
+      await expect(adminApi.get('/api/admin/settings')).rejects.toBeInstanceOf(ApiError);
+    });
+    // while /me is asked again, and after its 401
+    await new Promise((r) => setTimeout(r, 100));
+    expect(screen.getByLabelText('اسم المستخدم')).toBe(name);
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/admin/me')).toHaveLength(2));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(screen.getByLabelText('اسم المستخدم')).toBe(name);
+    expect(name.value).toBe('fares');
+  });
+
   it('a wrong password: the message, the name kept, the password cleared', async () => {
     server = (c) => (c.url === '/api/admin/login' ? err(401, 'BAD_CREDENTIALS', 'اسم المستخدم أو كلمة المرور غير صحيحة.') : err(401, 'UNAUTHORIZED'));
     renderAt('/admin');

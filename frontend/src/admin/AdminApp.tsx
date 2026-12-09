@@ -7,6 +7,10 @@
 //                              the statistics (T113, decision ن7), with what waits above them
 // T097: the alerts (Alerts.tsx) are asked again every 10 seconds.
 // Any admin call that answers 401 later (the session ended) brings the sign-in page back.
+// 2026-12-09 (the owner's report): signed out is an answer, not an error. /me's 401 is kept as
+// `null`, so asking again never takes the sign-in page off the screen (a query with no answer goes
+// back to "pending" when asked again: the spinner, then a new form with its fields empty); and while
+// signed out nothing asks /me again on its own (no 10 seconds, no reconnect): signing in does.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, type ReactNode } from 'react';
@@ -49,17 +53,32 @@ const BUILT: Record<string, (me: AdminMe) => ReactNode> = {
 
 const TITLE = 'لوحة الإدارة - استراحة نت صح';
 
+/** GET /api/admin/me: who is signed in, or null when nobody is (its 401). */
+async function readMe(): Promise<AdminMe | null> {
+  try {
+    return await adminApi.get<AdminMe>(ME_PATH);
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'UNAUTHORIZED') return null;
+    throw e;
+  }
+}
+
+/** Signed in: /me is asked again on its own; signed out (null), never on its own. */
+const signedIn = (q: { state: { data: AdminMe | null | undefined } }): boolean => q.state.data !== null;
+
 export default function AdminApp() {
   const qc = useQueryClient();
   const me = useQuery({
     queryKey: ME_KEY,
-    queryFn: () => adminApi.get<AdminMe>(ME_PATH),
+    queryFn: readMe,
     retry: false,
     staleTime: 5_000,
     // the alert counters (T097, SC-011: within 10 seconds), in a background tab too; a 401 here
-    // also notices an ended session
-    refetchInterval: ME_EVERY_MS,
+    // also notices an ended session. Not while the sign-in page shows.
+    refetchInterval: (q) => (signedIn(q) ? ME_EVERY_MS : false),
     refetchIntervalInBackground: true,
+    refetchOnReconnect: signedIn,
+    refetchOnWindowFocus: false,
   });
 
   useEffect(() => {
@@ -86,9 +105,10 @@ export default function AdminApp() {
   );
 
   if (me.isPending) return <Spinner />;
+  // signed out: the same form stays while /me is asked again (its answer is kept until the new one)
+  if (me.data === null) return <Login />;
   if (me.isError) {
     const e = me.error;
-    if (e instanceof ApiError && e.code === 'UNAUTHORIZED') return <Login />;
     if (e instanceof ApiError && e.code === 'FORBIDDEN') return <FromServerOnly />;
     return (
       <main className="px-4 py-10">
