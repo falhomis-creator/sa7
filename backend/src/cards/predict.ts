@@ -25,6 +25,12 @@
 // of cards (per_winner, 1 to 10), together. A pool holds winners × per_winner of its cards; pasted
 // cards are that many (their count a whole number of winners). A winner's cards are one row each in
 // the winners' log: the first is the prediction's (win_id), the others name it (lead_id).
+//
+// T134 ("018_predict_paths_names"; ق-11.106 to ق-11.111): one path a person a match: the exact
+// score (goals alone) or who wins (the winner alone), one row in that prize's round, never both;
+// switched freely before the kickoff. Each prize draws among its own path only. The person gives a
+// name (2 to 40 letters); the owner may correct or hide it; the score's winners are named on the
+// home page until winners_visible_until (cards.predict.winners_hours after the result).
 
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
@@ -65,6 +71,14 @@ export const CLOSED_SHOWN = 60;
 /** The owner's texts: the general one (cards.predict.note) and a match's own (ق-11.93). */
 export const NOTE_MAX = 300;
 export const DEFAULT_NOTE = 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!';
+/** The predictor's name, in letters after it is cleaned (ق-11.108). */
+export const NAME_MIN = 2;
+export const NAME_MAX = 40;
+/** How long the score's winners are named on the home page, by default and at most (ق-11.110). */
+export const WINNERS_HOURS_DEFAULT = 24;
+export const WINNERS_HOURS_MAX = 720;
+/** The owner's list of a round's predictions, at most. */
+export const PREDICTIONS_LISTED = 2_000;
 
 const DAY_S = 86_400;
 const iso = (s: number): string => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
@@ -77,6 +91,29 @@ function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
   if (!r.success) throw new AppError('VALIDATION', { details: Object.fromEntries(r.error.issues.map((i) => [i.path.join('.') || 'body', i.message])) });
   return r.data;
 }
+
+/**
+ * A name as it is kept (ق-11.108): one form of each letter, without control and invisible format
+ * characters (a right-to-left override would turn what follows it around), the spaces made one and
+ * trimmed. Its length is counted in letters, as SQLite counts it.
+ */
+export function cleanName(raw: string): string {
+  return raw
+    .normalize('NFC')
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+const nameOk = (name: string): boolean => [...name].length >= NAME_MIN && [...name].length <= NAME_MAX;
+const nameSchema = z
+  .string()
+  .max(NAME_MAX * 8)
+  .transform(cleanName)
+  .refine(nameOk, `${NAME_MIN} to ${NAME_MAX} letters`);
+
+/** cards.predict.winners_hours: the hours the score's winners are named, from the result. */
+export const readWinnersHours = (db: Db): number =>
+  readSetting(db, 'cards.predict.winners_hours', WINNERS_HOURS_DEFAULT, (v): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= WINNERS_HOURS_MAX);
 
 // ------------------------------------------------------------------ the switch
 export const readPredictEnabled = (db: Db): boolean => readSetting(db, 'cards.predict.enabled', false, isBool);
@@ -118,6 +155,8 @@ interface RoundRow {
   draw: DrawMode;
   note: string | null;
   per_winner: number;
+  /** The score's winners are named on the home page until then (ق-11.110); null: not settled, or not the score's. */
+  winners_visible_until: number | null;
 }
 
 interface MatchRow {
@@ -209,6 +248,9 @@ interface PredictionRow {
   outcome: Outcome;
   predicted_at: number;
   win_id: number | null;
+  predictor_name: string | null;
+  shown_name: string | null;
+  name_hidden: number;
 }
 
 /** This person's prediction in the round: the repeat rule's idea of a person (cards.repeat_by), their own device's first. */
@@ -219,7 +261,7 @@ function mine(db: Db, roundId: number, who: Person): PredictionRow | undefined {
   return db.prepare(`SELECT * FROM predictions WHERE round_id = ? AND ${person} ORDER BY (device_id IS ?) DESC, id LIMIT 1`).get(roundId, ...args, who.deviceId) as PredictionRow | undefined;
 }
 
-/** Two predictions are one person's by the repeat rule (cards.repeat_by), as `mine` finds them: one card a person a match (ق-11.91). */
+/** Two predictions are one person's by the repeat rule (cards.repeat_by), as `mine` finds them: one prize a person a match (ق-11.91). With one path a person (ق-11.106) a guard: two devices on one address become one person when the rule turns to `either`. */
 const samePerson = (mode: 'either' | 'device', a: Pick<PredictionRow, 'ip' | 'device_id'>, b: Pick<PredictionRow, 'ip' | 'device_id'>): boolean =>
   (a.device_id !== null && a.device_id === b.device_id) || ((mode === 'either' || (a.device_id === null && b.device_id === null)) && a.ip === b.ip);
 
@@ -228,11 +270,16 @@ const right = (r: Pick<RoundRow, 'kind' | 'home_score' | 'away_score'>, p: Pick<
 
 // ------------------------------------------------------------------ the subscriber
 export interface PickView {
-  /** The score, when the person gave one (the bigger prize); null: who wins alone. */
+  /** The path (ق-11.106): the exact score, or who wins. */
+  kind: PredictKind;
+  /** The score, on the score's path; null on who wins. */
   home: number | null;
   away: number | null;
+  /** Who wins: the one chosen, or the one the score makes. */
   outcome: Outcome;
   at: string;
+  /** The name this person gave (ق-11.108); null for a prediction made before names. */
+  name: string | null;
 }
 
 /** One prize of the match as the subscriber sees it: its kind and how many cards, never how they are drawn (ق-11.99). */
@@ -268,6 +315,8 @@ export interface SubMatch {
   result: { home: number; away: number } | null;
   /** The score's prize first. */
   tiers: SubTier[];
+  /** The exact score's winners, by the names shown, while the owner names them (ق-11.110); empty otherwise. */
+  winnerNames: string[];
 }
 
 export type PredictLook = { status: 'hidden' } | { status: 'active'; note: string | null; matches: SubMatch[] };
@@ -300,6 +349,19 @@ function subTier(db: Db, r: RoundRow, p: PredictionRow | undefined, wonOther: bo
 }
 
 /** A match as this person sees it, from its rounds (the score's first; the cancelled ones only when nothing else is left). */
+/** The name the public sees: the owner's correction, or the person's own; none when hidden (ق-11.109). */
+const publicName = (p: Pick<PredictionRow, 'predictor_name' | 'shown_name' | 'name_hidden'>): string | null => (p.name_hidden ? null : (p.shown_name ?? p.predictor_name));
+
+/** The exact score's winners by their public names, while they are named (ق-11.110), in the order they won. */
+function winnerNames(db: Db, rounds: RoundRow[], nowS: number): string[] {
+  // only the score's round has a time (018's CHECK): the settled one with it
+  const r = rounds.find((x) => x.status === 'settled' && x.winners_visible_until !== null);
+  if (!r || r.winners_visible_until === null || nowS >= r.winners_visible_until) return [];
+  return (db.prepare('SELECT predictor_name, shown_name, name_hidden FROM predictions WHERE round_id = ? AND win_id IS NOT NULL ORDER BY win_id').all(r.id) as Pick<PredictionRow, 'predictor_name' | 'shown_name' | 'name_hidden'>[])
+    .map(publicName)
+    .filter((n): n is string => n !== null);
+}
+
 function subMatch(db: Db, rounds: RoundRow[], who: Person, nowS: number): SubMatch {
   const first = rounds[0] as RoundRow;
   const m = matchOf(db, first);
@@ -307,7 +369,9 @@ function subMatch(db: Db, rounds: RoundRow[], who: Person, nowS: number): SubMat
   const scoreAt = rounds.findIndex((r) => r.kind === 'score');
   const scorePick = scoreAt >= 0 ? picks[scoreAt] : undefined;
   const wonScore = Boolean(scorePick?.win_id);
-  const pick = picks.find((p) => p !== undefined);
+  // one path a person (ق-11.106): the row of one prize; the score's first, were there two (a guard)
+  const at = picks.findIndex((p) => p !== undefined);
+  const pick = picks[at];
   const settledOne = rounds.find((r) => r.status === 'settled');
   const states = rounds.map((r) => stateOf(r, nowS));
   return {
@@ -320,10 +384,10 @@ function subMatch(db: Db, rounds: RoundRow[], who: Person, nowS: number): SubMat
     locksInS: Math.max(0, first.kickoff_at - nowS),
     state: states.includes('open') ? 'open' : states.includes('waiting') ? 'waiting' : states.includes('settled') ? 'settled' : 'cancelled',
     note: rounds.find((r) => r.note !== null)?.note ?? null,
-    // the score's row first when there is one: its winner is the one the score makes, and it is the latest (a score changes it)
-    mine: pick ? { home: scorePick?.home ?? null, away: scorePick?.away ?? null, outcome: pick.outcome, at: iso(pick.predicted_at) } : null,
+    mine: pick ? { kind: (rounds[at] as RoundRow).kind, home: pick.home, away: pick.away, outcome: pick.outcome, at: iso(pick.predicted_at), name: pick.predictor_name } : null,
     result: settledOne ? { home: settledOne.home_score as number, away: settledOne.away_score as number } : null,
     tiers: rounds.map((r, i) => subTier(db, r, picks[i], r.kind === 'outcome' && wonScore, who, nowS)),
+    winnerNames: winnerNames(db, rounds, nowS),
   };
 }
 
@@ -345,7 +409,13 @@ function groups(rows: RoundRow[]): RoundRow[][] {
 export function predictLook(db: Db, nowS: number, who: Person): PredictLook {
   if (predictProblem(db)) return { status: 'hidden' };
   refreshRounds(db, nowS);
-  const rows = db.prepare("SELECT * FROM prediction_rounds WHERE status = 'open' OR kickoff_at >= ? ORDER BY kickoff_at, id").all(nowS - SHOWN_AFTER_S) as unknown as RoundRow[];
+  // the last two days, and a match whose winners are still named (ق-11.110) however long ago it was
+  const rows = db
+    .prepare(
+      `SELECT * FROM prediction_rounds WHERE status = 'open' OR kickoff_at >= ?
+        OR (provider, provider_match_id) IN (SELECT provider, provider_match_id FROM prediction_rounds WHERE winners_visible_until > ?) ORDER BY kickoff_at, id`,
+    )
+    .all(nowS - SHOWN_AFTER_S, nowS) as unknown as RoundRow[];
   const matches = groups(rows)
     .map((rs) => subMatch(db, rs, who, nowS))
     // a match cancelled before this person predicted is not theirs to see (as before T131)
@@ -359,26 +429,35 @@ const pickBody = z
     home: z.number().int().min(0).max(PICK_MAX).optional(),
     away: z.number().int().min(0).max(PICK_MAX).optional(),
     outcome: z.enum(['home', 'draw', 'away']).optional(),
+    /** The predictor's name (ق-11.108). */
+    name: nameSchema,
   })
   .strict();
 
 export type PredictRefusal = 'closed' | 'locked' | 'gone';
 export type PredictAnswer = { ok: true; created: boolean; match: SubMatch } | { ok: false; reason: PredictRefusal; match: SubMatch | null };
 
-/** Writes the person's pick in one round: a new row, or the old one changed (its time the change's when the pick changed). */
-function put(db: Db, r: RoundRow, who: Person, pick: { home: number | null; away: number | null; outcome: Outcome }, nowS: number): boolean {
+/**
+ * Writes the person's pick in one round: a new row, or the old one changed (its time the change's
+ * when the pick changed; the name always). `from`: their row in the match's other prize, left for
+ * this one: the owner's correction and hiding of the name go with it (ق-11.109).
+ */
+function put(db: Db, r: RoundRow, who: Person, pick: { home: number | null; away: number | null; outcome: Outcome; name: string }, nowS: number, from?: PredictionRow): boolean {
   const p = mine(db, r.id, who);
   if (!p) {
-    db.prepare('INSERT INTO predictions (round_id, ip, device_id, device, home, away, outcome, predicted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, who.ip, who.deviceId, who.device, pick.home, pick.away, pick.outcome, nowS);
+    db.prepare(
+      'INSERT INTO predictions (round_id, ip, device_id, device, home, away, outcome, predicted_at, predictor_name, shown_name, name_hidden) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(r.id, who.ip, who.deviceId, who.device, pick.home, pick.away, pick.outcome, nowS, pick.name, from?.shown_name ?? null, from?.name_hidden ?? 0);
     return true;
   }
   const changed = p.home !== pick.home || p.away !== pick.away || p.outcome !== pick.outcome;
   // the same person; a browser that kept no id before gets this one
-  db.prepare('UPDATE predictions SET home = ?, away = ?, outcome = ?, predicted_at = ?, device_id = COALESCE(device_id, ?), device = ? WHERE id = ?').run(
+  db.prepare('UPDATE predictions SET home = ?, away = ?, outcome = ?, predicted_at = ?, predictor_name = ?, device_id = COALESCE(device_id, ?), device = ? WHERE id = ?').run(
     pick.home,
     pick.away,
     pick.outcome,
     changed ? nowS : p.predicted_at,
+    pick.name,
     p.device_id === null && who.deviceId !== null && !db.prepare('SELECT 1 FROM predictions WHERE round_id = ? AND device_id = ?').get(r.id, who.deviceId) ? who.deviceId : null,
     who.device,
     p.id,
@@ -387,10 +466,10 @@ function put(db: Db, r: RoundRow, who: Person, pick: { home: number | null; away
 }
 
 /**
- * POST /api/cards/predict: { roundId (any round of the match), outcome?, home?, away? }. One
- * prediction a person a match (ق-11.90): the score, when given, makes the winner (an outcome sent
- * with it must agree) and goes to the score's round, the winner to the winner's round; who wins
- * alone takes the person out of the score's round. Until the kickoff by the server's clock.
+ * POST /api/cards/predict: { roundId (any round of the match), home and away, or outcome, name }.
+ * One prediction a person a match, on one path (ق-11.106): the score's goals alone go to the score's
+ * round, who wins alone to the winner's round, never both; the other path's row, if any, goes (a
+ * switch before the kickoff). Until the kickoff by the server's clock.
  */
 export function predict(db: Db, who: Person, raw: unknown, nowS: number): PredictAnswer {
   const b = parse(pickBody, raw);
@@ -404,21 +483,18 @@ export function predict(db: Db, who: Person, raw: unknown, nowS: number): Predic
     const winner = tiers.find((r) => r.kind === 'outcome');
     const scored = b.home !== undefined || b.away !== undefined;
     if (scored && (b.home === undefined || b.away === undefined)) throw new AppError('VALIDATION', { details: { body: 'the score: home and away' } });
+    // one path: the goals alone, or who wins alone (ق-11.106)
+    if (scored && b.outcome !== undefined) throw new AppError('VALIDATION', { details: { body: 'one path: the score (home, away) or who wins (outcome), not both' } });
     if (scored && !score) throw new AppError('VALIDATION', { details: { body: 'this match asks who wins: outcome' } });
     if (!scored && (b.outcome === undefined || !winner)) throw new AppError('VALIDATION', { details: { body: winner ? 'who wins: outcome' : 'this match asks for the score: home and away' } });
-    const outcome = scored ? outcomeOf(b.home as number, b.away as number) : (b.outcome as Outcome);
-    if (scored && b.outcome !== undefined && b.outcome !== outcome) throw new AppError('VALIDATION', { details: { outcome: 'the score makes another winner' } });
     // the prizes of a match share its kickoff (refreshRounds): one state for all
     if (stateOf(tiers[0] as RoundRow, nowS) !== 'open') return { ok: false, reason: 'locked', match: subMatch(db, tiers, who, nowS) };
 
-    let created = true;
-    if (score) {
-      const p = mine(db, score.id, who);
-      if (p) created = false;
-      if (scored) put(db, score, who, { home: b.home as number, away: b.away as number, outcome }, nowS);
-      else if (p) db.prepare('DELETE FROM predictions WHERE id = ?').run(p.id);
-    }
-    if (winner && !put(db, winner, who, { home: null, away: null, outcome }, nowS)) created = false;
+    const [to, other] = scored ? [score as RoundRow, winner] : [winner as RoundRow, score];
+    const left = other ? mine(db, other.id, who) : undefined;
+    if (left) db.prepare('DELETE FROM predictions WHERE id = ?').run(left.id);
+    const pick = scored ? { home: b.home as number, away: b.away as number, outcome: outcomeOf(b.home as number, b.away as number) } : { home: null, away: null, outcome: b.outcome as Outcome };
+    const created = put(db, to, who, { ...pick, name: b.name }, nowS, left) && !left;
     return { ok: true, created, match: subMatch(db, tiers, who, nowS) };
   });
 }
@@ -435,7 +511,19 @@ export interface UpcomingMatch {
   rounds: { score: number | null; outcome: number | null };
 }
 
-export interface RoundWinner {
+/** A prediction's name as the owner sees it (ق-11.108, ق-11.109). */
+export interface NameView {
+  /** The prediction's id, for correcting or hiding its name. */
+  predictionId: number;
+  /** What the person wrote; null for a prediction made before names. */
+  name: string | null;
+  /** The owner's correction, shown instead. */
+  shownName: string | null;
+  /** Hidden from the home page by the owner. */
+  hidden: boolean;
+}
+
+export interface RoundWinner extends NameView {
   /** The winner's cards, the first first (ق-11.100). */
   codes: string[];
   ip: string;
@@ -479,6 +567,8 @@ export interface RoundAdmin {
   closedBy: string | null;
   cancelReason: CancelReason | null;
   winnersList: RoundWinner[];
+  /** The exact score's settled prize: its winners are named on the home page until then (ق-11.110); null otherwise. */
+  winnersUntil: string | null;
   createdAt: string;
   createdBy: string | null;
 }
@@ -521,11 +611,12 @@ function roundAdmin(db: Db, r: RoundRow, nowS: number): RoundAdmin {
         ? (
             db
               .prepare(
-                `SELECT p.win_id, w.ip, w.device, p.home, p.away, p.outcome, p.predicted_at FROM predictions p JOIN card_wins w ON w.id = p.win_id
+                `SELECT p.id, p.win_id, w.ip, w.device, p.home, p.away, p.outcome, p.predicted_at, p.predictor_name, p.shown_name, p.name_hidden FROM predictions p JOIN card_wins w ON w.id = p.win_id
                   WHERE p.round_id = ? ORDER BY p.predicted_at, p.id`,
               )
-              .all(r.id) as { win_id: number; ip: string; device: string; home: number | null; away: number | null; outcome: Outcome; predicted_at: number }[]
+              .all(r.id) as unknown as (PredictionRow & { win_id: number })[]
           ).map((x) => ({
+            ...nameView(x),
             codes: winsOf(db, x.win_id).map((w) => w.code),
             ip: x.ip,
             device: x.device,
@@ -533,10 +624,18 @@ function roundAdmin(db: Db, r: RoundRow, nowS: number): RoundAdmin {
             predictedAt: iso(x.predicted_at),
           }))
         : [],
+    winnersUntil: r.winners_visible_until === null ? null : iso(r.winners_visible_until),
     createdAt: iso(r.created_at),
     createdBy: r.created_by,
   };
 }
+
+const nameView = (p: Pick<PredictionRow, 'id' | 'predictor_name' | 'shown_name' | 'name_hidden'>): NameView => ({
+  predictionId: p.id,
+  name: p.predictor_name,
+  shownName: p.shown_name,
+  hidden: p.name_hidden === 1,
+});
 
 /** GET /api/admin/cards/rounds: the open rounds and the last closed ones, and the matches that can be opened. */
 export function roundsAdmin(db: Db, nowS: number): { rounds: RoundAdmin[]; upcoming: UpcomingMatch[] } {
@@ -571,6 +670,8 @@ export interface PredictAdmin {
   problem: 'system_off' | 'off' | null;
   open: number;
   waiting: number;
+  /** T134: the hours the exact score's winners are named on the home page, from the result (ق-11.110). */
+  winnersHours: number;
 }
 
 export function predictAdmin(db: Db, nowS: number): PredictAdmin {
@@ -583,6 +684,7 @@ export function predictAdmin(db: Db, nowS: number): PredictAdmin {
     // matches, not rounds: a match with both prizes is one (ق-11.89)
     open: n("SELECT COUNT(DISTINCT provider || ' ' || provider_match_id) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at > ?"),
     waiting: n("SELECT COUNT(DISTINCT provider || ' ' || provider_match_id) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at <= ?"),
+    winnersHours: readWinnersHours(db),
   };
 }
 
@@ -688,8 +790,8 @@ export interface CreateAnswer {
  * may be opened too (ق-11.89). Its cards are held from a pool at once (ق-11.20), or pasted for it
  * alone (ق-11.19): winners × perWinner of them, held from the pool; pasted, perWinner new cards a
  * winner (ق-11.101, ق-11.102). Drawn by lottery unless the owner says
- * otherwise (ق-11.85). A round of who wins opened next to the score's takes the predictions already
- * made there, each with the winner its score makes and its time (ق-11.90); it takes the match's text.
+ * otherwise (ق-11.85). A round opened next to the other prize takes the match's text; the
+ * predictions already made stay on their path (ق-11.106: no longer copied into who wins).
  * `commit: false` only looks. A match not started and not postponed; one round for a match.
  */
 export function createRound(db: Db, raw: unknown, nowS: number, admin: string | null): CreateAnswer {
@@ -731,12 +833,6 @@ export function createRound(db: Db, raw: unknown, nowS: number, admin: string | 
       .get(m.provider, m.provider_match_id, n.competition, n.home, n.away, m.kickoff_at, b.kind, fromPool ? (b.poolId as number) : null, winners, nowS, admin, b.draw, pair?.note ?? null, b.perWinner) as unknown as RoundRow;
     if (fromPool) reserve(db, r.id, b.poolId as number, winners * b.perWinner);
     else addOwn(db, r, fresh, look as PastedLook, nowS, admin);
-    // the score's predictions already made enter who wins with the winner they make (ق-11.90)
-    if (b.kind === 'outcome' && pair?.kind === 'score')
-      db.prepare(
-        `INSERT INTO predictions (round_id, ip, device_id, device, home, away, outcome, predicted_at)
-         SELECT ?, ip, device_id, device, NULL, NULL, outcome, predicted_at FROM predictions WHERE round_id = ? ORDER BY id`,
-      ).run(r.id, pair.id);
     return { committed: true, look, round: roundAdmin(db, r, nowS) };
   });
 }
@@ -749,9 +845,17 @@ const changeBody = z
     draw: z.enum(['lottery', 'first']).optional(),
     /** The match's text; null or empty: none (ق-11.93). */
     note: z.string().max(NOTE_MAX * 4).nullable().optional(),
+    /** The exact score's settled prize: its winners named this many hours from the result (ق-11.110). */
+    winnersHours: z.number().int().min(0).max(WINNERS_HOURS_MAX).optional(),
+    /** The exact score's settled prize: its winners no longer named, from now. */
+    hideWinners: z.literal(true).optional(),
   })
   .strict()
-  .refine((b) => b.kind !== undefined || b.winners !== undefined || b.perWinner !== undefined || b.draw !== undefined || b.note !== undefined, { message: 'nothing to change' });
+  .refine(
+    (b) => b.kind !== undefined || b.winners !== undefined || b.perWinner !== undefined || b.draw !== undefined || b.note !== undefined || b.winnersHours !== undefined || b.hideWinners !== undefined,
+    { message: 'nothing to change' },
+  )
+  .refine((b) => b.winnersHours === undefined || b.hideWinners === undefined, { message: 'winnersHours or hideWinners, not both' });
 
 /** The match's text as the registry keeps texts: trimmed, one form of each letter; null when empty. */
 function noteText(raw: string | null): string | null {
@@ -764,7 +868,9 @@ function noteText(raw: string | null): string | null {
  * PUT /api/admin/cards/rounds/{id}. The match's text, at any time (ق-11.93), on all its rounds.
  * The rest before the kickoff: the kind and the draw while nobody predicted (ق-11.87); the
  * winners of a pool's round; the cards each winner takes (ق-11.101: the pool holds the difference,
- * or takes it back; a match's own cards make whole winners again, ق-11.102).
+ * or takes it back; a match's own cards make whole winners again, ق-11.102). After the result, the
+ * exact score's winners named on the home page: for so many hours from the result, or no longer
+ * from now (ق-11.110).
  */
 export function changeRound(db: Db, id: number, raw: unknown, nowS: number): RoundAdmin {
   const b = parse(changeBody, raw);
@@ -772,6 +878,12 @@ export function changeRound(db: Db, id: number, raw: unknown, nowS: number): Rou
   return db.tx(() => {
     const r = getRound(db, id);
     if (b.note !== undefined) db.prepare('UPDATE prediction_rounds SET note = ? WHERE provider = ? AND provider_match_id = ?').run(noteText(b.note), r.provider, r.provider_match_id);
+    if (b.winnersHours !== undefined || b.hideWinners !== undefined) {
+      if (r.kind !== 'score' || r.status !== 'settled') throw new AppError('CONFLICT', { message: 'أسماء الفائزين لجائزة النتيجة بالضبط بعد اعتماد نتيجتها.' });
+      const until = b.hideWinners ? Math.min(nowS, r.winners_visible_until ?? nowS) : (r.closed_at as number) + (b.winnersHours as number) * 3600;
+      db.prepare('UPDATE prediction_rounds SET winners_visible_until = ? WHERE id = ?').run(until, id);
+      return roundAdmin(db, getRound(db, id), nowS);
+    }
     if (b.kind === undefined && b.winners === undefined && b.perWinner === undefined && b.draw === undefined) return roundAdmin(db, getRound(db, id), nowS);
     beforeKickoff(r, nowS);
     const predicted = () => db.prepare('SELECT 1 FROM predictions WHERE round_id = ? LIMIT 1').get(id) !== undefined;
@@ -886,9 +998,12 @@ export function previewResult(db: Db, id: number, raw: unknown, nowS: number): {
     ).n;
     let excluded = 0;
     if (r.kind === 'outcome' && scoreWins > 0) {
-      // all of the score's right ones win, or the first ones do: then exactly those; by lottery, as many as its cards
+      // one path a person (ق-11.106): only the same person on two devices by the repeat rule can be in both.
+      // All of the score's right ones win, or the first ones do: then exactly those; by lottery, at most as
+      // many as its winners among those in both
+      const among = (ws: PredictionRow[]) => list.filter((p) => ws.some((w) => samePerson(mode, p, w))).length;
       const sure = scoreRight.length <= scoreWins ? scoreRight : r.draw === 'first' || tiers[0]?.draw === 'first' ? scoreRight.slice(0, scoreWins) : null;
-      excluded = sure ? list.filter((p) => sure.some((w) => samePerson(mode, p, w))).length : Math.min(scoreWins, list.length);
+      excluded = sure ? among(sure) : Math.min(scoreWins, among(scoreRight));
     }
     const winners = Math.min(list.length - excluded, r.winners);
     if (r.kind === 'score') {
@@ -934,6 +1049,7 @@ export function settleRound(db: Db, id: number, raw: unknown, nowS: number, admi
     if (nowS < r0.kickoff_at) throw new AppError('CONFLICT', { message: 'لم تبدأ المباراة بعد: تُعتمد النتيجة بعد الصافرة.' });
     const day = yemenDay(nowS);
     const mode = readCardSettings(db).repeatBy;
+    const hours = readWinnersHours(db);
     const write = db.prepare(
       "INSERT INTO card_wins (card_id, method, round_id, ip, device_id, device, day, won_at, lead_id) VALUES (?, 'prediction', ?, ?, ?, ?, ?, ?, ?) RETURNING id",
     );
@@ -964,7 +1080,15 @@ export function settleRound(db: Db, id: number, raw: unknown, nowS: number, admi
         given += cards.length;
       }
       const returned = release(db, r.id);
-      db.prepare("UPDATE prediction_rounds SET status = 'settled', home_score = ?, away_score = ?, closed_at = ?, closed_by = ? WHERE id = ?").run(b.home, b.away, nowS, admin, r.id);
+      db.prepare("UPDATE prediction_rounds SET status = 'settled', home_score = ?, away_score = ?, closed_at = ?, closed_by = ?, winners_visible_until = ? WHERE id = ?").run(
+        b.home,
+        b.away,
+        nowS,
+        admin,
+        // the exact score's winners named on the home page from now, for the owner's hours (ق-11.110)
+        r.kind === 'score' ? nowS + hours * 3600 : null,
+        r.id,
+      );
       done.push({ id: r.id, winners, given, returned });
     }
     return {
@@ -973,6 +1097,57 @@ export function settleRound(db: Db, id: number, raw: unknown, nowS: number, admi
         return { round, winners: d.winners, given: d.given, returned: d.returned, leftover: round.cards.leftover };
       }),
     };
+  });
+}
+
+/** One prediction on the owner's list (ق-11.108): its name next to it. */
+export interface PredictionAdmin extends NameView {
+  pick: { home: number | null; away: number | null; outcome: Outcome };
+  predictedAt: string;
+  ip: string;
+  device: string;
+  /** Made after the kickoff: it never wins (ق-11.51). */
+  late: boolean;
+  won: boolean;
+}
+
+/** GET /api/admin/cards/rounds/{id}/predictions: a prize's predictions, the earliest first, with their names. */
+export function roundPredictions(db: Db, id: number): { items: PredictionAdmin[]; total: number } {
+  const r = getRound(db, id);
+  const rows = db.prepare('SELECT * FROM predictions WHERE round_id = ? ORDER BY predicted_at, id LIMIT ?').all(id, PREDICTIONS_LISTED) as unknown as PredictionRow[];
+  const total = (db.prepare('SELECT COUNT(*) AS n FROM predictions WHERE round_id = ?').get(id) as { n: number }).n;
+  return {
+    total,
+    items: rows.map((p) => ({
+      ...nameView(p),
+      pick: { home: p.home, away: p.away, outcome: p.outcome },
+      predictedAt: iso(p.predicted_at),
+      ip: p.ip,
+      device: p.device,
+      late: p.predicted_at >= r.kickoff_at,
+      won: p.win_id !== null,
+    })),
+  };
+}
+
+const nameBody = z
+  .object({
+    /** The owner's correction; null: the person's own again. */
+    shownName: nameSchema.nullable().optional(),
+    hidden: z.boolean().optional(),
+  })
+  .strict()
+  .refine((b) => b.shownName !== undefined || b.hidden !== undefined, { message: 'nothing to change' });
+
+/** PUT /api/admin/cards/predictions/{id}: the owner corrects a name, or hides it from the home page (ق-11.109). */
+export function changePredictionName(db: Db, id: number, raw: unknown): NameView {
+  const b = parse(nameBody, raw);
+  return db.tx(() => {
+    const p = db.prepare('SELECT * FROM predictions WHERE id = ?').get(id) as PredictionRow | undefined;
+    if (!p) throw new AppError('NOT_FOUND', { message: 'هذا التوقع غير موجود.' });
+    if (b.shownName !== undefined) db.prepare('UPDATE predictions SET shown_name = ? WHERE id = ?').run(b.shownName, id);
+    if (b.hidden !== undefined) db.prepare('UPDATE predictions SET name_hidden = ? WHERE id = ?').run(b.hidden ? 1 : 0, id);
+    return nameView(db.prepare('SELECT * FROM predictions WHERE id = ?').get(id) as unknown as PredictionRow);
   });
 }
 

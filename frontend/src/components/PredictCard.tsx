@@ -7,6 +7,10 @@
 // until it closes, its prizes (the exact score, who wins) and their cards, the owner's text for the
 // match, then this phone's line (MatchAction: the offer, its prediction, or how it ended). Nothing
 // of how the cards are drawn (ق-11.99). Nothing at all when predictions are off or there is no match.
+//
+// T134 (ق-11.110): after the result, the exact score's winners by name, with the match and the
+// result, for as long as the owner shows them (the server decides); never how many predicted, never
+// who did not win. A match settled without this phone's prediction shows for them alone.
 
 import { useEffect, useState } from 'react';
 import { countdown, whenText } from '../lib/cardTime';
@@ -36,7 +40,7 @@ function Ball() {
 export function PredictCard() {
   const q = usePredictLook();
   const d = q.data?.status === 'active' ? q.data : null;
-  const list = d ? d.matches.filter(hasLine) : [];
+  const list = d ? d.matches.filter((m) => hasLine(m) || m.winnerNames.length > 0) : [];
   const ticking = list.some((m) => m.state === 'open');
   const now = useTick(ticking);
   if (!d || list.length === 0) return null;
@@ -70,6 +74,20 @@ export function PredictCard() {
                 </p>
               )}
               {m.state === 'settled' && m.result && <p className="text-sm">النتيجة: {resultText(m, m.result)}</p>}
+              {m.winnerNames.length > 0 && (
+                <div className="space-y-1 rounded-lg bg-ok/10 px-3 py-2 text-sm">
+                  <p className="font-medium">
+                    <span aria-hidden>🏆 </span>الفائزون بالنتيجة بالضبط
+                  </p>
+                  <ul aria-label="الفائزون بالنتيجة بالضبط" className="flex flex-wrap gap-x-3 gap-y-1">
+                    {m.winnerNames.map((n, i) => (
+                      <li key={`${i}-${n}`}>
+                        <bdi>{n}</bdi>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {m.state !== 'cancelled' && <PrizeLines m={m} />}
               <OwnerNote text={m.note} className="rounded-lg bg-surface-2 px-3 py-2" />
               <MatchAction m={m} offer="توقّع الآن" />

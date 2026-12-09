@@ -87,7 +87,7 @@ describe('the first tab', () => {
         // T130.1: who is left out now for downloading
         excluded: { devices: 0, addresses: 0 },
       },
-      predict: { enabled: false, note: 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', problem: 'system_off', open: 0, waiting: 0 },
+      predict: { enabled: false, note: 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', problem: 'system_off', open: 0, waiting: 0, winnersHours: 24 },
     });
   });
 
@@ -460,6 +460,28 @@ describe('the match prediction', () => {
     }
     expect((await call('PUT', '/api/admin/cards/rounds/1', {}, { cookie })).status).toBe(403);
     expect((await call('PUT', '/api/admin/cards/rounds/1', {}, { 'x-sa7-admin': '1' })).status).toBe(401);
+    // T134
+    expect((await call('GET', '/api/admin/cards/rounds/1/predictions', undefined, {})).status).toBe(401);
+    expect((await call('PUT', '/api/admin/cards/predictions/1', {}, { cookie })).status).toBe(403);
+    expect((await call('PUT', '/api/admin/cards/predictions/1', {}, { 'x-sa7-admin': '1' })).status).toBe(401);
+  });
+
+  it('T134: a prize\'s predictions with their names; a name corrected or hidden; the winners\' time; no name in the log', async () => {
+    await call('POST', '/api/admin/cards/rounds', { matchId: 1, kind: 'score', poolId: 1, winners: 1, commit: true });
+    db.prepare("INSERT INTO predictions (round_id, ip, device_id, device, home, away, outcome, predicted_at, predictor_name) VALUES (1, '10.9.1.3', NULL, 'android', 1, 0, 'home', ?, 'اسم سيئ')").run(S);
+    const list = await call('GET', '/api/admin/cards/rounds/1/predictions');
+    expect(list).toEqual({ status: 200, body: { total: 1, items: [expect.objectContaining({ predictionId: 1, name: 'اسم سيئ', shownName: null, hidden: false, late: false, won: false })] } });
+    expect((await call('GET', '/api/admin/cards/rounds/9/predictions')).status).toBe(404);
+    const fixed = await call('PUT', '/api/admin/cards/predictions/1', { shownName: 'مشترك', hidden: true });
+    expect(fixed).toEqual({ status: 200, body: { predictionId: 1, name: 'اسم سيئ', shownName: 'مشترك', hidden: true } });
+    expect((await call('PUT', '/api/admin/cards/predictions/1', { shownName: 'x' })).status).toBe(422);
+    expect((await call('PUT', '/api/admin/cards/predictions/9', { hidden: true })).status).toBe(404);
+    expect((await call('PUT', '/api/admin/cards/predictions/abc', { hidden: true })).status).toBe(404);
+    // before the result: no winners' time
+    expect((await call('PUT', '/api/admin/cards/rounds/1', { winnersHours: 5 })).status).toBe(409);
+    expect(logged).toContain('prediction name changed');
+    expect(logged).not.toContain('مشترك');
+    expect(logged).not.toContain('اسم سيئ');
   });
 
   it('open, look, change, preview, approve: the answers and their codes; the log without a card', async () => {
@@ -504,7 +526,7 @@ describe('the match prediction', () => {
     expect(logged).toContain('prediction round cancelled');
     expect(logged).not.toMatch(/C-1|P-000000/);
     // the first tab: the prediction's line, the held cards
-    expect((await call('GET', '/api/admin/cards')).body.predict).toEqual({ enabled: false, note: 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', problem: 'system_off', open: 1, waiting: 0 });
+    expect((await call('GET', '/api/admin/cards')).body.predict).toEqual({ enabled: false, note: 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', problem: 'system_off', open: 1, waiting: 0, winnersHours: 24 });
     expect((await call('GET', '/api/admin/cards')).body.totals).toMatchObject({ available: 3, reserved: 5000 });
   });
 });

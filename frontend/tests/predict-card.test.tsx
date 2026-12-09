@@ -33,6 +33,7 @@ const match = (more: Partial<SubMatch> = {}): SubMatch => ({
     { roundId: 4, kind: 'score', winners: 1, state: 'open', verdict: null, perWinner: 1, cards: [] },
     { roundId: 5, kind: 'outcome', winners: 10, state: 'open', verdict: null, perWinner: 1, cards: [] },
   ],
+  winnerNames: [],
   ...more,
 });
 
@@ -117,11 +118,11 @@ describe('«توقّع واربح» on the home page', () => {
         status: 'active',
         note: null,
         matches: [
-          match({ state: 'settled', locksInS: 0, result: { home: 2, away: 1 }, mine: { home: null, away: null, outcome: 'home', at: inS(-9000) }, tiers: [{ roundId: 4, kind: 'outcome', winners: 3, state: 'settled', verdict: 'right', perWinner: 1, cards: [] }] }),
+          match({ state: 'settled', locksInS: 0, result: { home: 2, away: 1 }, mine: { kind: 'outcome', home: null, away: null, outcome: 'home', at: inS(-9000), name: 'سامي' }, tiers: [{ roundId: 4, kind: 'outcome', winners: 3, state: 'settled', verdict: 'right', perWinner: 1, cards: [] }] }),
           match({ id: 8, home: 'الشباب', away: 'الرائد', state: 'settled', locksInS: 0, result: { home: 0, away: 0 } }),
           match({ id: 9, home: 'الفتح', away: 'الخليج', state: 'cancelled', locksInS: 0 }),
           // cancelled before its kickoff (postponed), with this phone's prediction: said, no closing, no prizes
-          match({ id: 10, home: 'التعاون', away: 'الحزم', state: 'cancelled', locksInS: 7200, mine: { home: 1, away: 0, outcome: 'home', at: inS(-60) } }),
+          match({ id: 10, home: 'التعاون', away: 'الحزم', state: 'cancelled', locksInS: 7200, mine: { kind: 'score', home: 1, away: 0, outcome: 'home', at: inS(-60), name: 'سامي' } }),
         ],
       });
     openHome();
@@ -136,6 +137,36 @@ describe('«توقّع واربح» on the home page', () => {
     expect(one.getByText('النتيجة: الهلال 2، النصر 1')).toBeTruthy();
     expect(one.getByText('أصبت التوقع، لكن الكروت ذهبت لغيرك هذه المرة.')).toBeTruthy();
     expect(one.queryByText(/يُقفل/)).toBeNull();
+    // no winners named: no block for them
+    expect(one.queryByText('الفائزون بالنتيجة بالضبط')).toBeNull();
+  });
+
+  it('T134 (ق-11.110): after the result the exact score\'s winners by name, with the match and the result, to every phone; nothing else of the others', async () => {
+    answer = () =>
+      json({
+        status: 'active',
+        note: null,
+        matches: [
+          // settled without this phone: shown for its winners alone
+          match({ state: 'settled', locksInS: 0, result: { home: 2, away: 1 }, winnerNames: ['سامي', 'Ahmed 7', 'نور الهدى'], tiers: [{ roundId: 4, kind: 'score', winners: 3, state: 'settled', verdict: null, perWinner: 1, cards: [] }] }),
+          // settled, the names no longer shown: not on the card
+          match({ id: 8, home: 'الشباب', away: 'الرائد', state: 'settled', locksInS: 0, result: { home: 0, away: 0 } }),
+        ],
+      });
+    openHome();
+    const c = await card();
+    const items = c.getAllByRole('listitem').filter((li) => li.getAttribute('aria-label')?.includes(' ضد '));
+    expect(items.map((li) => li.getAttribute('aria-label'))).toEqual(['الهلال ضد النصر']);
+    const one = within(items[0] as HTMLElement);
+    expect(one.getByText('النتيجة: الهلال 2، النصر 1')).toBeTruthy();
+    expect(one.getByText('الفائزون بالنتيجة بالضبط')).toBeTruthy();
+    const names = one.getByRole('list', { name: 'الفائزون بالنتيجة بالضبط' });
+    expect(within(names).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['سامي', 'Ahmed 7', 'نور الهدى']);
+    // each name kept apart from the right-to-left line around it
+    expect(names.querySelectorAll('bdi')).toHaveLength(3);
+    // no line of this phone, no count of predictions
+    expect(one.queryByText(/لم يصب|أصبت|توقعك|توقّع الآن/)).toBeNull();
+    expect(one.queryByText(/توقعاً|متوقّع/)).toBeNull();
   });
 
   it('nothing when the owner has it off, when no match is open, or when it cannot be asked', async () => {

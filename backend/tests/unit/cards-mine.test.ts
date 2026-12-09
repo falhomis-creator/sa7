@@ -41,7 +41,7 @@ function predicted(p: Person, at: number): number {
   db.prepare("INSERT INTO matches (id, provider, provider_match_id, competition_id, home, away, kickoff_at, status, manual) VALUES (1, 'manual', 'm1', 900, 'الهلال', 'النصر', ?, 'scheduled', 1)").run(at - 3600);
   set('cards.predict.enabled', true);
   createRound(db, { matchId: 1, kind: 'score', poolId: 1, winners: 1, commit: true }, at - 7200, 'fares');
-  predict(db, p, { roundId: 1, home: 1, away: 0 }, at - 7000);
+  predict(db, p, { roundId: 1, home: 1, away: 0, name: 'مشترك' }, at - 7000);
   return (settleRound(db, 1, { home: 1, away: 0 }, at, 'fares').rounds[0] as { round: { id: number } }).round.id;
 }
 const fails = (f: () => unknown): AppError => {

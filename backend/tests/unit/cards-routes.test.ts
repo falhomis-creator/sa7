@@ -250,7 +250,9 @@ describe('the match prediction', () => {
     set('cards.predict.enabled', true);
   });
   const rounds = (ip: string, device?: string) => app.inject({ method: 'GET', url: '/api/cards/predict', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ANDROID, ...(device === undefined ? {} : { 'x-sa7-device': device }) } });
-  const send = (ip: string, body: unknown, ua = ANDROID) => app.inject({ method: 'POST', url: '/api/cards/predict', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ua }, payload: body as object });
+  /** A send with a name (T134: required) unless the body is not an object. */
+  const send = (ip: string, body: unknown, ua = ANDROID) =>
+    app.inject({ method: 'POST', url: '/api/cards/predict', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ua }, payload: (Array.isArray(body) ? body : { name: 'سامي الأول', ...(body as object) }) as object });
 
   it('the look: hidden while the prediction is off; the rounds with this phone\'s prediction, by the id in X-Sa7-Device; never cached', async () => {
     set('cards.predict.enabled', false);
@@ -277,7 +279,17 @@ describe('the match prediction', () => {
     // no id at all: known by the address
     expect((await send('10.9.2.3', { roundId: 1, home: 1, away: 0 })).statusCode).toBe(201);
     expect(db.prepare("SELECT device_id FROM predictions WHERE ip = '10.9.2.3'").get()).toEqual({ device_id: null });
-    for (const bad of [{ deviceId: 'short', roundId: 1, home: 1, away: 0 }, { deviceId: 7, roundId: 1, home: 1, away: 0 }, { deviceId: dev(1), roundId: 1, home: 1 }, { deviceId: dev(1), roundId: '1', home: 1, away: 0 }, [1, 2]])
+    for (const bad of [
+      { deviceId: 'short', roundId: 1, home: 1, away: 0 },
+      { deviceId: 7, roundId: 1, home: 1, away: 0 },
+      { deviceId: dev(1), roundId: 1, home: 1 },
+      { deviceId: dev(1), roundId: '1', home: 1, away: 0 },
+      [1, 2],
+      // T134: a name of 2 to 40 letters; one path
+      { deviceId: dev(1), roundId: 1, home: 1, away: 0, name: 'س' },
+      { deviceId: dev(1), roundId: 1, home: 1, away: 0, name: undefined },
+      { deviceId: dev(1), roundId: 1, home: 1, away: 0, outcome: 'home' },
+    ])
       expect((await send('10.9.3.3', bad)).statusCode, JSON.stringify(bad)).toBe(422);
     clock = KICK * 1000;
     const locked = await send('10.9.1.3', { deviceId: dev(1), roundId: 1, home: 5, away: 0 });
@@ -300,6 +312,8 @@ describe('the match prediction', () => {
     expect(logged).toContain('prediction round settled');
     expect(logged).not.toContain('SECRET-0');
     expect(logged).not.toMatch(/"home":2,"away":1/);
+    // nor the names (T134)
+    expect(logged).not.toContain('سامي');
   });
 
   it('maintenance: 503; 30 sends a minute per address, apart from the draws', async () => {

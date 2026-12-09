@@ -21,6 +21,8 @@
 //   POST   /api/admin/cards/rounds/{id}/settle       { home, away }: approves the result and gives the cards of every prize of the match
 //   POST   /api/admin/cards/rounds/{id}/cancel       before the cards are given
 //   POST   /api/admin/cards/rounds/{id}/leftover     { action: move, poolId } or { action: delete }
+//   GET    /api/admin/cards/rounds/{id}/predictions  T134: a prize's predictions with their names
+//   PUT    /api/admin/cards/predictions/{id}         T134: { shownName?, hidden? }: a name corrected or hidden
 // The switches (cards.enabled, cards.daily_cap, cards.repeat_block, cards.repeat_days,
 // cards.repeat_by) are settings: PUT /api/admin/settings, written in settings_audit.
 // The guard of /api/admin/* (admin/auth.ts) holds for all of them: from the server only, a session,
@@ -30,7 +32,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
 import type { Running } from './downloaders.js';
-import { addRoundCards, cancelRound, changeRound, createRound, leftover, previewResult, roundsAdmin, settleRound, type Lottery } from './predict.js';
+import { addRoundCards, cancelRound, changePredictionName, changeRound, createRound, leftover, previewResult, roundPredictions, roundsAdmin, settleRound, type Lottery } from './predict.js';
 import { createPool, deletePool, findCard, listBatches, listPools, listWins, orderPools, overview, removeAvailable, TEXT_MAX, updatePool, upload, type WinsQuery } from './store.js';
 
 export interface CardAdminDeps {
@@ -115,7 +117,7 @@ export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
   });
   app.put<{ Params: { id: string } }>('/api/admin/cards/rounds/:id', async (req) => {
     const r = changeRound(db, round(req.params.id), req.body, nowS());
-    req.log.info({ admin: who(req), round: r.id, kind: r.kind, winners: r.winners, per: r.perWinner, draw: r.draw }, 'prediction round changed');
+    req.log.info({ admin: who(req), round: r.id, kind: r.kind, winners: r.winners, per: r.perWinner, draw: r.draw, winnersUntil: r.winnersUntil }, 'prediction round changed');
     return r;
   });
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/cards', { bodyLimit: UPLOAD_BODY_MAX }, async (req) => {
@@ -137,6 +139,13 @@ export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
   app.post<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/leftover', async (req) => {
     const r = leftover(db, round(req.params.id), req.body, nowS());
     req.log.info({ admin: who(req), round: r.round.id, moved: r.moved, deleted: r.deleted }, 'prediction leftover cards');
+    return r;
+  });
+  // T134: the predictions with their names; a name corrected or hidden (the name itself is not logged)
+  app.get<{ Params: { id: string } }>('/api/admin/cards/rounds/:id/predictions', async (req) => roundPredictions(db, round(req.params.id)));
+  app.put<{ Params: { id: string } }>('/api/admin/cards/predictions/:id', async (req) => {
+    const r = changePredictionName(db, idParam(req.params.id, 'هذا التوقع'), req.body);
+    req.log.info({ admin: who(req), prediction: r.predictionId, corrected: r.shownName !== null, hidden: r.hidden }, 'prediction name changed');
     return r;
   });
 }

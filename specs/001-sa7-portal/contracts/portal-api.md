@@ -684,13 +684,13 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 | المسار | الطلب | الرد |
 |---|---|---|
 | `GET /api/cards/predict` | الرأس `X-Sa7-Device` | `{ "status": "hidden" }` أو `{ "status": "active", "note": "…" \| null, "matches": [SubMatch…] }` |
-| `POST /api/cards/predict` | `{ "deviceId", "roundId", "outcome"?, "home"?, "away"? }` | `201 { "ok": true, "created": true, "match" }` لأول توقع، و`200` لتعديله؛ أو `200 { "ok": false, "reason", "match" }` |
+| `POST /api/cards/predict` | `{ "deviceId", "roundId", "home", "away", "name" }` أو `{ "deviceId", "roundId", "outcome", "name" }` *(T134)* | `201 { "ok": true, "created": true, "match" }` لأول توقع، و`200` لتعديله؛ أو `200 { "ok": false, "reason", "match" }` |
 
 ```json
 { "id": 4, "matchId": 31, "competition": "دوري روشن", "home": "الهلال", "away": "النصر",
   "kickoff": "2026-12-07T18:00:00Z", "locksInS": 3600, "state": "open", "note": "الجائزة الكبرى كرت 500",
-  "mine": { "home": 2, "away": 1, "outcome": "home", "at": "2026-12-07T15:00:00Z" },
-  "result": null,
+  "mine": { "kind": "score", "home": 2, "away": 1, "outcome": "home", "at": "2026-12-07T15:00:00Z", "name": "أبو محمد" },
+  "result": null, "winnerNames": [],
   "tiers": [
     { "roundId": 4, "kind": "score", "winners": 2, "perWinner": 3, "state": "open", "verdict": null, "cards": [] },
     { "roundId": 5, "kind": "outcome", "winners": 10, "perWinner": 1, "state": "open", "verdict": null, "cards": [] }
@@ -703,6 +703,9 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 - `mine` توقع هذا الشخص (بقاعدة `cards.repeat_by`، ق-11.50): `home` و`away` إن أدخل النتيجة، وإلا `null`؛ `outcome` الفائز؛ `at` آخر تعديل. `verdict` لكل جائزة بعد التوزيع: `won`، `right` (أصاب ولم يكن بين الفائزين)، `wrong`، أو `won_other` (أخذ كرت النتيجة فلا يدخل قرعة الفائز، ق-11.91)؛ و`cards` *(T132، كان `card`)* كروت صاحبها كلها `[{ "id", "code", "wonAt" }]`، أولها أولاً (ق-11.52، ق-11.103)، وإلا `[]`.
 - **لا يرسل الرد طريقة التوزيع** (القرعة أو الأسبقية) أبداً: قرار المالك (ق-11.99).
 - **الإرسال** *(ق-11.90)*: توقع واحد للمباراة إلى أي جولة منها. `home` و`away` (0 إلى 20، ق-11.54) معاً للنتيجة، فتحدد الفائز، ويُرسل `outcome` معها إن شاء الجوال ويجب أن يوافقها؛ فتُكتب في جولة النتيجة وجولة الفائز. `outcome` وحده يُكتب في جولة الفائز، ويُخرج صاحبه من جولة النتيجة إن كان فيها. تعديل يغيّر التوقع يجعل وقته وقت التعديل، والإرسال بلا تغيير يبقيه.
+- **مسار واحد** *(T134، ق-11.106، يحل محل ق-11.90)*: توقع المشترك في المباراة في **مسار واحد**: `home` و`away` وحدهما (النتيجة بالضبط) يُكتبان في جولة النتيجة، أو `outcome` وحده (الفائز أو التعادل) في جولة الفائز. **الجمع بينهما مرفوض** (`422`) ولو وافقت النتيجة الفائز. الإرسال إلى المسار الآخر قبل الصافرة يبدّل المسار: يُحذف صف المسار الأول، و`created: false`. كل جائزة تُسحب بين المصيبين في مسارها وحده: من أخطأ النتيجة بالضبط أو لم يفز في قرعتها لا يدخل قرعة الفائز. `mine.kind` المسار (`score` أو `outcome`)، و`home`/`away` في مسار النتيجة وحده.
+- **الاسم** *(T134، ق-11.108)*: `name` إجباري، من 2 إلى 40 حرفاً بعد تنظيفه (حروف موحّدة، بلا رموز تحكم ولا علامات خفية، وفراغات مدمجة ومقصوصة)، وإلا `422`. يُرسل مع كل توقع وتعديل، ويعود لصاحبه وحده في `mine.name`. لا يُكتب في السجل.
+- **`winnerNames`** *(T134، ق-11.110)*: بعد اعتماد النتيجة، أسماء الفائزين بجائزة النتيجة بالضبط كما تُعرض (تصحيح المالك أو اسم صاحبه، بلا المخفية)، بترتيب فوزهم، **لكل جوال** حتى `winners_visible_until`؛ وإلا `[]`. لا عدد للمتوقعين ولا أسماء غير الفائزين. المباراة تبقى في الرد ما دامت أسماؤها معروضة ولو بعد اليومين.
 - `reason`: `closed` (الزر العام أو زر التوقع موقوف)، `locked` (بعد الصافرة)، `gone` (أُلغي التوقع أو لا جولة بهذا الرقم).
 - **الأخطاء:** `422 VALIDATION` لجسم لا يناسب جوائز المباراة (نتيجة ولا جائزة لها، أو فائز وحده ولا جائزة له، أو نتيجة وفائز لا يتفقان)، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 إرسالاً في الدقيقة للعنوان. ردود هذه المسارات `no-store`، ولا يُكتب التوقع ولا الكرت في سجل.
 - *(T129.6)* كل كرت في `cards` فيه `id` (رقم الفوز): الجوال يرسل أرقامها إلى `POST /api/cards/seen` حين يُظهرها.
@@ -1627,12 +1630,14 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 |---|---|---|
 | `GET /api/admin/cards/rounds` | — | `{ "rounds": [RoundAdmin…], "upcoming": [{ "matchId", "competition", "home", "away", "kickoff", "hidden", "rounds": { "score", "outcome" } }] }` |
 | `POST /api/admin/cards/rounds` | `{ matchId, kind, draw?, perWinner?, poolId, winners, commit }` أو `{ matchId, kind, draw?, perWinner?, cards, commit }` | `commit: false`: `200 { "committed": false, "look", "round": null }`؛ `commit: true`: `201 { "committed": true, "look", "round" }` |
-| `PUT /api/admin/cards/rounds/{id}` | `{ kind?, winners?, perWinner?, draw?, note? }` | `200` الجولة |
+| `PUT /api/admin/cards/rounds/{id}` | `{ kind?, winners?, perWinner?, draw?, note? }`، أو *(T134)* `{ winnersHours }` أو `{ hideWinners: true }` لجائزة النتيجة المعتمدة | `200` الجولة |
 | `POST /api/admin/cards/rounds/{id}/cards` | `{ cards, commit }` | `200 { "committed", "look", "round" }` |
 | `POST /api/admin/cards/rounds/{id}/preview` | `{ home, away }` | `200 { "tiers": [{ "roundId", "kind", "draw", "right", "excluded", "winners", "perWinner", "cards", "late" }] }` |
 | `POST /api/admin/cards/rounds/{id}/settle` | `{ home, away }` | `200 { "rounds": [{ "round", "winners", "given", "returned", "leftover" }] }` |
 | `POST /api/admin/cards/rounds/{id}/cancel` | — | `200` الجولة |
 | `POST /api/admin/cards/rounds/{id}/leftover` | `{ action: "move", poolId }` أو `{ action: "delete" }` | `200 { "moved", "deleted", "round" }` |
+| `GET /api/admin/cards/rounds/{id}/predictions` *(T134)* | — | `200 { "total", "items": [{ "predictionId", "name", "shownName", "hidden", "pick", "predictedAt", "ip", "device", "late", "won" }] }` (أول 2,000 بترتيب الوقت) |
+| `PUT /api/admin/cards/predictions/{id}` *(T134)* | `{ shownName?: string \| null, hidden?: boolean }` | `200 { "predictionId", "name", "shownName", "hidden" }`؛ اسم خارج 2–40 ← `422`، لا توقع ← `404` |
 
 `RoundAdmin`: `{ id, matchId, competition, home, away, kickoff, kind, draw: "lottery" | "first", note, pairId, pool: { id, name } | null, winners, perWinner, state, predictions, cards: { held, given, leftover }, sourceResult, result, closedAt, closedBy, cancelReason: "owner" | "postponed" | "cancelled" | null, winnersList: [{ codes, ip, device, pick: { home, away, outcome }, predictedAt }], createdAt, createdBy }`.
 
@@ -1641,6 +1646,7 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 - **التعديل قبل الصافرة فقط:** `kind` ما لم يتوقع أحد (ولا يصير نوعاً مفتوحاً للمباراة)، و`draw` ما لم يتوقع أحد (ق-11.87)، و`winners` لجولة الفئة (يُحجز المزيد أو يعود الأحدث)؛ والكروت الخاصة تُزاد بـ`/cards`. بعد الصافرة ← `409`. **`note` في أي وقت** ولو بعد التوزيع: نص المباراة على جولاتها كلها، حتى 300 حرف بعد القصّ، والفارغ أو `null` يحذفه (ق-11.93).
 - **`preview`** لكل جائزة مفتوحة من المباراة، النتيجة أولاً: كم يصيب بهذه النتيجة (`right`)، وكم منهم يخرج من قرعة الفائز لأنه أخذ كرت النتيجة (`excluded`، تقديراً حين تكون القرعة أكثر من الكروت)، وكم يفوز (`winners`)، وكم أصاب بعد الصافرة فلا يُحسب (`late`، ق-11.51). **`settle`** *(ق-11.92)*: بعد الصافرة ومرة واحدة **للمباراة كلها** من أي جولة منها: النتيجة 0 إلى 99، ثم في معاملة واحدة جائزة النتيجة أولاً ثم جائزة الفائز بلا من أخذ كرت النتيجة (ق-11.91)، كلٌّ بطريقته: القرعة بمولّد آمن (ق-11.86) أو الأسبق؛ وما بقي من الفئة يعود إليها (`returned`)، وما بقي من الكروت الخاصة `leftover`.
 - **كروت كل فائز** *(T132، ق-11.100 إلى ق-11.105)*: `perWinner` من 1 (الافتراضي) إلى 10 لكل جائزة. الفئة تحجز `winners × perWinner` (لا تكفي ← `409`)، وتغيير أحدهما قبل الصافرة يحجز الفرق أو يعيد الأحدث. الكروت الخاصة: عددها الجديد يجب أن ينقسم على `perWinner` (وإلا `422` برسالة فيها الأعداد التي تصلح)، و`winners` = العدد ÷ `perWinner`، وكذلك ما يُلصق بعدها بـ`/cards`؛ وتغيير `perWinner` لها يعيد حساب `winners` إن انقسمت كروتها. **التوزيع:** يأخذ كل فائز `perWinner` من أقدم الكروت معاً أو لا شيء؛ كل كرت صف في سجل الفائزين، أولها `predictions.win_id` والباقي `lead_id` إليه. `preview` يزيد `perWinner` و`cards` (`winners × perWinner`)، و`settle` لكل جائزة `winners` (من أخذ كروته) و`given` (الكروت). `winnersList[].codes` كروت الفائز كلها.
+- **الأسماء وعرض الفائزين** *(T134، ق-11.108 إلى ق-11.110)*: `winnersList[]` و`predictions` فيهما `predictionId` و`name` (ما كتبه صاحبه، `null` قبل الأسماء) و`shownName` (تصحيح المالك، يُعرض بدله) و`hidden` (مخفي من الرئيسية). التصحيح والإخفاء ينتقلان مع صاحبهما إن بدّل مساره، ولا يلغيهما تعديله لاسمه. `winnersUntil` لجائزة النتيجة المعتمدة: حتى متى تُعرض أسماء فائزيها؛ يُكتب عند الاعتماد = وقته + `cards.predict.winners_hours` (الافتراضي 24، من 0 إلى 720). `{ winnersHours }` يجعله وقت الاعتماد + الساعات، و`{ hideWinners: true }` يجعله الآن (أو يبقيه إن كان أقدم)؛ لغير جائزة النتيجة المعتمدة ← `409`، ومعاً ← `422`. `predict` في `GET /api/admin/cards` فيه `winnersHours`.
 - **`cancel`:** قبل التوزيع؛ كروت الفئة تعود. **`leftover`:** بعد التوزيع أو الإلغاء، للكروت الخاصة الباقية: إلى فئة غير مؤرشفة، أو تُحذف (فيُرفع رقمها من جديد إن شاء).
 - `match` في سجل الفائزين و«أين هذا الكرت؟»: «الهلال × النصر» لكرت مباراة، وإلا `null`. لا رقم كرت في سجل الخلفية: الجولة وعدد الكروت فقط.
 
@@ -1711,3 +1717,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `GET /api/cards/mine`، `POST /api/cards/seen` | T129.6 (القرار ق-11) | FR-1612 |
 | `GET /api/cards/treasure` بشرط المشاهدة والاستثناء والرسالتين، و`GET /_sa7_live_seen` (داخلي، §5.7؛ حذفه T131.2) | T130 (القرار ق-11) | FR-1613 |
 | `GET /api/cards/predict` و`POST /api/cards/predict` بالمباريات وجوائزها، و`draw` و`note` و`pairId` في `/api/admin/cards/rounds` وما تحتها، و`note` في `predict` | T131.2 (القرار ق-11) | FR-1614 |
+| مسار واحد و`name` في `POST /api/cards/predict`، و`mine.kind` و`mine.name` و`winnerNames`؛ و`…/rounds/{id}/predictions` و`/api/admin/cards/predictions/{id}` و`winnersHours`/`hideWinners`/`winnersUntil` | T134 (القرار ق-11) | FR-1616 |

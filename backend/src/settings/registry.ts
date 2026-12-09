@@ -145,6 +145,8 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('cards.predict.enabled', false, bool),
   // T131.2: the owner's general text over the predictions (ق-11.93); empty: none
   def('cards.predict.note', 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', text(0, 300, true), { min: 0, max: 300 }),
+  // T134: how long the exact score's winners are named on the home page, from the result (ق-11.110)
+  def('cards.predict.winners_hours', 24, int(0, 720), { min: 0, max: 720, unit: 'hours' }),
 ]);
 
 export const REGISTRY: ReadonlyMap<string, SettingDef> = new Map(SETTINGS.map((d) => [d.key, d]));

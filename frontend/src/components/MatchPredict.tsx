@@ -15,13 +15,19 @@
 //
 // T132 (ق-11.100, ق-11.104): a prize may give each winner several cards, together: the prize's line
 // and the offer count them all (winners × perWinner), and the winner's sheet shows every one.
+//
+// T134 (FR-1616; ق-11.106 to ق-11.111) replaces T131's one prediction for both: one path a match.
+// With both prizes, two buttons choose it: the exact score (the goals alone) or who wins (the winner
+// alone); the other path is left when the subscriber switches, until the kickoff. «اسمك» is asked
+// (2 to 40 letters), kept in this browser for the next match (lib/predictorName.ts).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { deviceId } from '../device/store';
 import { api, ApiError } from '../lib/api';
 import { counted } from '../lib/format';
 import { CARDS, MY_CARDS_KEY, TIER_WON } from '../lib/myCards';
+import { cleanName, keepName, NAME_MAX, NAME_MIN, nameOk, readName } from '../lib/predictorName';
 import { CardCodes } from './CardCode';
 import { CardDialog } from './CardDialog';
 
@@ -29,11 +35,15 @@ export type PredictKind = 'score' | 'outcome';
 export type Outcome = 'home' | 'draw' | 'away';
 export type MatchState = 'open' | 'waiting' | 'settled' | 'cancelled';
 export interface PickView {
-  /** The exact score, when given; null: who wins alone. */
+  /** The path chosen (T134, ق-11.106). */
+  kind: PredictKind;
+  /** The exact score, on the score's path; null on who wins. */
   home: number | null;
   away: number | null;
   outcome: Outcome;
   at: string;
+  /** The name given with it; null for one made before names. */
+  name: string | null;
 }
 /** One prize of a match: its kind and its cards; never how they are drawn (ق-11.99). */
 export interface SubTier {
@@ -64,6 +74,8 @@ export interface SubMatch {
   result: { home: number; away: number } | null;
   /** The score's prize first. */
   tiers: SubTier[];
+  /** The exact score's winners by name, while the owner shows them (T134, ق-11.110). */
+  winnerNames: string[];
 }
 export type PredictLook = { status: 'hidden' } | { status: 'active'; note: string | null; matches: SubMatch[] };
 export type PredictAnswer = { ok: true; created: boolean; match: SubMatch } | { ok: false; reason: 'closed' | 'locked' | 'gone'; match: SubMatch | null };
@@ -86,9 +98,8 @@ export function pickText(m: Pick<SubMatch, 'home' | 'away'>, p: Pick<PickView, '
 }
 export const outcomeText = (m: Pick<SubMatch, 'home' | 'away'>, o: Outcome): string => (o === 'draw' ? 'تعادل' : `فوز ${o === 'home' ? m.home : m.away}`);
 export const resultText = (m: Pick<SubMatch, 'home' | 'away'>, res: { home: number; away: number }): string => `${m.home} ${res.home}، ${m.away} ${res.away}`;
-const outcomeOf = (home: number, away: number): Outcome => (home > away ? 'home' : home < away ? 'away' : 'draw');
-/** A score that makes this winner, to start the numbers from when the score is added. */
-const scoreFor = (o: Outcome | null): [number, number] => (o === 'home' ? [1, 0] : o === 'away' ? [0, 1] : [0, 0]);
+/** «توقعك (النتيجة بالضبط): …»: the path with the pick (T134). */
+export const mineText = (m: Pick<SubMatch, 'home' | 'away'>, p: PickView): string => `(${TIER_NAME[p.kind]}): ${pickText(m, p)}`;
 
 /** The prize with this phone's card, if any. */
 export const wonTier = (m: Pick<SubMatch, 'tiers'>): SubTier | undefined => m.tiers.find((t) => t.verdict === 'won');
@@ -161,8 +172,8 @@ export function MatchAction({ m, offer = 'توقّع واربح' }: { m: SubMatc
   let body: ReactNode;
   if (m.state === 'open')
     body = m.mine ? (
-      <button type="button" onClick={() => setOpen(true)} aria-label={`توقعك: ${pickText(m, m.mine)}. تعديل`} className="text-start text-sm">
-        <span className="text-muted">توقعك: </span>
+      <button type="button" onClick={() => setOpen(true)} aria-label={`توقعك ${mineText(m, m.mine)}. تعديل`} className="text-start text-sm">
+        <span className="text-muted">توقعك ({TIER_NAME[m.mine.kind]}): </span>
         <span className="font-medium">{pickText(m, m.mine)}</span>
         <span className="ms-2 text-accent">تعديل</span>
       </button>
@@ -171,7 +182,7 @@ export function MatchAction({ m, offer = 'توقّع واربح' }: { m: SubMatc
         {offer} · {counted(cards, CARDS)}
       </button>
     );
-  else if (m.state === 'waiting') body = <p className="text-sm text-muted">{m.mine ? `توقعك: ${pickText(m, m.mine)} · بانتظار النتيجة` : 'أُقفل التوقع لهذه المباراة.'}</p>;
+  else if (m.state === 'waiting') body = <p className="text-sm text-muted">{m.mine ? `توقعك ${mineText(m, m.mine)} · بانتظار النتيجة` : 'أُقفل التوقع لهذه المباراة.'}</p>;
   else if (m.state === 'cancelled') body = m.mine ? <p className="text-sm text-muted">أُلغي التوقع لهذه المباراة.</p> : null;
   // won on this line by another phone that has cards of its own: its number is not shown here (ق-11.12)
   else if (won && !won.cards.length) body = <p className="text-sm text-muted">{won.perWinner > 1 ? 'أصاب توقع هذا الخط، وصُرفت كروته لجهازه.' : 'أصاب توقع هذا الخط، وصُرف كرته لجهازه.'}</p>;
@@ -181,8 +192,10 @@ export function MatchAction({ m, offer = 'توقّع واربح' }: { m: SubMatc
         مبروك! {TIER_WON[won.kind]}: {won.cards.length > 1 ? 'اعرض كروتك' : 'اعرض كرتك'}
       </button>
     );
-  // settled with this phone's prediction (hasLine: never shown without one or a card).
-  // Right but not among the winners: neutral, nothing of how they were chosen (ق-11.99)
+  // settled without this phone's prediction (on the home page for the winners' names): no line
+  else if (!m.mine) body = null;
+  // settled with this phone's prediction. Right but not among the winners: neutral, nothing of how
+  // they were chosen (ق-11.99)
   else if (m.tiers.some((t) => t.verdict === 'right')) body = <p className="text-sm text-muted">أصبت التوقع، لكن الكروت ذهبت لغيرك هذه المرة.</p>;
   else body = <p className="text-sm text-muted">لم يصب توقعك هذه المرة.</p>;
   if (!body) return null;
@@ -226,24 +239,33 @@ function Stepper({ team, value, set }: { team: string; value: number; set: (n: n
   );
 }
 
+/** The two paths, as the buttons that choose one say them (T134, ق-11.106). */
+const PATH_HINT: Record<PredictKind, string> = { score: 'الجائزة الكبرى: اكتب الأهداف', outcome: 'اختر الفائز أو التعادل' };
+
 /** The sheet: the prediction to send or change, or the card won. */
 export function PredictSheet({ match, close }: { match: SubMatch; close: () => void }) {
   const qc = useQueryClient();
   const m = match;
   const hasScore = Boolean(scoreTier(m));
   const hasOutcome = Boolean(outcomeTier(m));
-  const [outcome, setOutcome] = useState<Outcome | null>(m.mine?.outcome ?? null);
-  // the exact score: asked when it is the only prize; added by choice next to who wins (ق-11.90)
-  const [withScore, setWithScore] = useState(hasScore && (!hasOutcome || m.mine?.home != null));
-  const start = m.mine?.home != null && m.mine.away != null ? [m.mine.home, m.mine.away] : scoreFor(m.mine?.outcome ?? null);
-  const [home, setHome] = useState(start[0] as number);
-  const [away, setAway] = useState(start[1] as number);
-  const scored = hasScore && withScore;
-  // the score makes the winner: its buttons follow the numbers
-  const shownOutcome = scored ? outcomeOf(home, away) : outcome;
+  const both = hasScore && hasOutcome;
+  // one path (ق-11.106): the one already taken; the only prize there is; else the subscriber's choice
+  const [path, setPath] = useState<PredictKind | null>(m.mine?.kind ?? (both ? null : hasScore ? 'score' : 'outcome'));
+  const [outcome, setOutcome] = useState<Outcome | null>(m.mine?.kind === 'outcome' ? m.mine.outcome : null);
+  const [home, setHome] = useState(m.mine?.kind === 'score' ? (m.mine.home ?? 0) : 0);
+  const [away, setAway] = useState(m.mine?.kind === 'score' ? (m.mine.away ?? 0) : 0);
+  // the name kept in this browser, or the one given with this prediction
+  const [name, setName] = useState(() => readName() ?? m.mine?.name ?? '');
+  const [nameTouched, setNameTouched] = useState(false);
+  const ids = { name: useId(), hint: useId() };
+  const ready = nameOk(name) && (path === 'score' || (path === 'outcome' && outcome !== null));
   const send = useMutation({
-    mutationFn: () => api.post<PredictAnswer>('/api/cards/predict', { deviceId: deviceId(), roundId: m.id, ...(scored ? { home, away } : { outcome }) }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: PREDICT_KEY }),
+    mutationFn: () =>
+      api.post<PredictAnswer>('/api/cards/predict', { deviceId: deviceId(), roundId: m.id, ...(path === 'score' ? { home, away } : { outcome }), name: cleanName(name) }),
+    onSuccess: () => {
+      keepName(name);
+      void qc.invalidateQueries({ queryKey: PREDICT_KEY });
+    },
   });
   const answer = send.data;
   const now = answer?.match ?? m;
@@ -258,17 +280,6 @@ export function PredictSheet({ match, close }: { match: SubMatch; close: () => v
       .then(() => qc.invalidateQueries({ queryKey: MY_CARDS_KEY }))
       .catch(() => undefined);
   }, [wonIds, qc]);
-  const addScore = () => {
-    const [h, a] = scoreFor(outcome);
-    setHome(h);
-    setAway(a);
-    setWithScore(true);
-  };
-  const pickOutcome = (o: Outcome) => {
-    setOutcome(o);
-    // a winner the numbers do not make: the numbers go, the winner stays
-    if (scored && hasOutcome && outcomeOf(home, away) !== o) setWithScore(false);
-  };
 
   return (
     <CardDialog
@@ -292,49 +303,78 @@ export function PredictSheet({ match, close }: { match: SubMatch; close: () => v
         </>
       ) : answer?.ok ? (
         <p role="status" className="text-sm">
-          {answer.created ? 'وصل توقعك' : 'عُدّل توقعك'}: <span className="font-medium">{answer.match.mine ? pickText(answer.match, answer.match.mine) : ''}</span>. يُقفل التوقع عند صافرة البداية.
+          {answer.created ? 'وصل توقعك' : 'عُدّل توقعك'} <span className="font-medium">{answer.match.mine ? mineText(answer.match, answer.match.mine) : ''}</span>. يُقفل التوقع عند صافرة البداية.
         </p>
       ) : (
         <>
           <OwnerNote text={m.note} />
           <PrizeLines m={m} />
           <p className="text-xs text-muted">يُقفل التوقع عند صافرة البداية.</p>
-          {hasOutcome && (
+          {both && (
+            <div role="group" aria-label="اختر مساراً واحداً" className="space-y-1.5">
+              <p className="text-sm font-medium">اختر مساراً واحداً:</p>
+              <div className="grid grid-cols-2 gap-2">
+                {(['score', 'outcome'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    aria-pressed={path === k}
+                    onClick={() => setPath(k)}
+                    className={`min-w-0 rounded-xl border px-2 py-2.5 text-start text-sm ${path === k ? 'border-accent bg-accent/15' : 'border-line bg-surface-2'}`}
+                  >
+                    <span className="block font-medium">
+                      <span aria-hidden>{k === 'score' ? '🏆 ' : '⚽ '}</span>
+                      {TIER_NAME[k]}
+                    </span>
+                    <span className="block text-xs text-muted">{PATH_HINT[k]}</span>
+                  </button>
+                ))}
+              </div>
+              {m.mine && path !== null && path !== m.mine.kind && <p className="text-xs text-muted">يحل هذا محل توقعك في «{TIER_NAME[m.mine.kind]}».</p>}
+            </div>
+          )}
+          {path === 'outcome' && (
             <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="من يفوز؟">
               {(['home', 'draw', 'away'] as const).map((v) => (
                 <button
                   key={v}
                   type="button"
                   role="radio"
-                  aria-checked={shownOutcome === v}
-                  onClick={() => pickOutcome(v)}
-                  className={`min-w-0 rounded-xl px-2 py-3 text-sm ${shownOutcome === v ? 'bg-accent font-medium text-accent-ink' : 'bg-surface-2'}`}
+                  aria-checked={outcome === v}
+                  onClick={() => setOutcome(v)}
+                  className={`min-w-0 rounded-xl px-2 py-3 text-sm ${outcome === v ? 'bg-accent font-medium text-accent-ink' : 'bg-surface-2'}`}
                 >
                   {outcomeText(m, v)}
                 </button>
               ))}
             </div>
           )}
-          {hasScore &&
-            (scored ? (
-              <div className="space-y-3 rounded-xl border border-line p-3" role="group" aria-label="النتيجة بالضبط">
-                <div className="flex items-center gap-2 text-sm">
-                  <span aria-hidden>🏆</span>
-                  <span className="font-medium">النتيجة بالضبط</span>
-                  {hasOutcome && (
-                    <button type="button" onClick={() => setWithScore(false)} className="ms-auto text-xs text-muted underline">
-                      بلا نتيجة
-                    </button>
-                  )}
-                </div>
-                <Stepper team={m.home} value={home} set={setHome} />
-                <Stepper team={m.away} value={away} set={setAway} />
-              </div>
-            ) : (
-              <button type="button" onClick={addScore} className="w-full rounded-xl border border-dashed border-accent/60 px-3 py-2.5 text-sm text-accent">
-                🏆 أضف النتيجة بالضبط (الجائزة الكبرى)
-              </button>
-            ))}
+          {path === 'score' && (
+            <div className="space-y-3 rounded-xl border border-line p-3" role="group" aria-label="النتيجة بالضبط">
+              <Stepper team={m.home} value={home} set={setHome} />
+              <Stepper team={m.away} value={away} set={setAway} />
+            </div>
+          )}
+          <div className="space-y-1">
+            <label htmlFor={ids.name} className="block text-sm font-medium">
+              اسمك
+            </label>
+            <input
+              id={ids.name}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={() => setNameTouched(true)}
+              maxLength={NAME_MAX * 2}
+              autoComplete="nickname"
+              enterKeyHint="done"
+              aria-invalid={nameTouched && !nameOk(name)}
+              aria-describedby={ids.hint}
+              className="w-full rounded-xl border border-line bg-surface-2 px-3 py-2"
+            />
+            <p id={ids.hint} className={`text-xs ${nameTouched && !nameOk(name) ? 'text-danger' : 'text-muted'}`}>
+              {nameTouched && !nameOk(name) ? `اكتب اسمك: من ${NAME_MIN} إلى ${NAME_MAX} حرفاً.` : 'إن فزت بالنتيجة بالضبط يظهر اسمك في الرئيسية.'}
+            </p>
+          </div>
           {answer && !answer.ok && (
             <p role="alert" className="text-sm text-danger">
               {REFUSED[answer.reason]}
@@ -346,7 +386,7 @@ export function PredictSheet({ match, close }: { match: SubMatch; close: () => v
             </p>
           )}
           {now.state === 'open' && (
-            <button type="button" onClick={() => send.mutate()} disabled={send.isPending || (!scored && outcome === null)} className="w-full rounded-full bg-accent py-2.5 font-medium text-accent-ink disabled:opacity-50">
+            <button type="button" onClick={() => send.mutate()} disabled={send.isPending || !ready} className="w-full rounded-full bg-accent py-2.5 font-medium text-accent-ink disabled:opacity-50">
               {send.isPending ? 'يُرسل…' : m.mine ? 'عدّل توقعي' : 'أرسل توقعي'}
             </button>
           )}

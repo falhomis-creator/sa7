@@ -11,7 +11,7 @@
 //     upload LOOK (commit: false) of about 1 MB to a pool that does not exist (422), to see nginx
 //     let a whole cards file through
 //
-//   1. the database: migrations 013_free_cards to 017_cards_per_winner and the copy before them; the
+//   1. the database: migrations 013_free_cards to 018_predict_paths_names and the copy before them; the
 //      switches as set; the pools (free, held, given); the matches opened for predictions; the
 //      winners by way, today and in all; and the books balance: every card given has one winner
 //      and every winner a given card; no card held for a match that is closed; a match's own cards
@@ -144,7 +144,7 @@ const n = (sql, ...args) => Number(db.prepare(sql).get(...args)?.n ?? 0);
 
 // ---------------------------------------------------------------- 1. the database
 function database() {
-  heading('1. The database (migrations 013_free_cards to 017_cards_per_winner)');
+  heading('1. The database (migrations 013_free_cards to 018_predict_paths_names)');
   if (!fs.existsSync(DB)) {
     fail('data\\sa7.db', `${DB} not found`);
     return false;
@@ -178,9 +178,14 @@ function database() {
     return false;
   }
   pass('Migration 017_cards_per_winner (T132)', `applied ${at(17)}`);
-  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[34567]\.db$/.test(f)).sort() : [];
+  if (!at(18)) {
+    fail('Migration 018_predict_paths_names (T134)', 'not applied: git pull, then deploy.ps1, then run this again');
+    return false;
+  }
+  pass('Migration 018_predict_paths_names (T134)', `applied ${at(18)}`);
+  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[345678]\.db$/.test(f)).sort() : [];
   if (copies.length) pass('The copy before migrating', `data\\backups\\${copies.at(-1)}`);
-  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db to -017.db: was the database new?');
+  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db to -018.db: was the database new?');
 
   // the switches as set
   const on = (k) => (setting(k) === true ? 'on' : 'off');
@@ -216,6 +221,20 @@ function database() {
   const now = nowS();
   // T131: a match may have both prizes (a round each); the rounds are counted, and how they are drawn
   info('Prediction rounds by draw', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND draw = 'lottery'")} open by lottery, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND draw = 'first'")} open to the earliest; ${n("SELECT count(DISTINCT provider || ' ' || provider_match_id) AS n FROM prediction_rounds WHERE status = 'open' AND kind = 'score' AND provider || ' ' || provider_match_id IN (SELECT provider || ' ' || provider_match_id FROM prediction_rounds WHERE status = 'open' AND kind = 'outcome')")} match(es) with both prizes`);
+  // T134 (ق-11.106): one path a person a match: nobody in both open prizes of a match
+  const twoPaths = n(
+    `SELECT count(*) AS n FROM predictions o JOIN prediction_rounds orr ON orr.id = o.round_id
+      WHERE orr.kind = 'outcome' AND orr.status = 'open' AND EXISTS (
+        SELECT 1 FROM predictions s JOIN prediction_rounds sr ON sr.id = s.round_id
+         WHERE sr.kind = 'score' AND sr.status = 'open' AND sr.provider = orr.provider AND sr.provider_match_id = orr.provider_match_id
+           AND ((s.device_id IS NOT NULL AND s.device_id = o.device_id) OR (s.device_id IS NULL AND o.device_id IS NULL AND s.ip = o.ip)))`,
+  );
+  if (twoPaths) fail('One path a person (T134)', `${twoPaths} prediction(s) in both prizes of an open match: send me logs\\verify\\cards.json`);
+  else pass('One path a person (T134)', 'nobody predicts both the exact score and who wins of one match');
+  info(
+    'Names (T134)',
+    `${n('SELECT count(*) AS n FROM predictions WHERE predictor_name IS NOT NULL')} prediction(s) with a name, ${n('SELECT count(*) AS n FROM predictions WHERE shown_name IS NOT NULL')} corrected, ${n('SELECT count(*) AS n FROM predictions WHERE name_hidden = 1')} hidden; ${n('SELECT count(*) AS n FROM prediction_rounds WHERE winners_visible_until > ?', now)} match(es) naming their winners now`,
+  );
   // T132: the cards each winner takes
   info('Cards per winner', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND per_winner > 1")} open prize(s) giving a winner more than one card; ${n("SELECT count(*) AS n FROM card_wins WHERE lead_id IS NOT NULL")} card(s) given with a winner's first`);
   info('Prediction rounds', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at > ?", now)} open, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at <= ?", now)} waiting for a result, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'settled'")} given out, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'cancelled'")} cancelled`);

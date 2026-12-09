@@ -14,6 +14,12 @@
 // The cards of a prize come from a pool, held at once, or are pasted for it alone, one winner for
 // each new card. A card's number shows in the winners' list only, as the winners' log shows it. How
 // the cards are drawn is the owner's: the subscribers are never told (ق-11.99).
+//
+// T134 (FR-1616; ق-11.106 to ق-11.111): one path a subscriber a match, so each prize's preview and
+// draw count its own predictions alone. The predictor's name: next to each prediction (a prize's
+// list, opened on demand) and each winner, corrected or hidden by the owner (NameCell). The exact
+// score's winners are named on the home page for cards.predict.winners_hours after the result (set
+// in PredictCard), and per match after it: other hours, or hidden now (WinnersShown).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
@@ -21,6 +27,7 @@ import { Link } from 'react-router';
 import { ApiError } from '../lib/api';
 import { whenText } from '../lib/cardTime';
 import { count, counted, type CountForms } from '../lib/format';
+import { cleanName, NAME_MAX, NAME_MIN, nameOk } from '../lib/predictorName';
 import { adminApi } from './api';
 import { CARD, CARDS, Code, CopyCode, DEVICE, INPUT, KEY, MAIN, Problem, ROUNDS_KEY, said, SOFT } from './cardsUi';
 
@@ -35,6 +42,26 @@ export interface PredictAdmin {
   /** Matches, not rounds: a match with both prizes is one. */
   open: number;
   waiting: number;
+  /** T134: the hours the exact score's winners are named on the home page, from the result (cards.predict.winners_hours). */
+  winnersHours: number;
+}
+/** A prediction's name as the owner sees it (T134). */
+export interface NameView {
+  predictionId: number;
+  /** What the subscriber wrote; null before names. */
+  name: string | null;
+  /** The owner's correction, shown instead. */
+  shownName: string | null;
+  /** Hidden from the home page. */
+  hidden: boolean;
+}
+export interface PredictionAdmin extends NameView {
+  pick: { home: number | null; away: number | null; outcome: Outcome };
+  predictedAt: string;
+  ip: string;
+  device: string;
+  late: boolean;
+  won: boolean;
 }
 export interface UpcomingMatch {
   matchId: number;
@@ -72,7 +99,9 @@ export interface RoundAdmin {
   closedBy: string | null;
   cancelReason: 'owner' | 'postponed' | 'cancelled' | null;
   /** Each winner's cards, the first first (T132). */
-  winnersList: { codes: string[]; ip: string; device: string; pick: { home: number | null; away: number | null; outcome: Outcome }; predictedAt: string }[];
+  winnersList: (NameView & { codes: string[]; ip: string; device: string; pick: { home: number | null; away: number | null; outcome: Outcome }; predictedAt: string })[];
+  /** The exact score's settled prize: its winners named on the home page until then (T134); null otherwise. */
+  winnersUntil: string | null;
   createdAt: string;
   createdBy: string | null;
 }
@@ -169,6 +198,53 @@ function NoteBox({ id, label, help, value, set }: { id: string; label: string; h
 }
 
 // ---------------------------------------------------------------- طرق التوزيع
+/** The most hours the exact score's winners are named (the registry's limit). */
+export const WINNERS_HOURS_MAX = 720;
+
+/** «مدة عرض أسماء الفائزين بالساعات» (T134, ق-11.110): from the result; 0 names nobody. */
+function WinnersHours({ hours }: { hours: number }) {
+  const qc = useQueryClient();
+  const [value, setValue] = useState(String(hours));
+  const [ok, setOk] = useState(false);
+  const id = useId();
+  const n = whole(value, 0, WINNERS_HOURS_MAX);
+  const save = useMutation({
+    mutationFn: () => adminApi.put('/api/admin/settings', { changes: { 'cards.predict.winners_hours': n } }),
+    onSuccess: () => {
+      setOk(true);
+      void qc.invalidateQueries({ queryKey: KEY });
+    },
+  });
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (n !== null && n !== hours && !save.isPending) save.mutate();
+      }}
+      onChange={() => setOk(false)}
+      className="space-y-1"
+    >
+      <label htmlFor={id} className="block text-sm">
+        مدة عرض أسماء الفائزين بالساعات
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <input id={id} inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value)} aria-invalid={n === null} className={`${INPUT} w-24`} />
+        <button type="submit" disabled={n === null || n === hours || save.isPending} className={SOFT}>
+          {save.isPending ? 'يُحفظ…' : 'احفظ المدة'}
+        </button>
+        {ok && (
+          <span role="status" className="text-sm text-ok">
+            حُفظت.
+          </span>
+        )}
+      </div>
+      <p className="text-xs text-muted">أسماء الفائزين بالنتيجة بالضبط في بطاقة «توقّع واربح» بالرئيسية، من اعتماد النتيجة. 0: لا تظهر. تُعدَّل لكل مباراة بعد اعتمادها، أو تُخفى فوراً.</p>
+      {n === null && <Problem>{`المدة عدد صحيح من 0 إلى ${count(WINNERS_HOURS_MAX)} ساعة.`}</Problem>}
+      {save.isError && <Problem>{said(save.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
+    </form>
+  );
+}
+
 export function PredictCard({ predict, go }: { predict: PredictAdmin; go: () => void }) {
   const qc = useQueryClient();
   const [note, setNote] = useState(predict.note ?? '');
@@ -207,7 +283,7 @@ export function PredictCard({ predict, go }: { predict: PredictAdmin; go: () => 
         </button>
       </div>
       <p className="text-sm text-muted">
-        تفتح التوقع لمباراة بعينها: جائزة النتيجة بالضبط، أو جائزة الفائز أو التعادل، أو الاثنتين، ولكل جائزة كروتها وعدد فائزيها وطريقة توزيعها (القرعة أو الأسبقية؛ لا يراها المشترك). يتوقع المشتركون في بطاقة «توقّع واربح» في الرئيسية حتى الصافرة، وبعد المباراة تعتمد النتيجة مرة واحدة فتُوزَّع الجائزتان، خارج السقف اليومي ومنع التكرار، وكرت واحد للمشترك من المباراة.
+        تفتح التوقع لمباراة بعينها: جائزة النتيجة بالضبط، أو جائزة الفائز أو التعادل، أو الاثنتين، ولكل جائزة كروتها وعدد فائزيها وطريقة توزيعها (القرعة أو الأسبقية؛ لا يراها المشترك). يتوقع المشتركون في بطاقة «توقّع واربح» في الرئيسية حتى الصافرة، كلٌّ في مسار واحد يختاره: النتيجة بالضبط أو الفائز أو التعادل، ويكتب اسمه. وبعد المباراة تعتمد النتيجة مرة واحدة فتُوزَّع كل جائزة على المصيبين في مسارها وحده، خارج السقف اليومي ومنع التكرار.
       </p>
       <p role="status" aria-label="حال توقّع المباراة" className="text-sm">
         مفتوحة للتوقع: {count(predict.open)} · تنتظر النتيجة: {count(predict.waiting)}
@@ -234,6 +310,7 @@ export function PredictCard({ predict, go }: { predict: PredictAdmin; go: () => 
         </div>
       </form>
       {(save.isError || saveNote.isError) && <Problem>{said(save.error ?? saveNote.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
+      <WinnersHours hours={predict.winnersHours} />
       <button type="button" onClick={go} className={SOFT}>
         إلى التوقعات
       </button>
@@ -756,14 +833,177 @@ function MatchNote({ round }: { round: RoundAdmin }) {
   );
 }
 
+const predictionsKey = (roundId: number) => [...ROUNDS_KEY, roundId, 'predictions'] as const;
+
+/** A name as the owner sees it (T134, ق-11.109): what was written, the correction shown instead, hidden or not; corrected or hidden here. */
+export function NameCell({ v }: { v: NameView }) {
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(v.shownName ?? v.name ?? '');
+  const id = useId();
+  const change = useMutation({
+    mutationFn: (body: { shownName?: string | null; hidden?: boolean }) => adminApi.put<NameView>(`/api/admin/cards/predictions/${v.predictionId}`, body),
+    onSuccess: () => {
+      setEditing(false);
+      void qc.invalidateQueries({ queryKey: ROUNDS_KEY });
+    },
+  });
+  const fixed = cleanName(text);
+  const okText = nameOk(text);
+  return (
+    <div className="space-y-1">
+      <p className="flex flex-wrap items-center gap-x-2">
+        {v.name === null ? <span className="text-muted">بلا اسم</span> : <bdi className={v.shownName !== null ? 'text-muted line-through' : 'font-medium'}>{v.name}</bdi>}
+        {v.shownName !== null && (
+          <span>
+            ← <bdi className="font-medium">{v.shownName}</bdi>
+          </span>
+        )}
+        {v.hidden && <span className="rounded-full bg-warn/15 px-2 text-xs text-warn">مخفي من الرئيسية</span>}
+      </p>
+      {editing ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (okText && !change.isPending) change.mutate({ shownName: fixed === v.name ? null : fixed });
+          }}
+          className="flex flex-wrap items-center gap-1"
+        >
+          <label htmlFor={id} className="sr-only">
+            الاسم المعروض
+          </label>
+          <input id={id} value={text} onChange={(e) => setText(e.target.value)} aria-invalid={!okText} className={`${INPUT} w-40 max-w-full`} />
+          <button type="submit" disabled={!okText || change.isPending} className={SOFT}>
+            احفظ الاسم
+          </button>
+          <button type="button" onClick={() => setEditing(false)} className="text-xs text-muted underline">
+            إلغاء
+          </button>
+        </form>
+      ) : (
+        <div className="flex flex-wrap gap-x-3 text-xs">
+          <button type="button" onClick={() => setEditing(true)} className="text-accent underline">
+            عدّل الاسم
+          </button>
+          {v.shownName !== null && (
+            <button type="button" disabled={change.isPending} onClick={() => change.mutate({ shownName: null })} className="text-accent underline">
+              الاسم الأصلي
+            </button>
+          )}
+          <button type="button" disabled={change.isPending} onClick={() => change.mutate({ hidden: !v.hidden })} className="text-accent underline">
+            {v.hidden ? 'أظهر الاسم' : 'أخفِ الاسم'}
+          </button>
+        </div>
+      )}
+      {editing && !okText && <p className="text-xs text-danger">{`الاسم من ${NAME_MIN} إلى ${NAME_MAX} حرفاً.`}</p>}
+      {change.isError && <Problem>{said(change.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
+    </div>
+  );
+}
+
+/** A prize's predictions with their names (T134): asked when opened. */
+function PredictionsList({ round: r, now }: { round: RoundAdmin; now: number }) {
+  const [open, setOpen] = useState(false);
+  const q = useQuery({
+    queryKey: predictionsKey(r.id),
+    queryFn: () => adminApi.get<{ items: PredictionAdmin[]; total: number }>(`/api/admin/cards/rounds/${r.id}/predictions`),
+    enabled: open && r.predictions > 0,
+    staleTime: 0,
+  });
+  if (r.predictions === 0) return null;
+  return (
+    <details onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)} className="text-sm">
+      <summary className="cursor-pointer text-accent">التوقعات وأسماء أصحابها ({count(r.predictions)})</summary>
+      {q.isPending && open && <p className="py-2 text-muted">يُحمَّل…</p>}
+      {q.isError && <Problem>{said(q.error, 'تعذّر التحميل، حاول مرة أخرى.')}</Problem>}
+      {q.data && (
+        <div className="relative mt-2 overflow-x-auto">
+          <table className="w-full min-w-[34rem] text-sm">
+            <caption className="sr-only">توقعات {KIND[r.kind]}</caption>
+            <thead className="text-xs text-muted">
+              <tr>
+                <th className="py-1 text-start font-normal">الاسم</th>
+                <th className="py-1 text-start font-normal">التوقع</th>
+                <th className="py-1 text-start font-normal">وقته</th>
+                <th className="py-1 text-start font-normal">العنوان والجهاز</th>
+              </tr>
+            </thead>
+            <tbody>
+              {q.data.items.map((p) => (
+                <tr key={p.predictionId} className="border-t border-line align-top">
+                  <td className="py-1.5">
+                    <NameCell key={`${p.name}-${p.shownName}-${p.hidden}`} v={p} />
+                  </td>
+                  <td className="py-1.5">
+                    {pickWords(r, p.pick)}
+                    {p.won && <span className="ms-1 text-ok">· فاز</span>}
+                    {p.late && <span className="ms-1 text-warn">· بعد الصافرة</span>}
+                  </td>
+                  <td className="py-1.5">{whenText(p.predictedAt, now)}</td>
+                  <td className="py-1.5">
+                    <span dir="ltr">{p.ip}</span> · {DEVICE[p.device] ?? p.device}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {q.data.total > q.data.items.length && <p className="pt-1 text-xs text-muted">{`يُعرض أول ${count(q.data.items.length)} من ${count(q.data.total)}.`}</p>}
+        </div>
+      )}
+    </details>
+  );
+}
+
+/** The exact score's winners on the home page after the result (T134, ق-11.110): until when; other hours from the result; hidden now. */
+function WinnersShown({ round: r, now }: { round: RoundAdmin; now: number }) {
+  const qc = useQueryClient();
+  const until = r.winnersUntil === null ? null : Date.parse(r.winnersUntil);
+  const from = r.closedAt === null ? null : Date.parse(r.closedAt);
+  const [value, setValue] = useState(until !== null && from !== null ? String(Math.max(0, Math.round((until - from) / 3_600_000))) : '24');
+  const id = useId();
+  const n = whole(value, 0, WINNERS_HOURS_MAX);
+  const change = useMutation({
+    mutationFn: (body: { winnersHours: number } | { hideWinners: true }) => adminApi.put(`/api/admin/cards/rounds/${r.id}`, body),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ROUNDS_KEY }),
+  });
+  if (until === null || r.winnersList.length === 0) return null;
+  const shown = until > now;
+  return (
+    <div className="space-y-2 border-t border-line pt-3">
+      <p role="status" aria-label="أسماء الفائزين في الرئيسية" className="text-sm">
+        {shown ? `أسماء الفائزين ظاهرة في الرئيسية حتى ${whenText(r.winnersUntil as string, now)}.` : 'أسماء الفائزين لا تظهر في الرئيسية.'}
+      </p>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="flex flex-col gap-1">
+          <label htmlFor={id} className="text-xs text-muted">
+            تظهر كم ساعة من اعتماد النتيجة
+          </label>
+          <input id={id} inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value)} aria-invalid={n === null} className={`${INPUT} w-24`} />
+        </div>
+        <button type="button" disabled={n === null || change.isPending} onClick={() => n !== null && change.mutate({ winnersHours: n })} className={SOFT}>
+          احفظ المدة
+        </button>
+        {shown && (
+          <button type="button" disabled={change.isPending} onClick={() => change.mutate({ hideWinners: true })} className={SOFT}>
+            أخفِ الأسماء الآن
+          </button>
+        )}
+      </div>
+      {n === null && <Problem>{`المدة عدد صحيح من 0 إلى ${count(WINNERS_HOURS_MAX)} ساعة.`}</Problem>}
+      {change.isError && <Problem>{said(change.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
+    </div>
+  );
+}
+
 function Winners({ round: r, now }: { round: RoundAdmin; now: number }) {
   if (r.winnersList.length === 0) return <p className="text-sm text-muted">لم يفز أحد بهذه الجائزة.</p>;
   return (
     <div className="relative overflow-x-auto">
-      <table className="w-full min-w-[30rem] text-sm">
+      <table className="w-full min-w-[38rem] text-sm">
         <caption className="sr-only">الفائزون بكروت {KIND[r.kind]}</caption>
         <thead className="text-xs text-muted">
           <tr>
+            <th className="py-1 text-start font-normal">الاسم</th>
             <th className="py-1 text-start font-normal">{r.perWinner > 1 ? 'الكروت' : 'الكرت'}</th>
             <th className="py-1 text-start font-normal">التوقع</th>
             <th className="py-1 text-start font-normal">العنوان والجهاز</th>
@@ -772,7 +1012,10 @@ function Winners({ round: r, now }: { round: RoundAdmin; now: number }) {
         </thead>
         <tbody>
           {r.winnersList.map((w) => (
-            <tr key={w.codes[0]} className="border-t border-line">
+            <tr key={w.codes[0]} className="border-t border-line align-top">
+              <td className="py-1.5">
+                <NameCell key={`${w.name}-${w.shownName}-${w.hidden}`} v={w} />
+              </td>
               <td className="py-1.5">
                 {/* every card of the winner, the first first (T132) */}
                 <ul className="space-y-1">
@@ -813,6 +1056,9 @@ function TierBlock({ round: r, pools, now }: { round: RoundAdmin; pools: PoolCho
       {r.state === 'open' && <ChangeOpen round={r} />}
       {r.state === 'waiting' && <CancelWaiting round={r} />}
       {r.state === 'settled' && <Winners round={r} now={now} />}
+      {/* the exact score's prize alone has a time (winnersUntil) */}
+      {r.state === 'settled' && <WinnersShown key={r.winnersUntil} round={r} now={now} />}
+      <PredictionsList round={r} now={now} />
       {r.state === 'cancelled' && r.cancelReason && <p className="text-sm text-muted">{CANCELLED[r.cancelReason]}</p>}
       {(r.state === 'settled' || r.state === 'cancelled') && <Leftover round={r} pools={pools} />}
     </section>

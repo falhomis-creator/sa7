@@ -2,10 +2,10 @@
 // ق-11.47): its switch and line, opening a match from a pool or with its own cards, changing it before
 // the kickoff, the result with how many win before the button, the winners, the cards left.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { byMatch, pickWords, predictProblemText, predictRule, type RoundAdmin, type RoundsList, type TierPreview, type UpcomingMatch } from '../src/admin/CardRounds';
+import { byMatch, pickWords, predictProblemText, predictRule, type NameView, type PredictionAdmin, type RoundAdmin, type RoundsList, type TierPreview, type UpcomingMatch } from '../src/admin/CardRounds';
 import type { CardSettings, Pool } from '../src/admin/Cards';
 import { routes } from '../src/app/router';
 import { makeQueryClient } from '../src/lib/queryClient';
@@ -38,6 +38,7 @@ const round = (id: number, more: Partial<RoundAdmin> = {}): RoundAdmin => ({
   closedBy: null,
   cancelReason: null,
   winnersList: [],
+  winnersUntil: null,
   createdAt: iso(S - 60),
   createdBy: 'fares',
   ...more,
@@ -57,6 +58,9 @@ let calls: Call[];
 let list: RoundsList;
 let predictOn: boolean;
 let predictNote: string | null;
+let winnersHours: number;
+/** T134: a prize's predictions with their names, by round. */
+let predictionsOf: Record<number, PredictionAdmin[]>;
 let nextId: number;
 let previewed: TierPreview[] | null;
 let override: (c: Call) => Response | null;
@@ -82,13 +86,14 @@ function backend(c: Call): Response {
       settings: SETTINGS,
       lucky: { settings: off, pool: null, problem: 'off', state: { status: 'hidden', now: iso(S) }, window: { startAt: iso(S + 3 * 3600), endAt: iso(S + 4 * 3600), open: false } },
       treasure: { settings: { enabled: false, seconds: 120, chance: 20, daily: 0, poolId: null, dlBlock: true, dlGb: 2, dlHours: 24, note: '', dlNote: '' }, pool: null, problem: 'off', givenToday: 0, stopped: null, excluded: { devices: 0, addresses: 0 } },
-      predict: { enabled: predictOn, note: predictNote, problem: predictOn ? null : 'off', open: list.rounds.filter((r) => r.state === 'open').length, waiting: list.rounds.filter((r) => r.state === 'waiting').length },
+      predict: { enabled: predictOn, note: predictNote, problem: predictOn ? null : 'off', open: list.rounds.filter((r) => r.state === 'open').length, waiting: list.rounds.filter((r) => r.state === 'waiting').length, winnersHours },
     });
   }
   if (path === '/api/admin/settings' && c.method === 'PUT') {
     const ch = b.changes as Record<string, unknown>;
     if ('cards.predict.enabled' in ch) predictOn = ch['cards.predict.enabled'] === true;
     if ('cards.predict.note' in ch) predictNote = String(ch['cards.predict.note']).trim() || null;
+    if ('cards.predict.winners_hours' in ch) winnersHours = ch['cards.predict.winners_hours'] as number;
     return json({ applied: [], reloaded: false, values: {} });
   }
   if (path === '/api/admin/cards/rounds' && c.method === 'GET') return json(list);
@@ -132,6 +137,19 @@ function backend(c: Call): Response {
     return json(list.rounds.find((r) => r.id === Number(put[1])));
   }
   if (/^\/api\/admin\/cards\/rounds\/(\d+)\/leftover$/.test(path)) return json({ moved: 2, deleted: 0, round: list.rounds[0] });
+  const listed = /^\/api\/admin\/cards\/rounds\/(\d+)\/predictions$/.exec(path);
+  if (listed) {
+    const items = predictionsOf[Number(listed[1])] ?? [];
+    return json({ items, total: items.length });
+  }
+  const name = /^\/api\/admin\/cards\/predictions\/(\d+)$/.exec(path);
+  if (name && c.method === 'PUT') {
+    const id = Number(name[1]);
+    const fix = <T extends NameView>(v: T): T => (v.predictionId === id ? { ...v, ...('shownName' in b ? { shownName: b.shownName as string | null } : {}), ...('hidden' in b ? { hidden: b.hidden as boolean } : {}) } : v);
+    for (const k of Object.keys(predictionsOf)) predictionsOf[Number(k)] = (predictionsOf[Number(k)] ?? []).map(fix);
+    list = { ...list, rounds: list.rounds.map((r) => ({ ...r, winnersList: r.winnersList.map(fix) })) };
+    return json({ predictionId: id });
+  }
   return refuse(404, 'NOT_FOUND', 'x');
 }
 
@@ -142,6 +160,8 @@ beforeEach(() => {
   calls = [];
   predictOn = false;
   predictNote = 'أهلاً بكم';
+  winnersHours = 24;
+  predictionsOf = {};
   nextId = 9;
   previewed = null;
   list = { rounds: [], upcoming: [coming(1), coming(2, { home: 'الأهلي', away: 'الاتحاد', hidden: true })] };
@@ -175,7 +195,7 @@ const sent = (method: string, path: string) => calls.filter((c) => c.method === 
 const article = (name = 'الهلال ضد النصر') => screen.findByRole('article', { name });
 
 
-const P = (more: Partial<{ enabled: boolean; note: string | null; problem: 'system_off' | 'off' | null; open: number; waiting: number }> = {}) => ({ enabled: true, note: null, problem: null, open: 0, waiting: 0, ...more });
+const P = (more: Partial<{ enabled: boolean; note: string | null; problem: 'system_off' | 'off' | null; open: number; waiting: number }> = {}) => ({ enabled: true, note: null, problem: null, open: 0, waiting: 0, winnersHours: 24, ...more });
 
 describe('the words', () => {
   it('why subscribers do not see it; the overview\'s line; a pick with the names', () => {
@@ -454,7 +474,7 @@ describe('waiting for the result', () => {
 
 describe('closed', () => {
   it('settled: the result and the winners of each prize, each card with its copy button', async () => {
-    const w = (code: string, ip: string, device: string, pick: { home: number | null; away: number | null; outcome: 'home' }, at: number) => ({ codes: [code], ip, device, pick, predictedAt: iso(at) });
+    const w = (code: string, ip: string, device: string, pick: { home: number | null; away: number | null; outcome: 'home' }, at: number) => ({ predictionId: at, name: `مشترك ${code.slice(-1)}`, shownName: null, hidden: false, codes: [code], ip, device, pick, predictedAt: iso(at) });
     list = {
       ...list,
       rounds: pair(
@@ -468,10 +488,10 @@ describe('closed', () => {
     expect(a.getAllByText('النتيجة المعتمدة: الهلال 2، النصر 1.')).toHaveLength(1);
     const [score, winner] = a.getAllByRole('table');
     expect(within(score as HTMLElement).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))).toEqual([
-      ['48217731نسخ', 'الهلال 2، النصر 1', '10.9.2.3 · أندرويد', 'اليوم 5:50 م'],
-      ['48217732نسخ', 'الهلال 2، النصر 1', '10.9.3.3 · آيفون', 'اليوم 5:51 م'],
+      ['مشترك 1عدّل الاسمأخفِ الاسم', '48217731نسخ', 'الهلال 2، النصر 1', '10.9.2.3 · أندرويد', 'اليوم 5:50 م'],
+      ['مشترك 2عدّل الاسمأخفِ الاسم', '48217732نسخ', 'الهلال 2، النصر 1', '10.9.3.3 · آيفون', 'اليوم 5:51 م'],
     ]);
-    expect(within(winner as HTMLElement).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))).toEqual([['59000001نسخ', 'فوز الهلال', '10.9.4.3 · كمبيوتر', 'اليوم 5:53 م']]);
+    expect(within(winner as HTMLElement).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))).toEqual([['مشترك 1عدّل الاسمأخفِ الاسم', '59000001نسخ', 'فوز الهلال', '10.9.4.3 · كمبيوتر', 'اليوم 5:53 م']]);
     expect(a.getByText('48217731').getAttribute('dir')).toBe('ltr');
     expect(a.getByRole('button', { name: 'نسخ الكرت 48217731' })).toBeTruthy();
     expect(a.queryByRole('button', { name: 'انقلها إلى الفئة' })).toBeNull();
@@ -617,7 +637,7 @@ describe('the cards each winner takes (T132, ق-11.100 to ق-11.104)', () => {
           perWinner: 3,
           winners: 1,
           cards: { held: 0, given: 3, leftover: 0 },
-          winnersList: [{ codes: ['48217731', '48217732', '48217733'], ip: '10.9.2.3', device: 'android', pick: { home: 2, away: 1, outcome: 'home' }, predictedAt: iso(S - 600) }],
+          winnersList: [{ predictionId: 1, name: 'سامي', shownName: null, hidden: false, codes: ['48217731', '48217732', '48217733'], ip: '10.9.2.3', device: 'android', pick: { home: 2, away: 1, outcome: 'home' }, predictedAt: iso(S - 600) }],
         }),
       ],
     };
@@ -627,5 +647,124 @@ describe('the cards each winner takes (T132, ق-11.100 to ق-11.104)', () => {
     expect(table.getByRole('columnheader', { name: 'الكروت' })).toBeTruthy();
     expect(within(table.getAllByRole('row')[1] as HTMLElement).getAllByRole('listitem').map((li) => li.textContent?.slice(0, 8))).toEqual(['48217731', '48217732', '48217733']);
     expect(s.getByText(/· صُرف 3/)).toBeTruthy();
+  });
+});
+
+describe('T134: names and the winners on the home page (ق-11.108 to ق-11.111)', () => {
+  const v = (predictionId: number, name: string | null, more: Partial<NameView> = {}): NameView => ({ predictionId, name, shownName: null, hidden: false, ...more });
+  const p = (predictionId: number, name: string | null, more: Partial<PredictionAdmin> = {}): PredictionAdmin => ({
+    ...v(predictionId, name),
+    pick: { home: 2, away: 1, outcome: 'home' },
+    predictedAt: iso(S - 600),
+    ip: '10.9.2.3',
+    device: 'android',
+    late: false,
+    won: false,
+    ...more,
+  });
+
+  it('the hours the winners are named: 24 by default, saved as cards.predict.winners_hours, 0 to 720', async () => {
+    predictOn = true;
+    await open('/admin/cards?tab=methods');
+    const card = within(screen.getByRole('region', { name: 'توقّع المباراة واربح' }));
+    expect(card.getByText(/مسار واحد يختاره/)).toBeTruthy();
+    const hours = card.getByLabelText('مدة عرض أسماء الفائزين بالساعات') as HTMLInputElement;
+    expect(hours.value).toBe('24');
+    const save = card.getByRole('button', { name: 'احفظ المدة' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    for (const bad of ['-1', '721', 'x', '1.5']) {
+      fireEvent.change(hours, { target: { value: bad } });
+      expect(card.getByText('المدة عدد صحيح من 0 إلى 720 ساعة.')).toBeTruthy();
+      expect(save.disabled).toBe(true);
+    }
+    // the same hours: nothing sent, even by Enter
+    fireEvent.change(hours, { target: { value: '24' } });
+    fireEvent.submit(hours.closest('form') as HTMLFormElement);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(sent('PUT', '/api/admin/settings')).toEqual([]);
+    fireEvent.change(hours, { target: { value: '48' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(sent('PUT', '/api/admin/settings').at(-1)?.body).toEqual({ changes: { 'cards.predict.winners_hours': 48 } }));
+    expect(await card.findByText('حُفظت.')).toBeTruthy();
+  });
+
+  it('a prize\'s predictions with their names, asked when opened; a name corrected, its own again, hidden', async () => {
+    list = { ...list, rounds: [round(1, { predictions: 2 })] };
+    predictionsOf = { 1: [p(5, 'اسم سيئ'), p(6, null, { late: true, pick: { home: 0, away: 0, outcome: 'draw' } })] };
+    await open();
+    const a = within(await article());
+    expect(sent('GET', '/api/admin/cards/rounds/1/predictions')).toEqual([]);
+    const details = a.getByText('التوقعات وأسماء أصحابها (2)').closest('details') as HTMLDetailsElement;
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    const table = within(await a.findByRole('table', { name: 'توقعات النتيجة بالضبط' }));
+    expect(table.getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))).toEqual([
+      ['اسم سيئعدّل الاسمأخفِ الاسم', 'الهلال 2، النصر 1', 'اليوم 5:50 م', '10.9.2.3 · أندرويد'],
+      ['بلا اسمعدّل الاسمأخفِ الاسم', 'الهلال 0، النصر 0· بعد الصافرة', 'اليوم 5:50 م', '10.9.2.3 · أندرويد'],
+    ]);
+    const first = within(table.getAllByRole('row')[1] as HTMLElement);
+    fireEvent.click(first.getByRole('button', { name: 'عدّل الاسم' }));
+    const box = first.getByLabelText('الاسم المعروض') as HTMLInputElement;
+    expect(box.value).toBe('اسم سيئ');
+    fireEvent.change(box, { target: { value: 'س' } });
+    expect(first.getByText('الاسم من 2 إلى 40 حرفاً.')).toBeTruthy();
+    expect((first.getByRole('button', { name: 'احفظ الاسم' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(box, { target: { value: '  مشترك   كريم ' } });
+    fireEvent.click(first.getByRole('button', { name: 'احفظ الاسم' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/cards/predictions/5')[0]?.body).toEqual({ shownName: 'مشترك كريم' }));
+    // asked again: the correction shown, the original struck
+    const row = within((await a.findAllByRole('row')).find((r) => r.textContent?.includes('مشترك كريم')) as HTMLElement);
+    expect(row.getByText('اسم سيئ').className).toMatch(/line-through/);
+    fireEvent.click(row.getByRole('button', { name: 'الاسم الأصلي' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/cards/predictions/5')[1]?.body).toEqual({ shownName: null }));
+    const again = within((await a.findAllByRole('row')).filter((r) => r.textContent?.startsWith('اسم سيئ'))[0] as HTMLElement);
+    fireEvent.click(again.getByRole('button', { name: 'أخفِ الاسم' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/cards/predictions/5')[2]?.body).toEqual({ hidden: true }));
+    expect(await a.findByText('مخفي من الرئيسية')).toBeTruthy();
+    fireEvent.click(a.getByRole('button', { name: 'أظهر الاسم' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/cards/predictions/5')[3]?.body).toEqual({ hidden: false }));
+  });
+
+  it('the exact score\'s settled prize: until when its winners are named; other hours; hidden now; nothing for who wins', async () => {
+    // two hours before the panel's clock (12:00, 7 December)
+    const closed = Math.floor(Date.parse('2026-12-07T10:00:00Z') / 1000);
+    list = {
+      ...list,
+      rounds: pair(
+        1,
+        {
+          state: 'settled',
+          result: { home: 2, away: 1 },
+          closedAt: iso(closed),
+          winnersUntil: iso(closed + 24 * 3600),
+          cards: { held: 0, given: 1, leftover: 0 },
+          winnersList: [{ ...v(3, 'سامي', { hidden: true }), codes: ['48217731'], ip: '10.9.2.3', device: 'android', pick: { home: 2, away: 1, outcome: 'home' }, predictedAt: iso(S - 7200) }],
+        },
+        { winnersUntil: null, winnersList: [], cards: { held: 0, given: 0, leftover: 0 } },
+      ),
+    };
+    await open();
+    const a = within(await article());
+    const score = within(a.getByRole('region', { name: 'النتيجة بالضبط' }));
+    expect(score.getByRole('status', { name: 'أسماء الفائزين في الرئيسية' }).textContent).toBe('أسماء الفائزين ظاهرة في الرئيسية حتى غداً 1:00 م.');
+    // the winner's name hidden from the home page, said in the winners' list
+    expect(within(score.getByRole('table')).getByText('مخفي من الرئيسية')).toBeTruthy();
+    expect((score.getByLabelText('تظهر كم ساعة من اعتماد النتيجة') as HTMLInputElement).value).toBe('24');
+    fireEvent.change(score.getByLabelText('تظهر كم ساعة من اعتماد النتيجة'), { target: { value: '6' } });
+    fireEvent.click(score.getByRole('button', { name: 'احفظ المدة' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/cards/rounds/1').at(-1)?.body).toEqual({ winnersHours: 6 }));
+    fireEvent.click(score.getByRole('button', { name: 'أخفِ الأسماء الآن' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/cards/rounds/1').at(-1)?.body).toEqual({ hideWinners: true }));
+    expect(within(a.getByRole('region', { name: 'الفائز أو التعادل' })).queryByRole('status', { name: 'أسماء الفائزين في الرئيسية' })).toBeNull();
+    cleanup();
+    // past its end: said, nothing to hide
+    list = { ...list, rounds: list.rounds.map((r) => (r.kind === 'score' ? { ...r, winnersUntil: iso(closed + 60) } : r)) };
+    await open();
+    const b = within(within(await article()).getByRole('region', { name: 'النتيجة بالضبط' }));
+    expect(b.getByRole('status', { name: 'أسماء الفائزين في الرئيسية' }).textContent).toBe('أسماء الفائزين لا تظهر في الرئيسية.');
+    expect(b.queryByRole('button', { name: 'أخفِ الأسماء الآن' })).toBeNull();
+    expect((b.getByLabelText('تظهر كم ساعة من اعتماد النتيجة') as HTMLInputElement).value).toBe('0');
   });
 });
