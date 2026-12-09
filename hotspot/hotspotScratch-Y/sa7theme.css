@@ -1,0 +1,355 @@
+/*
+ * Sa7 hotspot pages - one look for login.html, alogin.html and status.html (T135.2, decision q-12).
+ * Loaded last in each page, after its own styles, and scoped to the page's body class
+ * (sa7-login, sa7-alogin, sa7-status): it changes the look only, never a form, a field or a script.
+ * The line and the window of sa7promo.js carry the same values in their own small sheet.
+ *
+ * The values (no CSS variables: old Android browsers do not know them):
+ *   page        #eef5f2 to #f6f8fa          surface   #ffffff, border #e2ebe7
+ *   ink         #1d2a26                     muted     #5e6e69
+ *   brand       #138a5e (dark #0f6f4b)      button    #17a06d to #11804f
+ *   brand tint  #eaf6f0, border #cfe6da     accent    #e0a106, tint #fff6df, ink #8a5a00
+ *   danger      #b42318, tint #fdecea       shadow    0 1px 2px rgba(16,42,33,.05), 0 8px 24px rgba(16,42,33,.07)
+ *   corners     10 (chips), 14 (fields, buttons, inner boxes), 18 (cards)
+ *   type        13 / 15 / 17 / 20 / 24 px, system fonts only
+ * ASCII only; no MikroTik variable sign in this file.
+ */
+
+/* ------------------------------------------------------------ all three pages */
+body.sa7-login,
+body.sa7-alogin,
+body.sa7-status {
+  margin: 0;
+  background: #f6f8fa;
+  background: -webkit-linear-gradient(top, #eef5f2 0, #f6f8fa 420px, #f6f8fa 100%);
+  background: linear-gradient(180deg, #eef5f2 0, #f6f8fa 420px, #f6f8fa 100%);
+  color: #1d2a26;
+  font-family: "Segoe UI", Tahoma, "Noto Sans Arabic", "Droid Arabic Naskh", Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-text-size-adjust: 100%;
+  overflow-x: hidden;
+}
+body.sa7-login *,
+body.sa7-alogin *,
+body.sa7-status * {
+  -webkit-box-sizing: border-box;
+  box-sizing: border-box;
+}
+
+/* ------------------------------------------------------------ login.html */
+/* 15px each side: the same as bootstrap's .row takes back, so nothing is wider than the screen */
+body.sa7-login .container-fluid {
+  max-width: 1080px;
+  margin: 0 auto !important;
+  padding: 16px 15px 28px;
+}
+body.sa7-login .modern-card {
+  background: #fff !important;
+  border: 1px solid #e2ebe7;
+  border-radius: 18px;
+  padding: 20px 18px;
+  margin-bottom: 16px;
+  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+  box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+}
+/* the card of the card: the first thing on the screen, and the clearest */
+body.sa7-login .col-md-3 > .modern-card {
+  border-top: 4px solid #138a5e;
+  padding: 22px 18px 20px;
+}
+body.sa7-login .col-md-3 > .modern-card img {
+  max-height: 84px !important;
+  margin-bottom: 16px !important;
+}
+body.sa7-login #main_scratchnum {
+  height: 58px;
+  border: 2px solid #cfe0d8 !important;
+  border-radius: 14px !important;
+  background: #fbfdfc;
+  color: #1d2a26;
+  font-size: 22px !important;
+  font-weight: bold;
+  letter-spacing: 2px !important;
+  -webkit-box-shadow: none;
+  box-shadow: none;
+  -webkit-transition: border-color .15s, box-shadow .15s;
+  transition: border-color .15s, box-shadow .15s;
+}
+body.sa7-login #main_scratchnum::-webkit-input-placeholder { color: #8a9893; font-size: 16px; font-weight: normal; letter-spacing: 0; }
+body.sa7-login #main_scratchnum::placeholder { color: #8a9893; font-size: 16px; font-weight: normal; letter-spacing: 0; }
+body.sa7-login #main_scratchnum:focus {
+  border-color: #138a5e !important;
+  background: #fff;
+  outline: 0;
+  -webkit-box-shadow: 0 0 0 4px rgba(19, 138, 94, .15);
+  box-shadow: 0 0 0 4px rgba(19, 138, 94, .15);
+}
+body.sa7-login .form-group { margin-bottom: 14px; }
+body.sa7-login .login-btn {
+  background: #11804f;
+  background: -webkit-linear-gradient(top, #17a06d 0, #11804f 100%);
+  background: linear-gradient(180deg, #17a06d 0, #11804f 100%);
+  color: #fff !important;
+  border: 0;
+  border-radius: 14px !important;
+  font-weight: bold;
+  -webkit-box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
+  box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
+}
+body.sa7-login .col-md-3 .login-btn {
+  height: 56px;
+  font-size: 19px;
+}
+body.sa7-login .login-btn:hover,
+body.sa7-login .login-btn:focus {
+  background: #0f6f4b;
+  color: #fff;
+}
+body.sa7-login .login-btn:active {
+  -webkit-box-shadow: 0 2px 6px rgba(17, 128, 79, .28);
+  box-shadow: 0 2px 6px rgba(17, 128, 79, .28);
+}
+body.sa7-login .alert-danger {
+  background: #fdecea;
+  border: 1px solid #f5c9c4;
+  color: #8f1d14;
+  border-radius: 14px !important;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+/* the content column: calm, below the card */
+body.sa7-login .main .modern-card h4 {
+  color: #0f6f4b !important;
+  font-size: 17px !important;
+  border-bottom: 1px solid #e2ebe7 !important;
+}
+body.sa7-login .main .modern-card p { color: #33433e; }
+body.sa7-login .main span[style*="direction: ltr"] {
+  background: #f3f7f5 !important;
+  border: 1px solid #dbe6e1 !important;
+  border-radius: 10px !important;
+}
+body.sa7-login .main button[onclick^="copyNumber"] {
+  background: #eaf6f0 !important;
+  color: #0f6f4b !important;
+  border: 1px solid #cfe6da !important;
+  border-radius: 10px !important;
+}
+body.sa7-login .main p[style*="#0d6efd"] { color: #0f6f4b !important; }
+body.sa7-login .main div[style*="#fff3cd"] {
+  background: #fff6df !important;
+  color: #6b4a00 !important;
+  border-right-color: #e0a106 !important;
+  border-radius: 14px !important;
+}
+body.sa7-login #claim-box {
+  border: 1px solid #e2ebe7 !important;
+  border-radius: 14px !important;
+  -webkit-box-shadow: none !important;
+  box-shadow: none !important;
+}
+body.sa7-login #claim-id {
+  border: 2px solid #dbe6e1 !important;
+  border-radius: 14px !important;
+}
+body.sa7-login #claim-btn { border-radius: 14px !important; }
+body.sa7-login .custom-table-wrapper {
+  border: 1px solid #e2ebe7;
+  border-radius: 18px;
+  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+  box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+}
+body.sa7-login .custom-table-wrapper .table thead th {
+  background: #11804f !important;
+  background: linear-gradient(180deg, #17a06d 0, #11804f 100%) !important;
+  font-size: 15px;
+}
+body.sa7-login .table tbody td { padding: 12px 14px; border-top: 1px solid #edf2f0; }
+body.sa7-login .table-striped > tbody > tr:nth-of-type(odd) { background-color: #f8fbfa; }
+body.sa7-login .table tbody td[style*="#198754"] { color: #0f6f4b !important; }
+body.sa7-login .badge-blue {
+  background: #eaf6f0;
+  color: #0f6f4b;
+  border: 1px solid #cfe6da;
+  border-radius: 10px;
+  font-weight: bold;
+}
+body.sa7-login .badge-yellow {
+  background: #fff6df;
+  color: #8a5a00;
+  border: 1px solid #f1dda6;
+  border-radius: 10px;
+}
+body.sa7-login .info-box {
+  background: #fff;
+  border: 1px solid #e2ebe7;
+  border-right: 4px solid #138a5e;
+  border-radius: 14px;
+  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05);
+  box-shadow: 0 1px 2px rgba(16, 42, 33, .05);
+}
+body.sa7-login .info-box strong[style*="#0d6efd"] { color: #0f6f4b !important; }
+@media (max-width: 420px) {
+  body.sa7-login .container-fluid { padding-top: 12px; }
+  body.sa7-login .modern-card { padding: 18px 14px; }
+  body.sa7-login .table thead th,
+  body.sa7-login .table tbody td { padding: 10px 8px; }
+}
+
+/* ------------------------------------------------------------ alogin.html */
+body.sa7-alogin { text-align: center; }
+body.sa7-alogin .sa7-wrap { max-width: 420px; margin: 0 auto; padding: 40px 16px 32px; }
+body.sa7-alogin .sa7-card {
+  background: #fff;
+  border: 1px solid #e2ebe7;
+  border-top: 4px solid #138a5e;
+  border-radius: 18px;
+  padding: 26px 18px 20px;
+  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+  box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+}
+body.sa7-alogin .ok-mark {
+  width: 64px;
+  height: 64px;
+  line-height: 64px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background: #11804f;
+  background: linear-gradient(180deg, #17a06d 0, #11804f 100%);
+  color: #fff;
+  font-size: 32px;
+  -webkit-box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
+  box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
+}
+body.sa7-alogin h1 { font-size: 22px; margin: 0 0 4px; color: #1d2a26; }
+body.sa7-alogin p { margin: 0 0 20px; color: #5e6e69; }
+body.sa7-alogin .btn {
+  display: block;
+  margin: 0 0 10px;
+  padding: 13px 12px;
+  border-radius: 14px;
+  background: #11804f;
+  background: linear-gradient(180deg, #17a06d 0, #11804f 100%);
+  color: #fff;
+  font-size: 17px;
+  font-weight: bold;
+  text-decoration: none;
+  -webkit-box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
+  box-shadow: 0 6px 16px rgba(17, 128, 79, .28);
+}
+body.sa7-alogin .btn-2 {
+  background: #eaf6f0;
+  color: #0f6f4b;
+  border: 1px solid #cfe6da;
+  -webkit-box-shadow: none;
+  box-shadow: none;
+}
+body.sa7-alogin .small { display: inline-block; margin-top: 8px; padding: 6px 10px; color: #5e6e69; font-size: 15px; }
+
+/* ------------------------------------------------------------ status.html */
+body.sa7-status #kangndomain {
+  background: transparent !important;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 16px 12px 28px;
+  font-family: inherit;
+  font-size: 15px;
+  color: #1d2a26;
+}
+/* the template's table layout (its own script that turns it into blocks on phones needs jQuery,
+   which the page does not load): blocks, so the card's corners and top line draw as a card */
+body.sa7-status .kangndocontent-layout,
+body.sa7-status .kangndocontent-layout-row,
+body.sa7-status .kangndolayout-cell {
+  display: block !important;
+  width: auto !important;
+  border-collapse: separate !important;
+  background: transparent;
+}
+body.sa7-status .kangndosheet,
+body.sa7-status .kangndolayout-wrapper,
+body.sa7-status .kangndocontent,
+body.sa7-status .kangndopost {
+  background: transparent !important;
+  border: 0 !important;
+  -webkit-box-shadow: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+}
+body.sa7-status .kangndocontent .kangndopostcontent-0 .layout-item-0 {
+  background: #fff !important;
+  color: #1d2a26 !important;
+  border: 1px solid #e2ebe7;
+  border-top: 4px solid #138a5e;
+  border-radius: 18px;
+  padding: 18px 16px !important;
+  -webkit-box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+  box-shadow: 0 1px 2px rgba(16, 42, 33, .05), 0 8px 24px rgba(16, 42, 33, .07);
+}
+body.sa7-status .layout-item-0 > table { height: auto !important; }
+body.sa7-status .layout-item-0 table td { font-family: inherit; }
+body.sa7-status .layout-item-0 .table {
+  border: 0 !important;
+  margin: 0 0 4px;
+  background: transparent;
+  font-size: 15px;
+}
+body.sa7-status .layout-item-0 .table td {
+  border: 0 !important;
+  border-bottom: 1px solid #edf2f0 !important;
+  padding: 12px 4px !important;
+  color: #1d2a26;
+  font-weight: bold;
+  vertical-align: middle;
+}
+body.sa7-status .layout-item-0 .table td[align="right"] { color: #5e6e69; font-weight: normal; width: 46%; }
+body.sa7-status .layout-item-0 .table tr:hover td { background: transparent; }
+body.sa7-status .layout-item-0 .label-primary {
+  display: inline-block;
+  margin-top: 4px;
+  background: #eaf6f0;
+  color: #0f6f4b;
+  border: 1px solid #cfe6da;
+  border-radius: 10px;
+  font-weight: normal;
+  font-size: 12px;
+}
+/* the portal's link of the page: a quiet button of the brand */
+body.sa7-status .layout-item-0 div[style*="font-size: 18px"] a {
+  display: block;
+  padding: 12px;
+  border-radius: 14px;
+  background: #eaf6f0;
+  border: 1px solid #cfe6da;
+  color: #0f6f4b !important;
+  font-family: inherit;
+  font-size: 16px;
+  text-decoration: none;
+}
+body.sa7-status .layout-item-0 input[type="submit"] {
+  height: 48px;
+  margin-top: 10px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid #f1cfcb;
+  color: #b42318;
+  font-size: 16px;
+  font-weight: bold;
+  -webkit-box-shadow: none;
+  box-shadow: none;
+}
+body.sa7-status .layout-item-0 input[type="submit"]:hover { background: #fdecea; }
+body.sa7-status .kangndofooter {
+  background: transparent !important;
+  color: #5e6e69 !important;
+  margin-top: 18px;
+  font-family: inherit;
+  font-size: 13px;
+}
+body.sa7-status .kangndofooter p { color: #5e6e69 !important; margin: 4px 0; }
+body.sa7-status .kangndofooter a,
+body.sa7-status .kangndofooter a:link,
+body.sa7-status .kangndofooter a:visited { color: #0f6f4b !important; }
+body.sa7-status .kangndofooter .text-primary { color: #8a9893 !important; }

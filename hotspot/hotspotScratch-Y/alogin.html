@@ -6,32 +6,27 @@
 <title>تم تسجيل الدخول - نت صح</title>
 <meta http-equiv="pragma" content="no-cache">
 <meta http-equiv="expires" content="-1">
+<meta name="theme-color" content="#138a5e">
 <!--
   T135.2 (decision q-12): after the card is accepted, no automatic redirect any more: the window of
   sa7promo.js (the open match prediction, the owner's text, the portal's link) over this page.
   Without an answer from the portal in 1.5 s: the window with the portal's link alone. "on": false
   (turned off from /admin, or maintenance): no window, this page only. Without JavaScript or
   sa7promo.js: this page only, its links as before. The internet is open already either way.
+  Its look: sa7theme.css, as login.html and status.html.
 -->
-<style type="text/css">
-body { margin: 0; background: #f0f2f5; color: #212b36; font-family: Tahoma, Arial, sans-serif; text-align: center; }
-.ok-page { max-width: 420px; margin: 0 auto; padding: 48px 20px; }
-.ok-mark { width: 64px; height: 64px; line-height: 64px; margin: 0 auto 12px; border-radius: 50%; background: #198754; color: #fff; font-size: 34px; }
-h1 { font-size: 22px; margin: 0 0 6px; }
-p { margin: 0 0 22px; color: #555; }
-.btn { display: block; margin: 0 0 12px; padding: 12px; border-radius: 10px; background: #198754; color: #fff; font-weight: bold; text-decoration: none; }
-.btn-2 { background: #fff; color: #198754; border: 1px solid #198754; }
-.small { display: inline-block; margin-top: 6px; color: #0d6efd; font-size: 14px; }
-</style>
+<link rel="stylesheet" type="text/css" href="/sa7theme.css">
 </head>
-<body>
-<div class="ok-page">
-	<div class="ok-mark">&#10003;</div>
-	<h1>تم تسجيل الدخول بنجاح</h1>
-	<p>مرحباً بك في نت صح</p>
-	<a class="btn" href="http://192.168.76.66/?src=hs">استراحة نت صح</a>
-	<a class="btn btn-2" href="$(link-redirect)">متابعة التصفح</a>
-	<a class="small" href="$(link-status)">حالة الحساب</a>
+<body class="sa7-alogin">
+<div class="sa7-wrap">
+	<div class="sa7-card">
+		<div class="ok-mark">&#10003;</div>
+		<h1>تم تسجيل الدخول بنجاح</h1>
+		<p>مرحباً بك في نت صح، الإنترنت يعمل الآن</p>
+		<a class="btn" href="http://192.168.76.66/?src=hs">استراحة نت صح</a>
+		<a class="btn btn-2" href="$(link-redirect)">متابعة التصفح</a>
+		<a class="small" href="$(link-status)">حالة الحساب</a>
+	</div>
 </div>
 <script type="text/javascript" src="/sa7promo.js"></script>
 <script type="text/javascript">

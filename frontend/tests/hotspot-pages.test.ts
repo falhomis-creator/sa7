@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const DIR = path.resolve(import.meta.dirname, '../../hotspot');
 const BUILT = readFileSync(path.join(DIR, 'hotspotScratch-Y', 'sa7promo.js'), 'utf8');
 const ALOGIN = readFileSync(path.join(DIR, 'hotspotScratch-Y', 'alogin.html'), 'utf8');
+const THEME = readFileSync(path.join(DIR, 'hotspotScratch-Y', 'sa7theme.css'), 'utf8');
 const PORTAL = 'http://192.168.76.66';
 const NOW = Date.parse('2026-12-09T15:00:00Z');
 const KICK = NOW / 1000 + 3 * 3600;
@@ -139,7 +140,9 @@ describe('login.html: the line', () => {
     load().login();
     await settle();
     const a = document.querySelector('#sa7hs-strip a.sa7hs-strip') as HTMLAnchorElement;
-    expect(a.textContent).toContain('توقّع واربح: الهلال × النصر · دوري روشن · اليوم 9:00 م');
+    expect(a.querySelector('.sa7hs-chip')?.textContent).toBe('توقّع واربح');
+    expect(a.querySelector('.sa7hs-title')?.textContent).toBe('الهلال × النصر');
+    expect(a.querySelector('.sa7hs-sub')?.textContent).toBe('دوري روشن · اليوم 9:00 م');
     expect(a.textContent).toContain('اضغط هنا ثم أدخل كرتك، لتنتقل بعد الدخول إلى التوقع مباشرة');
     const forms = document.forms as unknown as Record<string, HTMLFormElement>;
     expect((forms.sendin?.elements.namedItem('dst') as HTMLInputElement | null)).toBeNull();
@@ -148,7 +151,7 @@ describe('login.html: the line', () => {
     expect((forms.sendin?.elements.namedItem('dst') as HTMLInputElement).value).toBe(`${PORTAL}/?src=hs#predict`);
     expect(document.activeElement?.id).toBe('main_scratchnum');
     expect(a.className).toContain('sa7hs-set');
-    expect(a.textContent).toContain('أدخل كرتك الآن، وستنتقل بعد الدخول إلى التوقع');
+    expect(a.textContent).toContain('✓ أدخل كرتك الآن، وستنتقل بعد الدخول إلى التوقع');
   });
   it('no line: no offer, off, no answer, a broken one, a past kickoff, an item for other pages', async () => {
     for (const r of [promo([]), answer({ v: 1, ttl: 15, on: false, note: null, items: [item()] }), 'error' as const, { status: 200, body: '<html>' }, { ...promo([item()]), status: 503 },
@@ -176,7 +179,8 @@ describe('login.html: the line', () => {
     await settle();
     const a = document.querySelector('a.sa7hs-strip') as HTMLAnchorElement;
     expect(a.querySelector('img, i')).toBeNull();
-    expect(a.textContent).toContain('<img src=x>فريق · <i>y</i>');
+    expect(a.querySelector('.sa7hs-title')?.textContent).toBe('<img src=x>فريق');
+    expect(a.querySelector('.sa7hs-sub')?.textContent).toBe('<i>y</i>');
   });
   it('a page without the place: the line goes on top of the body', async () => {
     document.body.innerHTML = '<p id="x">page</p>';
@@ -324,6 +328,31 @@ describe('status.html: the line, not a window', () => {
   });
 });
 
+describe('sa7theme.css: one look for the three pages', () => {
+  it('ASCII only, no MikroTik variable sign, no file from elsewhere, no CSS variables', () => {
+    expect([...THEME].filter((c) => c.charCodeAt(0) > 0x7f)).toEqual([]);
+    expect(THEME.includes('$(')).toBe(false);
+    expect(THEME).not.toMatch(/@import|url\(|var\(--/);
+  });
+  it('every rule is scoped to a page\'s body class: it can change no other page', () => {
+    const rules = THEME.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{([\s\S]*?\})\s*\}/g, '$1');
+    const selectors = [...rules.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap((m) => (m[1] as string).split(',').map((x) => x.trim()));
+    expect(selectors.length).toBeGreaterThan(40);
+    for (const sel of selectors) expect(sel, sel).toMatch(/^body\.sa7-(login|alogin|status)\b/);
+  });
+});
+
+describe('the line and the window: their own look', () => {
+  it('the window\'s main button stands out, «إغلاق / موافق» is the quiet one', async () => {
+    load().alogin();
+    await settle();
+    const css = document.getElementById('sa7hs-css')?.textContent ?? '';
+    expect(css).toMatch(/\.sa7hs-main\{background:#11804f;[^}]*color:#fff/);
+    expect(css).toMatch(/\.sa7hs-ok\{background:#eef3f1;color:#33433e/);
+    expect(document.querySelectorAll('#sa7hs-css')).toHaveLength(1);
+  });
+});
+
 describe('the new alogin.html', () => {
   it('no automatic redirect; the links as before; the window\'s script; UTF-8', () => {
     expect(ALOGIN).not.toMatch(/http-equiv="refresh"/i);
@@ -333,6 +362,8 @@ describe('the new alogin.html', () => {
     expect(ALOGIN).toContain('href="http://192.168.76.66/?src=hs"');
     expect(ALOGIN).toContain('<script type="text/javascript" src="/sa7promo.js"></script>');
     expect(ALOGIN).toContain('<meta charset="utf-8">');
+    expect(ALOGIN).toContain('<link rel="stylesheet" type="text/css" href="/sa7theme.css">');
+    expect(ALOGIN).toContain('<body class="sa7-alogin">');
     expect(ALOGIN.charCodeAt(0)).not.toBe(0xfeff);
     expect(ALOGIN).not.toMatch(/iso-8859-1/i);
   });

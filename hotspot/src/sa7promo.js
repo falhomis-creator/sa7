@@ -188,24 +188,41 @@
   }
 
   // ------------------------------------------------------------ the look
+  // The same look as the pages (hotspot/hotspotScratch-Y/sa7theme.css, its values listed there): a page
+  // without that sheet still shows the line and the window right, since these rules are their own.
+  var SHADOW = '0 1px 2px rgba(16,42,33,.05),0 8px 24px rgba(16,42,33,.07)';
+  var FONT = '"Segoe UI",Tahoma,"Noto Sans Arabic","Droid Arabic Naskh",Arial,sans-serif';
+  var GREEN = 'background:#11804f;background:-webkit-linear-gradient(top,#17a06d 0,#11804f 100%);background:linear-gradient(180deg,#17a06d 0,#11804f 100%);';
   var CSS =
-    '.sa7hs-strip{display:block;width:100%;box-sizing:border-box;margin:0;padding:10px 14px;background:#14161c;color:#f4f4f6;border:0;border-bottom:3px solid #f2a516;' +
-    'font:14px/1.6 Tahoma,Arial,sans-serif;text-align:right;direction:rtl;cursor:pointer;text-decoration:none}' +
-    '.sa7hs-strip:hover,.sa7hs-strip:focus{color:#f4f4f6;text-decoration:none;background:#1b1e26}' +
-    '.sa7hs-strip b{color:#f2a516}.sa7hs-strip .sa7hs-sub{color:#b8bcc8;font-size:12px}.sa7hs-strip .sa7hs-go{display:inline-block;margin-top:2px;color:#f2a516;font-weight:bold}' +
-    '.sa7hs-strip.sa7hs-set{border-bottom-color:#2ecc71}.sa7hs-strip.sa7hs-set .sa7hs-go{color:#2ecc71}' +
-    '.sa7hs-back{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.65);z-index:2147483000;overflow:auto;-webkit-overflow-scrolling:touch;padding:16px;box-sizing:border-box;direction:rtl}' +
-    '.sa7hs-box{max-width:420px;margin:24px auto;background:#14161c;color:#f4f4f6;border:1px solid #f2a516;border-radius:14px;padding:18px 16px 14px;box-sizing:border-box;' +
-    'font:15px/1.7 Tahoma,Arial,sans-serif;text-align:right;box-shadow:0 8px 30px rgba(0,0,0,.5)}' +
-    '.sa7hs-head{display:block;position:relative;padding-left:40px;margin:0 0 10px;font-size:18px;font-weight:bold}' +
-    '.sa7hs-x{position:absolute;left:0;top:-6px;width:40px;height:40px;border:0;background:transparent;color:#b8bcc8;font-size:26px;line-height:40px;cursor:pointer;padding:0}' +
-    '.sa7hs-note{margin:0 0 12px;white-space:pre-line;color:#dfe1e8}' +
-    '.sa7hs-item{border:1px solid #2a2e38;background:#1b1e26;border-radius:10px;padding:10px 12px;margin:0 0 10px}' +
-    '.sa7hs-item .sa7hs-title{display:block;font-weight:bold;font-size:17px}.sa7hs-item .sa7hs-sub{display:block;color:#b8bcc8;font-size:13px}' +
-    '.sa7hs-item .sa7hs-body{display:block;white-space:pre-line;margin-top:6px}.sa7hs-item .sa7hs-left{display:block;margin-top:6px;color:#f2a516;font-size:13px}' +
-    '.sa7hs-main,.sa7hs-ok{display:block;width:100%;box-sizing:border-box;border-radius:999px;padding:11px;margin:10px 0 0;text-align:center;font-weight:bold;font-size:16px;text-decoration:none;cursor:pointer}' +
-    '.sa7hs-main{background:#f2a516;color:#14161c;border:0}.sa7hs-main:hover,.sa7hs-main:focus{color:#14161c;text-decoration:none}' +
-    '.sa7hs-ok{background:#2a2e38;color:#f4f4f6;border:0}.sa7hs-cd{direction:ltr;unicode-bidi:isolate;font-family:monospace}';
+    // the line: a calm card of the page, the accent of the offer on its start side
+    '#sa7hs-strip{margin:0 0 16px}' +
+    '.sa7hs-strip{display:block;width:100%;-webkit-box-sizing:border-box;box-sizing:border-box;margin:0;padding:12px 14px;background:#fff;color:#1d2a26;' +
+    'border:1px solid #eadfc0;border-right:4px solid #e0a106;border-radius:14px;-webkit-box-shadow:' + SHADOW + ';box-shadow:' + SHADOW + ';' +
+    'font:15px/1.55 ' + FONT + ';text-align:right;direction:rtl;cursor:pointer;text-decoration:none;-webkit-tap-highlight-color:transparent;word-wrap:break-word;overflow-wrap:break-word;word-break:break-word}' +
+    '.sa7hs-strip:hover,.sa7hs-strip:focus,.sa7hs-strip:visited{color:#1d2a26;text-decoration:none;background:#fffdf7}' +
+    '.sa7hs-chip{display:inline-block;margin:0 0 4px;padding:1px 10px;border-radius:10px;background:#fff6df;color:#8a5a00;border:1px solid #f1dda6;font-size:12px;font-weight:bold;line-height:20px}' +
+    '.sa7hs-strip .sa7hs-title{display:block;font-size:16px;font-weight:bold;color:#1d2a26}' +
+    '.sa7hs-strip .sa7hs-sub{display:block;color:#5e6e69;font-size:13px}' +
+    '.sa7hs-strip .sa7hs-go{display:block;margin-top:4px;color:#0f6f4b;font-size:13px;font-weight:bold}' +
+    '.sa7hs-strip.sa7hs-set{border-color:#cfe6da;border-right-color:#138a5e;background:#f6fbf8}' +
+    // the window: a card of the same family over a dimmed page
+    '.sa7hs-back{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(14,32,26,.55);z-index:2147483000;overflow:auto;-webkit-overflow-scrolling:touch;padding:16px 12px;-webkit-box-sizing:border-box;box-sizing:border-box;direction:rtl}' +
+    '.sa7hs-box{position:relative;max-width:400px;margin:28px auto;background:#fff;color:#1d2a26;border:1px solid #e2ebe7;border-top:4px solid #138a5e;border-radius:18px;padding:18px 16px 16px;' +
+    '-webkit-box-sizing:border-box;box-sizing:border-box;font:15px/1.65 ' + FONT + ';text-align:right;word-wrap:break-word;overflow-wrap:break-word;word-break:break-word;-webkit-box-shadow:0 12px 32px rgba(14,32,26,.22);box-shadow:0 12px 32px rgba(14,32,26,.22)}' +
+    '.sa7hs-box *{-webkit-box-sizing:border-box;box-sizing:border-box}' +
+    '.sa7hs-head{display:block;position:relative;padding-left:44px;margin:0 0 10px;font-size:19px;font-weight:bold;line-height:1.4;color:#1d2a26}' +
+    '.sa7hs-x{position:absolute;left:-6px;top:-8px;width:40px;height:40px;border:0;border-radius:50%;background:#f1f5f3;color:#5e6e69;font-size:24px;line-height:40px;cursor:pointer;padding:0;font-family:Arial,sans-serif}' +
+    '.sa7hs-note{margin:0 0 12px;white-space:pre-line;color:#5e6e69}' +
+    '.sa7hs-item{border:1px solid #dcebe4;background:#f6fbf8;border-radius:14px;padding:12px 14px;margin:0 0 12px}' +
+    '.sa7hs-item .sa7hs-title{display:block;font-weight:bold;font-size:18px;color:#1d2a26}.sa7hs-item .sa7hs-sub{display:block;color:#5e6e69;font-size:13px}' +
+    '.sa7hs-item .sa7hs-body{display:block;white-space:pre-line;margin-top:6px;color:#33433e}' +
+    '.sa7hs-left{display:inline-block;margin-top:8px;padding:2px 10px;border-radius:10px;background:#fff6df;color:#8a5a00;border:1px solid #f1dda6;font-size:13px}' +
+    '.sa7hs-main,.sa7hs-ok{display:block;width:100%;border-radius:14px;margin:10px 0 0;text-align:center;font-weight:bold;text-decoration:none;cursor:pointer;font-family:' + FONT + '}' +
+    '.sa7hs-main{' + GREEN + 'color:#fff;border:0;padding:14px 12px;font-size:17px;-webkit-box-shadow:0 6px 16px rgba(17,128,79,.3);box-shadow:0 6px 16px rgba(17,128,79,.3)}' +
+    '.sa7hs-main:hover,.sa7hs-main:focus,.sa7hs-main:visited{color:#fff;text-decoration:none}' +
+    '.sa7hs-ok{background:#eef3f1;color:#33433e;border:1px solid #dbe6e1;padding:12px;font-size:16px}' +
+    '.sa7hs-ok:focus,.sa7hs-x:focus{outline:0;-webkit-box-shadow:0 0 0 3px rgba(19,138,94,.18);box-shadow:0 0 0 3px rgba(19,138,94,.18)}' +
+    '.sa7hs-cd{direction:ltr;unicode-bidi:isolate;unicode-bidi:-webkit-isolate;font-family:Menlo,Consolas,monospace;font-weight:bold}';
 
   function addCss() {
     if (document.getElementById('sa7hs-css')) return;
@@ -219,17 +236,18 @@
   /** The words that differ by kind: the prediction's, or the general ones for any other offer. */
   function words(it) {
     return it.kind === 'predict'
-      ? { label: 'توقّع واربح: ', left: 'يُقفل التوقع بعد ', go: 'إلى التوقع', title: 'توقّع واربح في استراحة نت صح' }
-      : { label: '', left: 'ينتهي بعد ', go: 'إليه في الاستراحة', title: 'استراحة نت صح' };
+      ? { label: 'توقّع واربح', left: 'يُقفل التوقع بعد ', go: 'إلى التوقع', title: 'توقّع واربح في استراحة نت صح' }
+      : { label: 'استراحة نت صح', left: 'ينتهي بعد ', go: 'إليه في الاستراحة', title: 'استراحة نت صح' };
   }
   function stripContent(box, it, go) {
-    if (words(it).label) box.appendChild(el('b', null, words(it).label));
+    box.appendChild(el('span', 'sa7hs-chip', words(it).label));
+    box.appendChild(document.createTextNode(' '));
     box.appendChild(el('span', 'sa7hs-title', text(it.title)));
     if (text(it.sub)) {
       box.appendChild(document.createTextNode(' '));
-      box.appendChild(el('span', 'sa7hs-sub', '· ' + it.sub));
+      box.appendChild(el('span', 'sa7hs-sub', it.sub));
     }
-    box.appendChild(el('br'));
+    box.appendChild(document.createTextNode(' '));
     box.appendChild(el('span', 'sa7hs-go', go));
   }
   /** The place for the line: #sa7hs-strip in the page, or the top of the body. */
@@ -273,7 +291,7 @@
         setDst(link(it.cta && it.cta.path));
         a.className = 'sa7hs-strip sa7hs-set';
         var go = a.lastChild;
-        if (go) go.textContent = 'أدخل كرتك الآن، وستنتقل بعد الدخول ' + words(it).go;
+        if (go) go.textContent = '✓ أدخل كرتك الآن، وستنتقل بعد الدخول ' + words(it).go;
         var box = document.getElementById('main_scratchnum') || (document.forms.login && document.forms.login.elements.scratchnum);
         if (box) {
           try {

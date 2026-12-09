@@ -15,9 +15,15 @@ INCLUDE = (
     '<script type="text/javascript">if (window.Sa7Promo) window.Sa7Promo.{page}();</script>\r\n'
 )
 
+THEME = '<link rel="stylesheet" type="text/css" href="/sa7theme.css">\r\n'
+
 LOGIN = [
-    # T135.2: the line of the open offer, on top (sa7promo.js fills it; empty otherwise)
-    ('  <body dir="rtl">\r\n', '  <body dir="rtl">\r\n    <div id="sa7hs-strip"></div>\r\n'),
+    # the look of the three pages (sa7theme.css, last, scoped to the body's class)
+    ('  </head>\r\n', '    ' + THEME + '  </head>\r\n'),
+    ('  <body dir="rtl">\r\n', '  <body dir="rtl" class="sa7-login">\r\n'),
+    # T135.2: the line of the open offer under the card's box and its error, so it never comes before
+    # the card (sa7promo.js fills it; empty otherwise)
+    ('          $(endif)\r\n        </div>\r\n\r\n', '          $(endif)\r\n          <div id="sa7hs-strip"></div>\r\n        </div>\r\n\r\n'),
     # the window's script, last
     ('  </body>\r\n</html>', '    ' + INCLUDE.format(page='login') + '  </body>\r\n</html>'),
     # the form has no "username" field: this line threw an error on every load (and focused nothing)
@@ -41,8 +47,10 @@ LOGIN = [
 ]
 
 STATUS = [
-    # T135.2: the line of the open offer, on top of the page (not a window)
-    ('<body>\r\n<div id="kangndomain">', '<body>\r\n<div id="sa7hs-strip"></div>\r\n<div id="kangndomain">'),
+    ('</head>\r\n<body>\r\n', THEME + '</head>\r\n<body class="sa7-status">\r\n'),
+    # T135.2: the line of the open offer, at the top of the account's card (not a window)
+    ('    <div class="kangndolayout-cell layout-item-0" style="width: 100%" >\r\n',
+     '    <div class="kangndolayout-cell layout-item-0" style="width: 100%" >\r\n<div id="sa7hs-strip"></div>\r\n'),
     ('</body></html>', INCLUDE.format(page='status') + '</body></html>'),
     # the portal's link: the same address as everywhere (the portal knows it came from the hotspot)
     ('<a href="http://192.168.76.66:80" target="_blank">', '<a href="http://192.168.76.66/?src=hs" target="_blank">'),
