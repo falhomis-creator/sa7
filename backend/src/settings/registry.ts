@@ -11,6 +11,7 @@
 //   T110  dl.rate_kbps became dl.rate_mode, dl.rate_mbps and dl.rate_percent (with dl.ratio_max_mbps),
 //         dl.allowed_exts went: story 10 as rewritten on 2026-12-03 (done). No key waits for a task now.
 
+import { MINUTES_MAX, MINUTES_MIN, PARALLEL_MAX } from '../nas/tree.js';
 import { cleanIgnore, cleanShares, DEFAULT_IGNORE, DEFAULT_SHARES, IGNORE_MAX, SHARES_MAX } from '../nas/watch.js';
 import { DEFAULT_BLOCKED_AGENTS } from '../stream/blocklist.js';
 
@@ -117,6 +118,10 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   def('nas.watch_enabled', true, bool),
   def('nas.watch_shares', [...DEFAULT_SHARES], shares, { min: 1, max: SHARES_MAX }),
   def('nas.watch_ignore', [...DEFAULT_IGNORE], folderNames, { min: 0, max: IGNORE_MAX }),
+  // decision ق-14 (T137.2): the picture of the NAS's folders (nas/tree.ts reads them)
+  def('nas.tree_enabled', true, bool),
+  def('nas.tree_parallel', 1, int(1, PARALLEL_MAX), { min: 1, max: PARALLEL_MAX }),
+  def('nas.tree_max_minutes', 60, int(MINUTES_MIN, MINUTES_MAX), { min: MINUTES_MIN, max: MINUTES_MAX, unit: 'minutes' }),
   // decision ق-11 (T129.1): the free cards. Off until the owner turns them on (cards/settings.ts reads them).
   def('cards.enabled', false, bool),
   def('cards.daily_cap', 0, int(0, 100000), { min: 0, max: 100000, unit: 'per day' }),

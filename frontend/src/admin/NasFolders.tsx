@@ -11,6 +11,7 @@
 // exists with "ربط ومزامنة", and a library is scanned and synced with "مزامنة مكتبة"; both end
 // with a proof (NasLink.tsx). Creating a library stays with the guarded batch script.
 // While a look or an operation runs the page asks every 3 seconds.
+// Decision ق-14 (T137.2): "صورة الـ NAS" (NasPicture.tsx), the picture of every folder the content tree reads.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -18,6 +19,7 @@ import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { count, counted, FILES, FOLDERS } from '../lib/format';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
+import { NasPicture } from './NasPicture';
 import { intoView, LinkControl, OpDone, OpRunning, RecentOps, SyncBox, type LibraryRef, type LinkInfo, type Linking } from './NasLink';
 
 export type FolderStatus = 'new' | 'known' | 'ignored';
@@ -324,6 +326,9 @@ export default function NasFolders() {
 
       {linking && <SyncBox libraries={libraries} busy={opBusy} onSync={(sectionId) => sync.mutate(sectionId)} onSyncFolder={(sectionId, path) => syncFolder.mutate({ sectionId, path })} />}
       {linking && <RecentOps ops={done ? linking.recent.filter((o) => o.id !== done.id) : linking.recent} />}
+
+      {/* ق-14 (T137.2): the picture of the NAS's folders, for the content tree */}
+      <NasPicture />
 
       {/* a fresh form after each save: the key makes React start it again from the saved values */}
       <Watched key={JSON.stringify([d.enabled, d.shares, d.ignore])} data={d} onSaved={(text) => setNotice({ ok: true, text })} />

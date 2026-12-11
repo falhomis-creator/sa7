@@ -22,6 +22,7 @@ import { yemenClock } from '../jellyfin/schedule.js';
 import type { Db } from './db.js';
 import { deleteOldMatches } from '../matches/store.js';
 import { deleteOldViews } from '../stats/views.js';
+import { deleteOldTreeRows } from '../nas/tree.js';
 import { deleteOldNasRows } from '../nas/watch.js';
 import { deleteOldDownloadRows } from '../downloads/clients.js';
 import { deleteOldPredictions } from '../cards/predict.js';
@@ -62,7 +63,8 @@ export function nightlyCleanup(db: Db, nowMs: number = Date.now()): Housekeeping
       out.reports = Number(db.prepare("DELETE FROM reports WHERE status = 'resolved' AND resolved_at < ?").run(nowS - REPORTS_KEEP_DAYS * 86_400).changes);
       out.matches = deleteOldMatches(db, nowS);
       out.views = deleteOldViews(db, nowS);
-      out.nas = deleteOldNasRows(db, nowS);
+      // ق-14.13: the picture of the NAS's folders counts with the NAS rows
+      out.nas = deleteOldNasRows(db, nowS) + deleteOldTreeRows(db, nowS);
       out.downloads = deleteOldDownloadRows(db, nowMs);
       out.predictions = deleteOldPredictions(db, nowS);
     });

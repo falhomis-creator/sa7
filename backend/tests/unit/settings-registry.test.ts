@@ -12,6 +12,7 @@ import { migrate } from '../../src/db/migrate.js';
 import { SyncScheduler } from '../../src/jellyfin/schedule.js';
 import { readDownloadSettings } from '../../src/downloads/rate.js';
 import { readWatchSettings } from '../../src/nas/watch.js';
+import { readTreeSettings } from '../../src/nas/tree.js';
 import { readCardSettings } from '../../src/cards/settings.js';
 import { readLuckySettings } from '../../src/cards/lucky.js';
 import { readTreasureSettings } from '../../src/cards/treasure.js';
@@ -101,6 +102,10 @@ describe('the readers take what the registry lets through, and nothing else', ()
     'nas.watch_enabled': (db) => readWatchSettings(db).enabled,
     'nas.watch_shares': (db) => readWatchSettings(db).shares,
     'nas.watch_ignore': (db) => readWatchSettings(db).ignore,
+    // decision ق-14: the picture of the NAS's folders
+    'nas.tree_enabled': (db) => readTreeSettings(db).enabled,
+    'nas.tree_parallel': (db) => readTreeSettings(db).parallel,
+    'nas.tree_max_minutes': (db) => readTreeSettings(db).maxMinutes,
     // decision ق-11 (T129.1): the free cards
     'cards.enabled': (db) => readCardSettings(db).enabled,
     'cards.daily_cap': (db) => readCardSettings(db).dailyCap,

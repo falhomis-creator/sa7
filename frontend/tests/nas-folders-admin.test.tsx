@@ -67,6 +67,7 @@ beforeEach(() => {
       calls.push({ method, url, body });
       if (url === '/api/admin/me') return json({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 0, newFolders } });
       if (fail && url === fail.url && method !== 'GET') return json(fail.body, fail.status);
+      if (url === '/api/admin/nas-tree') return json({ settings: { enabled: true, parallel: 1, maxMinutes: 60 }, running: null, runs: [], shares: [], totals: { folders: 0, files: 0 }, blockedBy: null });
       if (url === '/api/admin/nas-folders') return json(data);
       if (url === '/api/admin/nas-folders/scan' && method === 'POST') {
         data = { ...data, running: { scanId: 8, startedAt: '2026-12-05T02:00:00.000Z' } };

@@ -139,6 +139,7 @@ beforeEach(() => {
         meCalls += 1;
         return json({ username: 'fares', alerts: { reports: 0, requests: 0, channelsDown: 0, pendingSections: 0, newFolders: data.counts.new } });
       }
+      if (url === '/api/admin/nas-tree') return json({ settings: { enabled: true, parallel: 1, maxMinutes: 60 }, running: null, runs: [], shares: [], totals: { folders: 0, files: 0 }, blockedBy: null });
       if (url === '/api/admin/nas-folders') return json(data);
       if (url.startsWith('/api/admin/nas-folders/browse?')) {
         const q = new URLSearchParams(url.slice(url.indexOf('?') + 1));

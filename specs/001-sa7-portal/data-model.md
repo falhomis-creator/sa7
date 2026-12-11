@@ -83,6 +83,7 @@
 | `014_predictions.sql` | القرار ق-11 (T129.5) | `prediction_rounds`، `predictions` |
 | `015_download_hours.sql` | القرار ق-11 (T130.1) | `download_hours` |
 | `019_search_names.sql` | القرار ق-13 (T136) | العمود `file_folder` في `titles`، والعمود `search_aliases` في `title_overrides` (لا جدول جديد) |
+| `020_folders.sql` | القرار ق-14 (T137) | `catalog_folders`، `nas_tree`، `nas_tree_shares`، `nas_tree_runs`، والعمود `catalog_folder_id` في `titles` |
 
 `admin_users` و`admin_sessions` و`blocked_log` في الأساس رغم أن مهامها في US2 وUS3، لأن الإدارة والحماية من أولوية P1 وتُنشر قبل الانتقال للمنفذ 80.
 
@@ -147,6 +148,9 @@ CREATE TABLE settings (
 | `nas.watch_enabled` | `true` | — | الخلفية (فحص المجلدات بعد المزامنة الليلية) | لا | ق-02 |
 | `nas.watch_shares` | `["sa7-02", "sa7-03", "sa7-04", "sa7-05", "sa7-06", "sa7-07", "sa7-08"]` | 1–20 عنصر، كل عنصر اسم مشاركة (حروف لاتينية وأرقام و`.` و`_` و`-`) | الخلفية | لا | ق-02 |
 | `nas.watch_ignore` | `["NVR", "استراحة صح", "Ply", "قسم اللعاب الكمبيوتر", "قسم الجوال", "قسم التصاميم والجرافيكس", "برامج الكمبيوتر", "homes", "all", "Public"]` | 0–100 عنصر، كل عنصر 1–120 حرفاً | الخلفية | لا | ق-02 |
+| `nas.tree_enabled` | `true` | — | الخلفية (صورة مجلدات الـ NAS بعد قياس الأحجام الليلي) | لا | ق-14 |
+| `nas.tree_parallel` | `1` | 1–4 | الخلفية (مجلدات تُقرأ في الوقت نفسه) | لا | ق-14 |
+| `nas.tree_max_minutes` | `60` | 5–240 | الخلفية (سقف التشغيل الواحد بالدقائق) | لا | ق-14 |
 | `cards.enabled` | `false` | — | الخلفية (الزر العام للكروت المجانية، ق-11.1) | لا | FR-1612 |
 | `cards.daily_cap` | `0` | 0–100000 (`0` بلا سقف) | الخلفية (ما تصرفه ساعة الحظ والكنز معاً في يوم اليمن، ق-11.9) | لا | FR-1612 |
 | `cards.repeat_block` | `true` | — | الخلفية (منع تكرار السحب، ق-11.11) | لا | FR-1612 |
@@ -1709,6 +1713,103 @@ UPDATE titles SET file_folder = (
      AND substr(f.nas_path, length(f.nas_path) - length(f.file_name) + 1) = f.file_name
    ORDER BY f.version_index, f.id LIMIT 1)
  WHERE kind IN ('movie', 'video');
+```
+
+# 020_folders — مجلدات الفهرس وصورة مجلدات الـ NAS (القرار ق-14، T137 · FR-1619)
+
+*(خطة المالك 2026-12-12: شجرة المحتوى في الإدارة (T138) والتصفح الهرمي للمشتركين (T139) تقرآن هذه الطبقة. اعتمد ق-14.1 إلى ق-14.3 في 01:12، وتفصيل T137 مع ق-14.4 إلى ق-14.14 في 02:05، وأضاف إلى ق-14.8 ألا تُحذف السنوات من أسماء المجلدات.)* **لا تُقرأ الـ NAS ولا يُسأل Jellyfin عند فتح أي صفحة.** `catalog_folders` تبنيها المزامنة من المسارات التي تحفظها أصلاً (`backend/src/catalog/folders.ts`)؛ و`nas_tree` تقرؤها الخلفية ليلاً من الـ NAS بأسماء المجلدات فقط (`backend/src/nas/tree.ts`). المساران في العقد §6.13، والأداة للقراءة فقط `backend\dist\cli\folders.js` (`catalog/folderReport.ts`).
+
+| القرار | المضمون |
+|---|---|
+| ق-14.1 | *(اعتمده المالك 2026-12-12)* `catalog_folders` تُبنى أثناء المزامنة، وصورة `nas_tree` ليلية مع زر تحديث يدوي، بلا قراءة حية للـ NAS عند فتح الصفحات. |
+| ق-14.2 | *(اعتمده المالك 2026-12-12؛ يُبنى في T138)* شجرة المحتوى: التبويب ← القسم ← المجلدات ← العمل ← المواسم والحلقات، مع فرعَي «على الـ NAS وغير مربوط» و«مربوط وغير ظاهر». |
+| ق-14.3 | *(اعتمده المالك 2026-12-12؛ يُبنى في T138)* أدوات اللوحة القائمة من كل عقدة، وزر واحد جديد «إعادة قراءة هذا المجلد» (يستعمل قراءة المجلد الواحد في `nas/tree.ts`). |
+| ق-14.4 | *(اعتمده المالك 2026-12-12)* **جذور القسم:** مسارات مكتبته في Jellyfin (`GET /Library/VirtualFolders` بمفتاح الإدارة، مرة في كل مزامنة تبني المجلدات). بلا المفتاح: أطول مجلد مشترك بين أعمال القسم، لكل مشاركة. إن لم يجب Jellyfin تبقى المجلدات كما كانت في هذه المزامنة، لأن جذوراً أخرى تغيّر أرقامها. المكتبة على مجلدات السنوات (ق-05.12) تصير سنواتها جذورها. |
+| ق-14.5 | *(اعتمده المالك 2026-12-12)* **مجلد العمل:** المسلسل في المجلد الذي فوق مجلده؛ الفيلم والمقطع في الذي فوق مجلده إن لم يكن فيه شيء لعمل آخر، وإلا في مجلده (المسرحية بجزأين مجلد فيه عملان)؛ الصوت في مجلد ملفه. العمل الذي مجلده هو مجلد المكتبة نفسه يظهر فيه. العمل خارج كل الجذور، أو بلا مسار على الـ NAS، بلا مجلد (`catalog_folder_id` فارغ). |
+| ق-14.6 | *(اعتمده المالك 2026-12-12)* تُحفظ السلسلة كاملة من الجذر إلى مجلد كل عمل، و`pass_through = 1` للمجلد الذي تحته مجلد واحد ولا عمل فيه: يُتجاوز في العرض (T139) ولا يُحذف. |
+| ق-14.7 | *(اعتمده المالك 2026-12-12)* **ثبات الأرقام:** المجلد يُعرف بقسمه ومساره (`UNIQUE (section_id, path_key)`)، فرقمه باقٍ بين المزامنات؛ لا يُكتب إلا ما تغيّر. المجلد الذي يختفي يُحذف صفه، والرابط القديم إليه يرجع إلى أول القسم (T139). `lo` و`hi` يرقّمان مجلدات القسم بترتيب أسمائها، فما تحت مجلد مدى واحد. المجلد نفسه في مكتبتين صف في كل قسم. |
+| ق-14.8 | *(اعتمده المالك 2026-12-12 بإضافته)* **الاسم للمشتركين** (`display_name`): الترميز مُصلَح، والشرطة السفلية مسافة، ووسم `[tmdbid-…]` محذوف، وترقيم البداية من رقم إلى ثلاثة أرقام مع علامته محذوف (`1-اليمنية` ← «اليمنية»، `02. خليجي` ← «خليجي»، `(4) …`). **السنة لا تُحذف أبداً:** أربعة أرقام ليست ترقيماً (`2023`، `2024 - رمضان`، `2021-2022` كما هي)، ولا رقم تليه مسافة فقط («7 أيام»)، ولا ما لا يبقى بعده حرف («1-2»). المسار الكامل (`path`) للإدارة وحدها، لا يُرسل لمشترك أبداً (د2). إعادة تسمية المجلد وإخفاؤه من اللوحة مع T139. |
+| ق-14.9 | *(اعتمده المالك 2026-12-12)* **ما تقرؤه الصورة:** المشاركات والأسماء المستثناة نفسها في فحص المجلدات الجديدة (`nas.watch_shares`، `nas.watch_ignore`). المستثنى يُكتب صفه بحالة `ignored` ولا يُدخل إليه، ومجلدات النظام (`@Recycle`، `.streams`…) لا تُكتب. |
+| ق-14.10 | *(اعتمده المالك 2026-12-12)* **الحمل على الـ NAS:** أسماء فقط، لا يُفتح ملف ولا يُسأل عن حجمه. مجلد واحد في المرة (`nas.tree_parallel` من 1 إلى 4)، و15 ثانية لكل مجلد، وسقف للتشغيل (`nas.tree_max_minutes`، 60 افتراضياً). التشغيل الذي يبلغ سقفه يقف ويقول ذلك، والتالي يبدأ بالمشاركات الأقدم قراءة كاملة (`nas_tree_shares`). المجلد «اختفى» (`gone_at`) فقط إن قُرئ أبوه ولم يكن فيه، ومعه كل ما تحته؛ ومن لم يُقرأ (`unread`) يبقى بما كان له. إن لم يجب أي مجلد فالتشغيل «فشل» ولا يُستنتج شيء. |
+| ق-14.11 | *(اعتمده المالك 2026-12-12)* **الترتيب ليلاً:** المزامنة الكاملة، ثم التنظيف، ثم فحص المجلدات الجديدة (ق-02)، ثم قياس الأحجام (ق-09)، ثم الصورة (`nas.tree_enabled`). وزر «تحديث صورة الـ NAS» يُرفض برسالة إن كان فحص أو قياس أو قراءة أخرى يعمل: قارئ واحد للـ NAS في الوقت نفسه. |
+| ق-14.12 | *(اعتمده المالك 2026-12-12)* **ما يُخزَّن من كل جهة:** من الـ NAS ملفات كل مجلد مباشرة (`media_here`، ومنها صوت `audio_here`)، وما لا يقرؤه Jellyfin أو لم يكتمل (`other_here`)، ومجموعه مع ما تحته (`media_total`)، والمكتبات التي يقع تحتها. ومن البوابة في كل مجلد فهرس أعماله وملفاتها (`titles_*`، `files_total`). **ما قرأه Jellyfin لكل مجلد لا يُخزَّن** (يحتاج سؤال Jellyfin عن كل مكتبة كل ليلة)؛ عند الفرق تعطي «ربط ومزامنة» و«مزامنة هذا المجلد» الإثبات التفصيلي. |
+| ق-14.13 | *(اعتمده المالك 2026-12-12)* **الاحتفاظ:** المجلد الذي اختفى يبقى 30 يوماً ثم يُحذف، وآخر 200 تشغيل للصورة (التنظيف الليلي، `deleteOldTreeRows`). |
+| ق-14.14 | *(اعتمده المالك 2026-12-12)* **لاحقاً، ليس الآن:** أن يقرأ فحص المجلدات الجديدة وقياس الأحجام من الصورة بدل قراءتهما الخاصة للـ NAS. لا يتغيران في T137. |
+
+**قراءة مجلد واحد وما تحته** (لـ«إعادة قراءة هذا المجلد» في T138): 2000 مجلد أو دقيقة على الأكثر، ثم تُحسب المجاميع فوقه من جديد.
+
+```sql
+CREATE TABLE catalog_folders (
+  id           INTEGER PRIMARY KEY,
+  section_id   INTEGER NOT NULL REFERENCES sections (id) ON DELETE CASCADE,
+  parent_id    INTEGER REFERENCES catalog_folders (id) ON DELETE CASCADE,   -- NULL: مجلد مكتبة (جذر)
+  path_key     TEXT    NOT NULL,              -- "sa7-05/sa7/sa7/المسرحيات": بلا الخادم، حروف صغيرة، NFC
+  path         TEXT    NOT NULL,              -- كما هو على الـ NAS؛ للإدارة وحدها، لا يُرسل لمشترك (د2)
+  name         TEXT    NOT NULL,              -- اسم المجلد كما هو
+  display_name TEXT    NOT NULL,              -- الاسم المنظف للمشتركين (ق-14.8)
+  depth        INTEGER NOT NULL CHECK (depth >= 0),
+  pass_through INTEGER NOT NULL DEFAULT 0 CHECK (pass_through IN (0, 1)),   -- مجلد واحد تحته ولا عمل فيه (ق-14.6)
+  lo           INTEGER NOT NULL,              -- ترتيب المجلد في قسمه؛ ما تحته بين lo وhi
+  hi           INTEGER NOT NULL,
+  titles_here  INTEGER NOT NULL DEFAULT 0 CHECK (titles_here >= 0),
+  titles_total INTEGER NOT NULL DEFAULT 0 CHECK (titles_total >= 0),
+  files_total  INTEGER NOT NULL DEFAULT 0 CHECK (files_total >= 0),
+  built_at     INTEGER NOT NULL,
+  UNIQUE (section_id, path_key),
+  CHECK (lo <= hi),
+  CHECK ((parent_id IS NULL) = (depth = 0))
+) STRICT;
+CREATE INDEX catalog_folders_parent ON catalog_folders (parent_id);
+CREATE INDEX catalog_folders_range ON catalog_folders (section_id, lo, hi);
+CREATE INDEX catalog_folders_key ON catalog_folders (path_key);
+
+-- المجلد الذي يظهر فيه العمل؛ NULL: لا مسار له على الـ NAS، أو لم تُبنَ المجلدات بعد
+ALTER TABLE titles ADD COLUMN catalog_folder_id INTEGER REFERENCES catalog_folders (id) ON DELETE SET NULL;
+CREATE INDEX titles_catalog_folder ON titles (catalog_folder_id) WHERE catalog_folder_id IS NOT NULL;
+
+CREATE TABLE nas_tree (
+  id            INTEGER PRIMARY KEY,
+  path_key      TEXT    NOT NULL UNIQUE,      -- "sa7-05/sa7/sa7/المسرحيات"؛ المشاركة وحدها جذر
+  parent_id     INTEGER REFERENCES nas_tree (id) ON DELETE CASCADE,
+  share         TEXT    NOT NULL,             -- بحروف صغيرة
+  name          TEXT    NOT NULL,
+  path          TEXT    NOT NULL,             -- \\192.168.50.233\sa7-05\SA7\sa7\المسرحيات
+  depth         INTEGER NOT NULL CHECK (depth >= 0),
+  status        TEXT    NOT NULL CHECK (status IN ('listed', 'pending', 'ignored', 'unread')),
+  media_here    INTEGER NOT NULL DEFAULT 0 CHECK (media_here >= 0),    -- ملفات فيديو أو صوت يقرؤها Jellyfin، فيه مباشرة
+  audio_here    INTEGER NOT NULL DEFAULT 0 CHECK (audio_here >= 0),    -- منها صوت فقط
+  other_here    INTEGER NOT NULL DEFAULT 0 CHECK (other_here >= 0),    -- فيديو أو صوت لا يقرؤه Jellyfin، أو تحميل لم يكتمل
+  dirs_here     INTEGER NOT NULL DEFAULT 0 CHECK (dirs_here >= 0),
+  media_total   INTEGER NOT NULL DEFAULT 0 CHECK (media_total >= 0),   -- هو وكل ما تحته
+  libraries     TEXT    CHECK (libraries IS NULL OR json_valid(libraries)),   -- أسماء مكتبات Jellyfin التي يقع تحت مسارها
+  is_location   INTEGER NOT NULL DEFAULT 0 CHECK (is_location IN (0, 1)),   -- هو نفسه مسار مكتبة
+  search_name   TEXT    NOT NULL,             -- الاسم مطبَّعاً للبحث في الشجرة
+  first_seen_at INTEGER NOT NULL,
+  listed_at     INTEGER,                      -- آخر قراءة لأسمائه؛ NULL: لم يُقرأ قط
+  gone_at       INTEGER,                      -- قُرئ أبوه ولم يكن فيه
+  CHECK ((parent_id IS NULL) = (depth = 0))
+) STRICT;
+CREATE INDEX nas_tree_parent ON nas_tree (parent_id);
+CREATE INDEX nas_tree_gone ON nas_tree (gone_at) WHERE gone_at IS NOT NULL;
+
+CREATE TABLE nas_tree_shares (
+  share        TEXT    PRIMARY KEY,           -- بحروف صغيرة
+  completed_at INTEGER                        -- آخر قراءة كاملة لها؛ الأقدم يُقرأ أولاً (ق-14.10)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE nas_tree_runs (
+  id           INTEGER PRIMARY KEY,
+  source       TEXT    NOT NULL CHECK (source IN ('nightly', 'admin', 'folder')),
+  folder_key   TEXT,                          -- لقراءة مجلد واحد وما تحته
+  status       TEXT    NOT NULL CHECK (status IN ('running', 'ok', 'partial', 'failed', 'interrupted')),
+  started_at   INTEGER NOT NULL,
+  finished_at  INTEGER,
+  folders_read INTEGER NOT NULL DEFAULT 0,
+  unreadable   INTEGER NOT NULL DEFAULT 0,
+  shares_done  TEXT    CHECK (shares_done IS NULL OR json_valid(shares_done)),
+  message      TEXT,
+  CHECK ((source = 'folder') = (folder_key IS NOT NULL))
+) STRICT;
 ```
 
 # «تصحيح المطابقة»: هوية العمل على TMDB من اللوحة (القرار ق-07)

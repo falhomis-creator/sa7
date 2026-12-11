@@ -14,6 +14,7 @@
 // FR-1601) under the tab that matches its kind. One that disappears becomes 'gone' and keeps its
 // settings; if it comes back it returns as 'pending' so the owner confirms it.
 
+import { buildFolders } from '../catalog/folders.js';
 import { parentFolder, refreshSearchText } from '../catalog/searchNames.js';
 import type { Db } from '../db/db.js';
 import { JellyfinError, type JellyfinClient } from './client.js';
@@ -24,7 +25,7 @@ import {
 import { splitEpisodes, type Split } from './episodes.js';
 import type { BaseItemDto } from './types.js';
 
-export type CatalogSource = Pick<JellyfinClient, 'views' | 'pages' | 'items' | 'seasons' | 'episodes'> & Partial<Pick<JellyfinClient, 'adminSeries'>>;
+export type CatalogSource = Pick<JellyfinClient, 'views' | 'pages' | 'items' | 'seasons' | 'episodes'> & Partial<Pick<JellyfinClient, 'adminSeries' | 'virtualFolders' | 'hasAdminKey'>>;
 export type RunKind = 'full' | 'incremental' | 'section';
 export type RunSource = 'boot' | 'timer' | 'nightly' | 'admin';
 export type RunStatus = 'ok' | 'partial' | 'failed';
@@ -87,6 +88,8 @@ class RunState {
   changed = 0;
   removed = 0;
   notes: string[] = [];
+  /** ق-14: the sections where a work was written differently or removed; their folders are built again. */
+  touched = new Set<number>();
   /** ق-13.3: the film folders this run put works in or took works from. */
   folders = new Map<string, { section: number; folder: string }>();
   readonly id: number;
@@ -216,6 +219,8 @@ export class CatalogSync {
         this.db.prepare('UPDATE sections SET item_count = (SELECT count(*) FROM titles WHERE section_id = ?), last_synced_at = ?, updated_at = ? WHERE id = ?')
           .run(s.id, this.nowS(), this.nowS(), s.id);
       }
+      // ق-14: the folders of the catalogue, for every section of a full run, for those that changed otherwise
+      await this.writeFolders(kind === 'incremental' ? [...st.touched] : targets.map((s) => s.id));
       // Every section's counter again, once all are done: a title that sits in two libraries
       // (a library made twice on the same folders, 2026-12-03) is counted in the first and then
       // taken by the second, and a library that is gone from Jellyfin is not synced at all.
@@ -305,6 +310,32 @@ export class CatalogSync {
     }
     const removed = this.db.prepare('DELETE FROM titles WHERE section_id = ? AND seen_run <> ?').run(s.id, st.id).changes;
     st.removed += Number(removed);
+    if (removed) st.touched.add(s.id);
+  }
+
+  /**
+   * ق-14.4: the libraries' own folders from Jellyfin (admin key) as the roots; without the key, the
+   * folder each section's works share. When Jellyfin does not answer, the folders are left as they
+   * are this time (other roots would change their numbers).
+   */
+  private async writeFolders(sectionIds: number[]): Promise<void> {
+    if (!sectionIds.length) return;
+    let locations: Map<string, string[]> | null = null;
+    if (this.source.virtualFolders && this.source.hasAdminKey) {
+      try {
+        locations = new Map((await this.source.virtualFolders()).map((v) => [(v.ItemId ?? '').replace(/-/g, '').toLowerCase(), (v.Locations ?? []).filter((l): l is string => typeof l === 'string')]));
+      } catch (e) {
+        this.log.warn(`catalogue folders not built this time: Jellyfin did not give its libraries (${e instanceof Error ? e.message : String(e)})`);
+        return;
+      }
+    }
+    try {
+      const built = buildFolders(this.db, sectionIds, locations, this.nowS());
+      const changed = built.filter((b) => b.inserted || b.updated || b.deleted);
+      if (changed.length) this.log.info(`catalogue folders: ${changed.map((b) => `section ${b.sectionId} ${b.folders} (+${b.inserted} ~${b.updated} -${b.deleted})`).join(', ')}`);
+    } catch (e) {
+      this.log.warn(`catalogue folders could not be built: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** ق-13.3: a folder this run puts a work in or takes one from. */
@@ -524,7 +555,11 @@ export class CatalogSync {
     }
     // ق-13: the search text from the name, the files just written and the owner's other names
     const search = refreshSearchText(this.db, titleId);
-    if (!old || old.jf_etag !== row.jf_etag || search?.changed || old.latest_year !== years.latest || yearsMoved) st.changed++;
+    if (!old || old.jf_etag !== row.jf_etag || search?.changed || old.latest_year !== years.latest || yearsMoved) {
+      st.changed++;
+      st.touched.add(s.id);
+      if (old && old.section_id !== s.id) st.touched.add(old.section_id);
+    }
     return true;
   }
 

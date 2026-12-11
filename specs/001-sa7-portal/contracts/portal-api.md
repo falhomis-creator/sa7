@@ -1696,6 +1696,21 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 - الإعدادات `hotspot.promo.enabled` و`hotspot.promo.note` (0–200 حرف بأسطر) و`hotspot.promo.cap_hours` (0–72) تُحفظ بـ`PUT /api/admin/settings` كغيرها. **بعد أي تغيير ناجح تحت `/api/admin/`** (طلب غير GET برد أقل من 400: إعداد، فتح مباراة للتوقع، نصها، إلغاؤها، الصيانة…) يُعاد بناء الملف فوراً (ق-12.2).
 - الحماية كبقية `/api/admin/*`: من السيرفر وحده، بجلسة.
 
+### 6.13 صورة مجلدات الـ NAS — القرار ق-14 · FR-1619 · T137.2
+
+للمدير وحده، من جهاز الإدارة. لا مسار للمشترك هنا. `backend/src/admin/nasTree.ts`، والقراءة نفسها في `backend/src/nas/tree.ts`.
+
+| المسار | الطلب | الرد |
+|---|---|---|
+| `GET /api/admin/nas-tree` | — | `{ settings: { enabled, parallel, maxMinutes }, running: { runId, source, folder, startedAt, foldersRead } \| null, runs: [TreeRun] (آخر 10), shares: [{ share, completedAt \| null, folders, files, unread, notReadYet }], totals: { folders, files }, blockedBy: نص \| null }` |
+| `POST /api/admin/nas-tree/refresh` | `{}` (الصورة كلها) أو `{ "folder": "<path_key>" }` (مجلد وما تحته) | `202 { runId }` |
+
+- `TreeRun` = `{ id, source: "nightly" | "admin" | "folder", folder, status: "running" | "ok" | "partial" | "failed" | "interrupted", startedAt, finishedAt, foldersRead, unreadable, sharesDone: [share], message }`.
+- `files` عدد ما يقرؤه Jellyfin من الملفات في المشاركة كلها؛ `unread` مجلدات لم تُقرأ أسماؤها في آخر محاولة؛ `notReadYet` مجلدات عُرفت ولم يصلها تشغيل بعد (تشغيل بلغ سقفه).
+- `blockedBy` يقول لماذا لا يبدأ تشغيل الآن (قراءة جارية، أو فحص المجلدات الجديدة، أو قياس الأحجام)، و`null` حين يبدأ.
+- **الرفض:** `409 CONFLICT` برسالة `blockedBy` نفسها أثناء أي قارئ آخر للـ NAS (ق-14.11)، أو لمجلد مستثنى؛ `404` لمجلد ليس في الصورة أو اختفى؛ `422` لجسم فيه غير `folder`.
+- لا شيء يُكتب على الـ NAS أو في Jellyfin. الإعدادات `nas.tree_enabled` و`nas.tree_parallel` و`nas.tree_max_minutes` تُغيَّر بـ`PUT /api/admin/settings` (§6.4).
+
 ## 7. رموز الأخطاء
 
 | الرمز | HTTP | المعنى | الرسالة للمشترك |

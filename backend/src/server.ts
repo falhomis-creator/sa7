@@ -40,6 +40,7 @@ import { backupAlert } from './upkeep/status.js';
 import { NasOps } from './nas/ops.js';
 import { NasWatcher, listDir, readWatchSettings } from './nas/watch.js';
 import { SizeMeter } from './nas/sizes.js';
+import { NasTreeReader, readTreeSettings } from './nas/tree.js';
 
 export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
@@ -70,6 +71,14 @@ export async function main(): Promise<FastifyInstance> {
     const nasWatcher = new NasWatcher({ db, jf, nasRoot: `\\\\${config.nasHost}`, log: syncLog });
     // Decision ق-09: the room each title takes on the NAS, for "المحتوى الراكد" (sizes are read; nothing is written there)
     const sizeMeter = new SizeMeter({ db, nasHost: config.nasHost, log: syncLog });
+    // Decision ق-14 (T137.2): the picture of the NAS's folders (names only), one reader of the NAS at a time
+    const nasTree = new NasTreeReader({
+      db,
+      jf,
+      nasRoot: `\\\\${config.nasHost}`,
+      log: syncLog,
+      busy: () => (nasWatcher.running ? 'فحص المجلدات الجديدة جارٍ الآن.' : sizeMeter.running ? 'قياس الأحجام جارٍ الآن.' : null),
+    });
     // Decision ق-05: "ربط ومزامنة" from /admin, under the batch script's own guards and lock file
     const planFile = path.join(config.paths.root, 'deploy', 'verify', 'libraries-plan.json');
     // what the panel adds to the plan is kept beside the database: the plan itself is a file of the repository (ق-05.13)
@@ -111,6 +120,7 @@ export async function main(): Promise<FastifyInstance> {
       // ق-02: the page of unlinked NAS folders; the plan of batches says which batch takes a folder
       nasWatch: { watcher: nasWatcher, planFile, addedFile, ops: nasOps },
       stale: { meter: sizeMeter },
+      nasTree: { reader: nasTree },
       titleMatch: new TitleMatcher({ db, jf, catalog: sync, log: syncLog }),
       // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
@@ -148,6 +158,7 @@ export async function main(): Promise<FastifyInstance> {
     if (nasWatcher.recoverInterrupted()) log.warn('a look at the NAS folders was interrupted by the last stop');
     if (nasOps.recoverInterrupted()) log.warn('a link or a library sync asked from /admin was interrupted by the last stop');
     if (sizeMeter.recoverInterrupted()) log.warn('a measure of the sizes on the NAS was interrupted by the last stop');
+    if (nasTree.recoverInterrupted()) log.warn('a reading of the NAS picture was interrupted by the last stop');
     const scheduler = new SyncScheduler(sync, db, {
       housekeeping: () => {
         const h = nightlyCleanup(db);
@@ -163,13 +174,23 @@ export async function main(): Promise<FastifyInstance> {
           log.warn(`the look at the NAS folders did not start: ${e instanceof Error ? e.message : String(e)}`);
         }
         // ق-09: then the sizes, one reader of the NAS at a time; a run already going (asked from /admin) is enough
-        void Promise.resolve(look).then(() => {
-          try {
-            void sizeMeter.start('nightly')?.done;
-          } catch (e) {
-            log.warn(`the measure of the sizes did not start: ${e instanceof Error ? e.message : String(e)}`);
-          }
-        });
+        void Promise.resolve(look)
+          .then(() => {
+            try {
+              return sizeMeter.start('nightly')?.done;
+            } catch (e) {
+              log.warn(`the measure of the sizes did not start: ${e instanceof Error ? e.message : String(e)}`);
+              return undefined;
+            }
+          })
+          // ق-14.11: then the picture of the NAS's folders
+          .then(() => {
+            try {
+              if (readTreeSettings(db).enabled) void nasTree.start('nightly')?.done;
+            } catch (e) {
+              log.warn(`the picture of the NAS did not start: ${e instanceof Error ? e.message : String(e)}`);
+            }
+          });
       },
     });
 

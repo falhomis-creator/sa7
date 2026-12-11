@@ -98,6 +98,16 @@ class FakeJellyfin implements CatalogSource {
     this.hit('episodes');
     return this.episodes_.get(id) ?? [];
   }
+  /** ق-14.4: the libraries' folders with the admin key; undefined = no admin key; 'fail' = Jellyfin refuses. */
+  folders_: { ItemId: string; Locations: string[] }[] | 'fail' | undefined = undefined;
+  get hasAdminKey(): boolean {
+    return this.folders_ !== undefined;
+  }
+  async virtualFolders(): Promise<{ ItemId: string; Locations: string[]; Name: string }[]> {
+    this.hit('folders');
+    if (this.folders_ === 'fail') throw new JellyfinError('http', 'Jellyfin answered HTTP 500 to GET /Library/VirtualFolders', 500);
+    return (this.folders_ ?? []).map((f) => ({ ...f, Name: 'x' }));
+  }
   /** What the admin key sees (T058d): undefined = no admin key; 'fail' = Jellyfin refuses. */
   admin_: BaseItemDto[] | 'fail' | 'down' | undefined = undefined;
   async adminSeries(libraryId: string): Promise<BaseItemDto[] | null> {
@@ -656,6 +666,58 @@ describe('ق-13: the names a film is searched by (T136, FR-1618)', () => {
     await sync.run('full', { source: 'timer' });
     expect(search('روائع')).toEqual(['Play 1', 'Play 2', 'Play 3', 'Play 4', 'Play 5', 'Play 6']);
     expect(search('كلاسيكيات')).toEqual(['Play 7', 'Play 8']);
+  });
+});
+
+describe('ق-14: the folders of the catalogue (T137.1)', () => {
+  const folders = () => q<{ section: string; path_key: string; titles_total: number }>(
+    'SELECT s.jf_name AS section, f.path_key, f.titles_total FROM catalog_folders f JOIN sections s ON s.id = f.section_id ORDER BY s.id, f.lo',
+  );
+  const folderOf = (jfId: string) => one<{ k: string | null }>('SELECT f.path_key AS k FROM titles t LEFT JOIN catalog_folders f ON f.id = t.catalog_folder_id WHERE t.jf_id = ?', jfId).k;
+
+  it('built at the end of a full run: without the admin key, from the folder the works share', async () => {
+    for (let n = 1; n <= 3; n++) jf.movie(n);
+    jf.series(7, [[1, 2]]);
+    await sync.run('full', { source: 'boot' });
+    expect(folders()).toEqual([
+      { section: 'الأفلام العربية', path_key: 'sa7-02/الافلام', titles_total: 3 },
+      { section: 'مسلسلات', path_key: 's', titles_total: 1 },
+    ]);
+    expect(folderOf(hex(1))).toBe('sa7-02/الافلام');
+    expect(jf.calls).not.toContain('folders');
+  });
+
+  it('with the admin key, from the libraries\' own folders; an incremental run builds again only the section that changed', async () => {
+    jf.folders_ = [{ ItemId: LIB_AR, Locations: ['\\\\192.168.50.233\\sa7-02'] }, { ItemId: LIB_TV, Locations: ['\\\\nas\\s'] }];
+    jf.movie(1);
+    jf.series(7, [[1]]);
+    await sync.run('full', { source: 'boot' });
+    // one film alone in its folder: shown in the library's folder (ق-14.5)
+    expect(folders().map((f) => f.path_key)).toEqual(['sa7-02', 's']);
+    jf.clock += 600;
+    jf.calls = [];
+    await sync.run('incremental', { source: 'timer' });
+    expect(jf.calls).not.toContain('folders');
+    const m = jf.movie(2, { MediaSources: [{ Id: hex(2), Path: '\\\\192.168.50.233\\sa7-02\\جديد\\فيلم 2\\فيلم 2.mkv', Container: 'mkv' }] });
+    m._saved = jf.clock;
+    jf.clock += 600;
+    await sync.run('incremental', { source: 'timer' });
+    expect(jf.calls.filter((c) => c === 'folders')).toHaveLength(1);
+    expect(folderOf(hex(2))).toBe('sa7-02/جديد');
+  });
+
+  it('when Jellyfin does not give its libraries, the folders stay as they were and the run is still good', async () => {
+    jf.folders_ = [{ ItemId: LIB_AR, Locations: ['\\\\192.168.50.233\\sa7-02'] }];
+    jf.movie(1);
+    await sync.run('full', { source: 'boot' });
+    const before = folders();
+    jf.folders_ = 'fail';
+    jf.movie(2, { MediaSources: [{ Id: hex(2), Path: '\\\\192.168.50.233\\sa7-02\\آخر\\فيلم 2.mkv', Container: 'mkv' }] });
+    jf.clock += 600;
+    const r = await sync.run('full', { source: 'timer' });
+    expect(r).toMatchObject({ status: 'ok' });
+    expect(folders()).toEqual(before);
+    expect(folderOf(hex(2))).toBeNull();
   });
 });
 
