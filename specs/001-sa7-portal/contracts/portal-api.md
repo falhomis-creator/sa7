@@ -1103,6 +1103,13 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 - `MatchResult` = `{ status: "ok" | "partial" | "failed", message, tmdbId, before: { tmdbId, name, year }, after: { name, originalTitle, year, pictureChanged } | null, synced, at, by }`. `ok`: الهوية في Jellyfin والبوابة أخذتها. `partial`: الهوية في Jellyfin، والبوابة لم تأخذها بعد أو Jellyfin لم يُنهِ الجلب في المهلة. `failed`: الهوية لم تتغير، و`after: null`.
 - إلى Jellyfin: `POST /Items/RemoteSearch/Series|Movie` و`POST /Items/RemoteSearch/Apply/{itemId}?replaceAllImages=true` (مرة واحدة، مهلة 15 دقيقة) و`GET /Items?ids=…`، كلها بمفتاح الإدارة. ثم المزامنة السريعة القائمة (§6.3).
 
+*(T136، القرار ق-13 · FR-1618)* **الأسماء التي يُبحث بها عن العمل** (`backend/src/admin/titles.ts` و`catalog/searchNames.ts`، و`frontend/src/admin/SearchNames.tsx`):
+
+- `PUT /api/admin/titles/{id}/override` يقبل `"searchAliases": ["اسم", …] | null` مع بقية حقوله أو وحده: حتى 10 أسماء، كل اسم من 2 إلى 80 حرفاً بعد ضغط الفراغات؛ الفارغ والمكرر بعد التطبيع يُتركان؛ `[]` أو `null` يحذفها. غير ذلك ← `422` مع `details.searchAliases`. **الحفظ يكتب نص البحث فوراً.**
+- `GET /api/admin/titles/{id}` (ومعه رد `PUT`) يضيف `"searchAliases": [نص]` كما حُفظت، و`"searchNames": { "folder": نص | null, "files": [نص] }`: اسم مجلد العمل الخاص الذي يُبحث به (`null`: لا يُستعمل، ق-13.3) وأسماء ملفاته المنظفة (حتى 3، ق-13.4 وق-13.5). للمسلسل والصوت `folder: null` و`files: []`.
+- صف `title_overrides` يبقى ما دامت فيه أسماء أخرى، و`DELETE …/override` يحذفها مع غيرها ويعيد كتابة نص البحث.
+- `GET /api/search` و`GET /api/admin/titles?q=` بلا تغيير في الشكل: يجدان العمل بالأسماء الجديدة أيضاً.
+
 ### 6.7 مسارات الإدارة للقصص اللاحقة
 
 نفس الأعراف (`GET` قائمة، `POST` إضافة `201`، `PUT /{id}` تعديل، `DELETE /{id}` حذف `204`، `PUT …/order` ترتيب). الحقول هي أعمدة الجدول المذكور في `data-model.md` بأسماء camelCase.

@@ -16,6 +16,7 @@ import { ApiError } from '../lib/api';
 import { duration } from '../lib/format';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
 import { TitleDownload, type AdminEpisode, type AdminRate, type TitleDownloadState } from './TitleDownload';
+import { SearchNames, type SearchNamesState } from './SearchNames';
 import { TitleMatch } from './TitleMatch';
 
 export type ReportKind = 'no_audio' | 'subtitles' | 'not_playing' | 'stutter' | 'wrong_file' | 'other';
@@ -65,6 +66,10 @@ export interface AdminTitle {
   /** T110: its speed policy, what applies and the numbers of its first file. */
   downloadRate: AdminRate;
   episodes: AdminEpisode[];
+  /** T136 (ق-13.6): the owner's other names for the search. */
+  searchAliases?: string[];
+  /** T136 (ق-13.8): what the work is searched by beside its name: its own folder and its file names. */
+  searchNames?: SearchNamesState;
 }
 
 const KEY = [ADMIN_KEY, 'reports'] as const;
@@ -290,6 +295,7 @@ export function TitleFix({ id, busy, run }: { id: string; busy: boolean; run: Ru
         {t.section.status !== 'active' && <span className="text-xs text-warn">قسمه غير ظاهر للمشتركين أصلاً.</span>}
       </div>
       <TitleDownload id={id} name={t.name} series={t.kind === 'series'} download={t.download} downloadRate={t.downloadRate} episodes={t.episodes} busy={busy} run={run} />
+      <SearchNames key={(t.searchAliases ?? []).join('\n')} id={id} kind={t.kind} aliases={t.searchAliases ?? []} names={t.searchNames ?? null} busy={busy} run={run} />
       {(t.kind === 'series' || t.kind === 'movie') && <TitleMatch id={id} visible={t.visible} />}
       {t.files.length > 0 && (
         <ul className="space-y-0.5 text-xs text-faint" aria-label="ملفاته">

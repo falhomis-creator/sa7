@@ -14,6 +14,7 @@
 // FR-1601) under the tab that matches its kind. One that disappears becomes 'gone' and keeps its
 // settings; if it comes back it returns as 'pending' so the owner confirms it.
 
+import { parentFolder, refreshSearchText } from '../catalog/searchNames.js';
 import type { Db } from '../db/db.js';
 import { JellyfinError, type JellyfinClient } from './client.js';
 import {
@@ -86,6 +87,8 @@ class RunState {
   changed = 0;
   removed = 0;
   notes: string[] = [];
+  /** ق-13.3: the film folders this run put works in or took works from. */
+  folders = new Map<string, { section: number; folder: string }>();
   readonly id: number;
   readonly total: number;
   constructor(runId: number, total: number) {
@@ -209,6 +212,7 @@ export class CatalogSync {
       for (const s of targets) {
         if (kind === 'incremental') await this.incrementalSection(st, s, since as number);
         else await this.fullSection(st, s);
+        this.settleFolders(st);
         this.db.prepare('UPDATE sections SET item_count = (SELECT count(*) FROM titles WHERE section_id = ?), last_synced_at = ?, updated_at = ? WHERE id = ?')
           .run(s.id, this.nowS(), this.nowS(), s.id);
       }
@@ -296,8 +300,33 @@ export class CatalogSync {
       st.notes.push(`"${s.jf_name}": Jellyfin returned ${seenHere} of ${before} titles; nothing was removed (is the NAS reachable?)`);
       return;
     }
+    for (const r of this.db.prepare('SELECT DISTINCT file_folder FROM titles WHERE section_id = ? AND seen_run <> ? AND file_folder IS NOT NULL').all(s.id, st.id) as { file_folder: string }[]) {
+      this.touchFolder(st, s.id, r.file_folder);
+    }
     const removed = this.db.prepare('DELETE FROM titles WHERE section_id = ? AND seen_run <> ?').run(s.id, st.id).changes;
     st.removed += Number(removed);
+  }
+
+  /** ق-13.3: a folder this run puts a work in or takes one from. */
+  private touchFolder(st: RunState, section: number, folder: string | null): void {
+    if (folder) st.folders.set(`${section}\n${folder}`, { section, folder });
+  }
+
+  /**
+   * ق-13.3: the works of a folder whose number of works changed during the run, composed again once
+   * the run is done with the section: those written before the last of them came were composed with
+   * the count of that moment (a new folder of seven films: the first six took its name). Only a
+   * folder a work came into or left is looked at; a full run where nothing moved looks at none.
+   */
+  private settleFolders(st: RunState): void {
+    this.db.tx(() => {
+      for (const f of st.folders.values()) {
+        for (const t of this.db.prepare('SELECT id FROM titles WHERE section_id = ? AND file_folder = ?').all(f.section, f.folder) as { id: number }[]) {
+          refreshSearchText(this.db, t.id);
+        }
+      }
+    });
+    st.folders.clear();
   }
 
   private async incrementalSection(st: RunState, s: SectionRow, since: number): Promise<void> {
@@ -429,8 +458,8 @@ export class CatalogSync {
       lang = (files[0] as FileRow).lang;
     }
 
-    const old = this.db.prepare('SELECT id, jf_etag, search_text, latest_year FROM titles WHERE jf_id = ?').get(row.jf_id) as
-      | { id: number; jf_etag: string | null; search_text: string; latest_year: number | null }
+    const old = this.db.prepare('SELECT id, section_id, jf_etag, search_text, latest_year, file_folder FROM titles WHERE jf_id = ?').get(row.jf_id) as
+      | { id: number; section_id: number; jf_etag: string | null; search_text: string; latest_year: number | null; file_folder: string | null }
       | undefined;
 
     // ق-08: the newest year, and every year the title is listed under. A series whose episodes
@@ -438,14 +467,22 @@ export class CatalogSync {
     const hadYears = old ? this.yearsOf(old.id) : [];
     const years = titleYears(row.kind, row.year, item.Path, split ? split.years : hadYears, new Date(this.now()).getUTCFullYear() + 1);
 
-    // search_text is left out of the UPDATE: rewriting it would rewrite the search index row.
+    // ق-13.3: the folder a film's first file lies in, for its own folder's name in the search.
+    const fileFolder = row.kind === 'movie' || row.kind === 'video' ? parentFolder(files.find((f) => f.nas_path)?.nas_path) : null;
+    if (fileFolder !== (old?.file_folder ?? null) || (old && old.section_id !== s.id)) {
+      this.touchFolder(st, s.id, fileFolder);
+      if (old) this.touchFolder(st, old.section_id, old.file_folder);
+    }
+
+    // search_text is left out of the UPDATE: rewriting it would rewrite the search index row. It is
+    // composed once the files are written (catalog/searchNames.ts, ق-13), and written when it differs.
     const titleId = Number(
       (
         this.db
           .prepare(`INSERT INTO titles (jf_id, section_id, kind, name, original_title, sort_name, year, overview, rating, official_rating,
                       runtime_s, album, artist, poster_tag, backdrop_tag, poster_ratio, added_at, premiere_date, season_count, episode_count,
-                      quality, lang_derived, lang_source, compat, search_text, jf_etag, seen_run, updated_at, latest_year, folder, tmdb_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                      quality, lang_derived, lang_source, compat, search_text, jf_etag, seen_run, updated_at, latest_year, folder, tmdb_id, file_folder)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (jf_id) DO UPDATE SET
                       section_id = excluded.section_id, kind = excluded.kind, name = excluded.name, original_title = excluded.original_title,
                       sort_name = excluded.sort_name, year = excluded.year, overview = excluded.overview, rating = excluded.rating,
@@ -454,19 +491,17 @@ export class CatalogSync {
                       added_at = excluded.added_at, premiere_date = excluded.premiere_date, quality = excluded.quality,
                       lang_derived = excluded.lang_derived, lang_source = excluded.lang_source, compat = excluded.compat,
                       jf_etag = excluded.jf_etag, seen_run = excluded.seen_run, updated_at = excluded.updated_at,
-                      latest_year = excluded.latest_year, folder = excluded.folder, tmdb_id = excluded.tmdb_id
+                      latest_year = excluded.latest_year, folder = excluded.folder, tmdb_id = excluded.tmdb_id, file_folder = excluded.file_folder
                     RETURNING id`)
           .get(
             row.jf_id, s.id, row.kind, row.name, row.original_title, row.sort_name, row.year, row.overview, row.rating, row.official_rating,
             row.runtime_s, row.album, row.artist, row.poster_tag, row.backdrop_tag, row.poster_ratio, row.added_at, row.premiere_date,
-            quality, lang.lang, lang.source, compat, row.search_text, row.jf_etag, st.id, now, years.latest, row.folder, row.tmdb_id,
+            quality, lang.lang, lang.source, compat, row.search_text, row.jf_etag, st.id, now, years.latest, row.folder, row.tmdb_id, fileFolder,
           ) as { id: number }
       ).id,
     );
-    if (old && old.search_text !== row.search_text) this.db.prepare('UPDATE titles SET search_text = ? WHERE id = ?').run(row.search_text, titleId);
     // (a year that moved is a change too: the cards and the year filter show it, and their ETags follow the count)
     const yearsMoved = this.writeYears(titleId, hadYears, years.years);
-    if (!old || old.jf_etag !== row.jf_etag || old.search_text !== row.search_text || old.latest_year !== years.latest || yearsMoved) st.changed++;
 
     this.writeGenres(titleId, row.genres);
     // Files outside the series' folder are left out here (T058c rule 2); another series may take them (T058d).
@@ -487,6 +522,9 @@ export class CatalogSync {
       for (const f of files) this.writeFile(st, titleId, null, f);
       this.db.prepare('DELETE FROM media_files WHERE title_id = ? AND seen_run <> ?').run(titleId, st.id);
     }
+    // ق-13: the search text from the name, the files just written and the owner's other names
+    const search = refreshSearchText(this.db, titleId);
+    if (!old || old.jf_etag !== row.jf_etag || search?.changed || old.latest_year !== years.latest || yearsMoved) st.changed++;
     return true;
   }
 

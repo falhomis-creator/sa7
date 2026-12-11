@@ -183,7 +183,10 @@ describe('later full syncs', () => {
     const r = await sync.run('full', { source: 'nightly' });
     expect(r?.changed).toBe(1);
     expect(search('كوميديا')).toEqual(['سهرة كوميدية']);
-    expect(search('فيلم 1')).toEqual([]);
+    // its file is still "فيلم 1.mkv": found by it too (ق-13.1), the old name itself is gone from the index
+    expect(search('فيلم 1')).toEqual(['سهرة كوميدية']);
+    // their folder "الافلام" is a word of the section's name, not a film's own (ق-13.3)
+    expect(search('الافلام')).toEqual([]);
     db.raw.exec("INSERT INTO titles_fts (titles_fts) VALUES ('integrity-check')");
   });
 
@@ -601,6 +604,58 @@ describe('ق-09: the folder of a series and the TMDB number (T127)', () => {
     jf.clock += 600;
     await sync.run('full', { source: 'timer' });
     expect(q('SELECT tmdb_id FROM titles ORDER BY id').map((r) => (r as { tmdb_id: string | null }).tmdb_id)).toEqual(['777', null, null]);
+  });
+});
+
+describe('ق-13: the names a film is searched by (T136, FR-1618)', () => {
+  const PLAYS = '\\\\192.168.50.233\\sa7-05\\SA7\\sa7\\المسرحيات';
+  const play = (n: number, name: string, folder: string, file: string): Item =>
+    jf.movie(n, { Name: name, MediaSources: [{ Id: hex(n), Path: `${PLAYS}\\${folder}\\${file}`, Container: 'mp4', MediaStreams: [{ Type: 'Video', Codec: 'h264', Width: 1280 }] }] });
+
+  it('its own folder and its file names, written with the title; a second run changes nothing', async () => {
+    play(1, 'School of Troublemakers', 'مدرسة المشاغبين', 'Madraset.El.Moshaghbeen.1973.720p.WEB-DL.mp4');
+    for (let n = 2; n <= 8; n++) play(n, `Play ${n}`, 'مسرحيات متفرقة', `مسرحية رقم ${n}.mp4`);
+    const first = await sync.run('full', { source: 'boot' });
+    expect(first).toMatchObject({ status: 'ok', changed: 8 });
+    expect(one('SELECT file_folder FROM titles WHERE jf_id = ?', hex(1))).toEqual({ file_folder: `${PLAYS}\\مدرسة المشاغبين` });
+    expect(search('مدرسة المشاغبين')).toEqual(['School of Troublemakers']);
+    expect(search('Moshaghbeen 1973')).toEqual(['School of Troublemakers']);
+    expect(search('مسرحيه رقم 5')).toEqual(['Play 5']);
+    // seven plays lie in one folder: a category, whose name is nobody's
+    expect(search('متفرقه')).toEqual([]);
+    jf.clock += 600;
+    const again = await sync.run('full', { source: 'timer' });
+    expect(again).toMatchObject({ status: 'ok', changed: 0 });
+  });
+
+  it('follows the file when it moves, and keeps the owner\'s other names across syncs', async () => {
+    const it1 = play(1, 'School of Troublemakers', 'مدرسة المشاغبين', 'a.mp4');
+    await sync.run('full', { source: 'boot' });
+    db.raw.exec(`INSERT INTO title_overrides (title_jf_id, search_aliases) VALUES ('${hex(1)}', 'المشاغبين القديمة')`);
+    (it1.MediaSources as { Path: string }[])[0]!.Path = `${PLAYS}\\العيال كبرت\\a.mp4`;
+    it1.Etag = 'e2';
+    jf.clock += 600;
+    const r = await sync.run('full', { source: 'timer' });
+    expect(r).toMatchObject({ changed: 1 });
+    expect(search('العيال كبرت')).toEqual(['School of Troublemakers']);
+    expect(search('مدرسة المشاغبين')).toEqual([]);
+    expect(search('القديمه')).toEqual(['School of Troublemakers']);
+  });
+
+  it('a folder that falls to six works becomes theirs in the same run; one that grows to seven stops being', async () => {
+    for (let n = 1; n <= 7; n++) play(n, `Play ${n}`, 'روائع', `${n}.mp4`);
+    play(8, 'Play 8', 'كلاسيكيات', '8.mp4');
+    await sync.run('full', { source: 'boot' });
+    expect(search('روائع')).toEqual([]);
+    expect(search('كلاسيكيات')).toEqual(['Play 8']);
+    // the last play written moves from the seven to the other folder: six and two
+    const moved = jf.items_[6] as Item;
+    (moved.MediaSources as { Path: string }[])[0]!.Path = `${PLAYS}\\كلاسيكيات\\7.mp4`;
+    moved.Etag = 'e2';
+    jf.clock += 600;
+    await sync.run('full', { source: 'timer' });
+    expect(search('روائع')).toEqual(['Play 1', 'Play 2', 'Play 3', 'Play 4', 'Play 5', 'Play 6']);
+    expect(search('كلاسيكيات')).toEqual(['Play 7', 'Play 8']);
   });
 });
 

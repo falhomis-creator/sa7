@@ -5,7 +5,7 @@
 //
 //   GET    /api/admin/titles?q=…              { items: [{ id, name, kind, year, section, hidden, hiddenUntil }] } (hidden ones too)
 //   GET    /api/admin/titles/{id}             AdminTitle
-//   PUT    /api/admin/titles/{id}/override    { langBadge?, hidden?, hiddenUntil?, hiddenReason?, download?, downloadRate? } -> AdminTitle
+//   PUT    /api/admin/titles/{id}/override    { langBadge?, hidden?, hiddenUntil?, hiddenReason?, download?, downloadRate?, searchAliases? } -> AdminTitle
 //   DELETE /api/admin/titles/{id}/override    204
 //   PUT    /api/admin/episodes/{id}/download  { download?, downloadRate? } -> AdminEpisode
 //
@@ -19,6 +19,11 @@
 // tab or a section), with what applies now and from which level, and the numbers themselves for its
 // first file: the bytes per second of one download and the seconds it takes. So the owner reads
 // the real speed before and after a save.
+//
+// T136 (ق-13.6, ق-13.8; FR-1618): the owner's other names of a work ("searchAliases"), kept with his
+// other corrections, and what the work is searched by beside its name ("searchNames": its own
+// folder's name and its file names, as catalog/searchNames.ts reads them). A save writes the search
+// text at once; it does not wait for a sync.
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -32,6 +37,7 @@ import {
   choiceOf, downloadRate, downloadSeconds, effectiveRate, parseRateChoice, RATE_COLUMNS, readDownloadSettings,
   type DownloadSettings, type EffectiveRate, type RateChoice, type RateLevels,
 } from '../downloads/rate.js';
+import { refreshSearchText, parseAliases, searchNamesOf } from '../catalog/searchNames.js';
 import { AppError } from '../lib/errors.js';
 import type { StreamPolicy } from '../stream/authorize.js';
 
@@ -93,6 +99,10 @@ export interface AdminTitle {
   downloadRate: AdminRate;
   /** A series' episodes in order, each with its own setting; [] for anything else (it has none). */
   episodes: AdminEpisode[];
+  /** T136 (ق-13.6): the owner's other names for the search, as he wrote them. */
+  searchAliases: string[];
+  /** T136 (ق-13.8): what the work is searched by beside its name and the other names: its own folder's name and its file names. */
+  searchNames: { folder: string | null; files: string[] };
 }
 
 interface Row extends DownloadLevels, RateLevels {
@@ -211,7 +221,13 @@ export function adminTitle(db: Db, rawId: string, nowS: number, policy: StreamPo
     // the speed of the same first version; a series has no file of its own, each episode has
     downloadRate: rateOf(choiceOf(r.rt_title_mode, r.rt_title_value), effectiveRate(r, settings), rows[0] ?? null, settings),
     episodes: episodesOf(db, r.tid, r, visible, nasHost),
+    ...searchFields(db, r.tid),
   };
+}
+
+function searchFields(db: Db, tid: number): Pick<AdminTitle, 'searchAliases' | 'searchNames'> {
+  const n = searchNamesOf(db, tid);
+  return { searchAliases: n?.aliases ?? [], searchNames: { folder: n?.folder ?? null, files: n?.files ?? [] } };
 }
 
 const change = z
@@ -222,6 +238,7 @@ const change = z
     hiddenReason: z.string().nullable().optional(),
     download: z.enum(DOWNLOAD_CHOICES).optional(),
     downloadRate: z.unknown().optional(),
+    searchAliases: z.unknown().optional(),
   })
   .strict();
 
@@ -239,11 +256,19 @@ export function setOverride(db: Db, rawId: string, raw: unknown, nowS: number, p
   if (!parsed.success) throw new AppError('VALIDATION', { details: Object.fromEntries(parsed.error.issues.map((i) => [i.path.join('.') || 'body', i.message])) });
   const b = parsed.data;
   const t = adminTitle(db, rawId, nowS, policy, nasHost);
-  const cur = db.prepare('SELECT lang_badge, hidden, hidden_until, hidden_reason, download, download_rate_mode, download_rate_value FROM title_overrides WHERE title_jf_id = ?').get(t.id) as
-    | { lang_badge: string | null; hidden: number; hidden_until: number | null; hidden_reason: string | null; download: DownloadChoice; download_rate_mode: string; download_rate_value: number | null }
+  const cur = db
+    .prepare('SELECT lang_badge, hidden, hidden_until, hidden_reason, download, download_rate_mode, download_rate_value, search_aliases FROM title_overrides WHERE title_jf_id = ?')
+    .get(t.id) as
+    | { lang_badge: string | null; hidden: number; hidden_until: number | null; hidden_reason: string | null; download: DownloadChoice; download_rate_mode: string; download_rate_value: number | null; search_aliases: string | null }
     | undefined;
   const details: Record<string, string> = {};
   const rate = rateIn(b.downloadRate, details) ?? choiceOf(cur?.download_rate_mode, cur?.download_rate_value);
+  let aliases = cur?.search_aliases ?? null;
+  if (b.searchAliases !== undefined) {
+    const a = parseAliases(b.searchAliases);
+    if (a.ok) aliases = a.names.length ? a.names.join('\n') : null;
+    else details.searchAliases = a.why;
+  }
   let until = cur?.hidden_until ?? null;
   if (b.hiddenUntil !== undefined) {
     if (b.hiddenUntil === null) until = null;
@@ -267,15 +292,24 @@ export function setOverride(db: Db, rawId: string, raw: unknown, nowS: number, p
   // a past temporary hiding is cleaned away; nothing left to correct: no row. A download setting is
   // a correction too, and so is a speed policy of its own: the row stays for them.
   if (until !== null && until <= nowS) until = null;
-  if (lang === null && hidden === 0 && until === null && download === 'inherit' && rate.mode === 'inherit') db.prepare('DELETE FROM title_overrides WHERE title_jf_id = ?').run(t.id);
+  if (lang === null && hidden === 0 && until === null && download === 'inherit' && rate.mode === 'inherit' && aliases === null) db.prepare('DELETE FROM title_overrides WHERE title_jf_id = ?').run(t.id);
   else
     db.prepare(
-      `INSERT INTO title_overrides (title_jf_id, lang_badge, hidden, hidden_until, hidden_reason, download, download_rate_mode, download_rate_value, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO title_overrides (title_jf_id, lang_badge, hidden, hidden_until, hidden_reason, download, download_rate_mode, download_rate_value, search_aliases, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (title_jf_id) DO UPDATE SET lang_badge = excluded.lang_badge, hidden = excluded.hidden, hidden_until = excluded.hidden_until,
          hidden_reason = excluded.hidden_reason, download = excluded.download, download_rate_mode = excluded.download_rate_mode,
-         download_rate_value = excluded.download_rate_value, updated_at = max(excluded.updated_at, title_overrides.updated_at + 1)`,
-    ).run(t.id, lang, hidden, until, hidden || until !== null ? reason : null, download, rate.mode, rate.value, nowS);
+         download_rate_value = excluded.download_rate_value, search_aliases = excluded.search_aliases,
+         updated_at = max(excluded.updated_at, title_overrides.updated_at + 1)`,
+    ).run(t.id, lang, hidden, until, hidden || until !== null ? reason : null, download, rate.mode, rate.value, aliases, nowS);
+  // ق-13.6: the other names count in the search from now, not from the next sync
+  if (b.searchAliases !== undefined) refreshByJfId(db, t.id);
   return adminTitle(db, t.id, nowS, policy, nasHost);
+}
+
+function refreshByJfId(db: Db, jfId: string): void {
+  const row = db.prepare('SELECT id FROM titles WHERE jf_id = ?').get(jfId) as { id: number } | undefined;
+  if (row) refreshSearchText(db, row.id);
 }
 
 const episodeChange = z
@@ -340,7 +374,7 @@ export function adminTitleRoutes(app: FastifyInstance, d: { db: Db; policy: () =
   app.get<{ Params: { id: string } }>('/api/admin/titles/:id', async (req) => adminTitle(d.db, req.params.id, nowS(), d.policy(), d.nasHost));
   app.put<{ Params: { id: string } }>('/api/admin/titles/:id/override', async (req) => {
     const t = setOverride(d.db, req.params.id, req.body, nowS(), d.policy(), d.nasHost);
-    req.log.info({ admin: req.admin?.username, title: t.id, override: t.override, download: t.download.own, downloadRate: t.downloadRate.own }, 'title corrected');
+    req.log.info({ admin: req.admin?.username, title: t.id, override: t.override, download: t.download.own, downloadRate: t.downloadRate.own, searchAliases: t.searchAliases }, 'title corrected');
     return t;
   });
   app.put<{ Params: { id: string } }>('/api/admin/episodes/:id/download', async (req) => {
@@ -351,6 +385,7 @@ export function adminTitleRoutes(app: FastifyInstance, d: { db: Db; policy: () =
   app.delete<{ Params: { id: string } }>('/api/admin/titles/:id/override', async (req, reply) => {
     const t = adminTitle(d.db, req.params.id, nowS(), d.policy(), d.nasHost);
     d.db.prepare('DELETE FROM title_overrides WHERE title_jf_id = ?').run(t.id);
+    refreshByJfId(d.db, t.id); // its other names go with the rest (ق-13.6)
     req.log.info({ admin: req.admin?.username, title: t.id }, 'title correction removed');
     return reply.code(204).send();
   });
