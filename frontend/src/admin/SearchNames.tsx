@@ -3,7 +3,7 @@
 //
 // Shown: the name the subscribers see, and beside it what the search also knows the work by: a film's
 // own folder (or why its folder is not used) and its file names, cleaned of their quality marks
-// (ق-13.3, ق-13.4, ق-13.8). Under them the owner's other names, one a line (ق-13.6): they count in
+// (ق-13.3, ق-13.4, ق-13.8), and a series' groups of episodes (ق-13.10). Under them the owner's other names, one a line (ق-13.6): they count in
 // the search as soon as they are saved, and an empty box removes them.
 
 import { useState } from 'react';
@@ -16,6 +16,8 @@ export const ALIAS_MAX_CHARS = 80;
 export interface SearchNamesState {
   folder: string | null;
   files: string[];
+  /** ق-13.10: a series' groups of episodes that are searched by. */
+  groups?: string[];
 }
 
 /** The box's text as the names the server takes: one a line, trimmed, empty lines left out. */
@@ -62,6 +64,17 @@ export function SearchNames({ id, kind, aliases, names, busy, run }: { id: strin
             </li>
           )}
         </ul>
+      )}
+      {kind === 'series' && (names?.groups?.length ?? 0) > 0 && (
+        <p className="text-xs text-muted">
+          <span className="text-faint">مجموعات حلقاته: </span>
+          {names?.groups?.map((g, i) => (
+            <span key={g}>
+              {i > 0 && '، '}
+              <bdi className="text-ink">{g}</bdi>
+            </span>
+          ))}
+        </p>
       )}
       <label className="block space-y-1">
         <span className="text-muted">أسماء أخرى للبحث (اسم في كل سطر، حتى {ALIASES_MAX}):</span>

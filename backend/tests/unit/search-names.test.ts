@@ -177,6 +177,24 @@ describe('the search text from the database', () => {
     expect(searchNamesOf(db, 22)?.folder).toBeNull();
   });
 
+  it('a series: the names of its groups of episodes that say something; not a season, a part, a number, its own name or a generic one (ق-13.10)', () => {
+    db.raw.exec(`UPDATE titles SET name = 'مسلاسلات سورية تاريخية', search_text = '${searchText('مسلاسلات سورية تاريخية')}' WHERE id = 20`);
+    const season = db.prepare("INSERT INTO seasons (jf_id, title_id, number, name, seen_run) VALUES (?, 20, ?, ?, 1)");
+    [['هارون الرشيد', 1], ['الموسم 2', 2], ['الجزء الأول', 3], ['Season 4', 4], ['5', 5], ['حلقات خاصة', 0], ['مسلاسلات سورية تاريخية', 6], ['هارون  الرشيد', 7], ['الزير سالم', 8], ['CD1', 9], ['ج', 10]].forEach(([n, k], i) =>
+      season.run(String(900 + i).padStart(32, '0'), k as number, n as string));
+    expect(searchNamesOf(db, 20)?.groups).toEqual(['هارون الرشيد', 'الزير سالم']);
+    refreshSearchText(db, 20);
+    expect(found('هارون الرشيد')).toEqual([20]);
+    expect(found('الزير سالم')).toEqual([20]);
+    expect(found('الموسم')).toEqual([]);
+    expect(found('خاصه')).toEqual([]);
+    // a film has no groups
+    expect(searchNamesOf(db, 1)?.groups).toEqual([]);
+    // thirty at most
+    for (let i = 0; i < 40; i++) season.run(String(1000 + i).padStart(32, '0'), 20 + i, `مسلسل رقم ${i} طويل`);
+    expect(searchNamesOf(db, 20)?.groups).toHaveLength(30);
+  });
+
   it('the owner\'s other names count for any kind; a series and an audio work keep their own text otherwise', () => {
     expect(composeSearchText(db, 20)).toBe(searchText('هارون الرشيد'));
     expect(composeSearchText(db, 21)).toBe(searchText('شيلة الفرح'));
@@ -230,7 +248,7 @@ describe('the panel and the phones (contract 6.6, /api/search)', () => {
 
   it('the panel shows what a work is searched by; a series has no folder or files of its own here (ق-13.8)', async () => {
     expect((await admin('GET', `/api/admin/titles/${FILM}`)).json()).toMatchObject({ searchAliases: [], searchNames: { folder: 'مدرسة المشاغبين', files: ['Madraset El Moshaghbeen'] } });
-    expect((await admin('GET', `/api/admin/titles/${SERIES}`)).json()).toMatchObject({ searchAliases: [], searchNames: { folder: null, files: [] } });
+    expect((await admin('GET', `/api/admin/titles/${SERIES}`)).json()).toMatchObject({ searchAliases: [], searchNames: { folder: null, files: [], groups: [] } });
   });
 
   it('the other names count at once, for the phones and for the panel\'s own search; the shown name comes first (ق-13.6, ق-13.7)', async () => {

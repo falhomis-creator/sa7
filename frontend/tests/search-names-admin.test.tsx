@@ -80,11 +80,12 @@ describe('in the correction of a title', () => {
     expect(box.textContent).toContain('ملفاته: a، b');
   });
 
-  it('a series: no folder or file lines, the other names only', async () => {
-    title = { ...title, kind: 'series', files: [], searchNames: { folder: null, files: [] } };
+  it('a series: no folder or file lines; its groups of episodes, and the other names', async () => {
+    title = { ...title, kind: 'series', files: [], searchNames: { folder: null, files: [], groups: ['هارون الرشيد', 'الزير سالم'] } };
     mount();
     const box = await screen.findByRole('region', { name: 'البحث عن هذا العمل' });
     expect(box.textContent).not.toContain('مجلده');
+    expect(box.textContent).toContain('مجموعات حلقاته: هارون الرشيد، الزير سالم');
     expect(within(box).getByRole('textbox', { name: 'أسماء أخرى للبحث' })).toBeTruthy();
   });
 

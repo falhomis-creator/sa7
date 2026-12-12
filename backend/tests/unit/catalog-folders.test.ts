@@ -1,6 +1,6 @@
 // T137.1 — decision ق-14 (FR-1619; data-model.md "020_folders"): the folders of the catalogue.
 import { beforeEach, describe, expect, it } from 'vitest';
-import { buildSectionFolders, folderDisplayName, sharedRoots, uncHost, uncParts } from '../../src/catalog/folders.js';
+import { buildSectionFolders, folderDisplayName, sharedRoots, topFolders, uncHost, uncParts } from '../../src/catalog/folders.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 
@@ -91,7 +91,7 @@ describe('the folders of a section', () => {
     expect(db.prepare('SELECT path FROM catalog_folders WHERE depth = 1 ORDER BY lo').all()).toEqual([{ path: `${PLAYS}\\1-عادل امام` }, { path: `${PLAYS}\\مدرسة المشاغبين` }]);
   });
 
-  it('a library on year folders: each year is a root; a series whose folder is the library\'s own is shown there; one outside every root has no folder', () => {
+  it('a library on year folders: the tree starts where they meet (ق-14.15); a series whose folder is the library\'s own is shown there; one outside every root has no folder', () => {
     const y23 = title('series', { section: 2, folder: `${ASIAN}\\2023\\مسلسل أ`, files: [`${ASIAN}\\2023\\مسلسل أ\\1.mp4`, `${ASIAN}\\2023\\مسلسل أ\\2.mp4`] });
     const y24 = title('series', { section: 2, folder: `${ASIAN}\\2024\\الكوري\\مسلسل ب`, files: [`${ASIAN}\\2024\\الكوري\\مسلسل ب\\S1\\1.mp4`] });
     const itself = title('series', { section: 2, folder: `${ASIAN}\\مسلسل طويل`, files: [`${ASIAN}\\مسلسل طويل\\1.mp4`] });
@@ -99,10 +99,11 @@ describe('the folders of a section', () => {
     const r = buildSectionFolders(db, 2, [`${ASIAN}\\2023`, `${ASIAN}\\2024`, `${ASIAN}\\مسلسل طويل`], 100);
     expect(r).toMatchObject({ placed: 3, unplaced: 1, roots: 'library' });
     expect(rows(2).map((x) => [x.display_name, x.depth, x.titles_here, x.titles_total, x.pass_through])).toEqual([
-      ['2023', 0, 1, 1, 0],
-      ['2024', 0, 0, 1, 1],
-      ['الكوري', 1, 1, 1, 0],
-      ['مسلسل طويل', 0, 1, 1, 0],
+      ['المسلسلات الاسيوية', 0, 0, 3, 0],
+      ['2023', 1, 1, 1, 0],
+      ['2024', 1, 0, 1, 1],
+      ['الكوري', 2, 1, 1, 0],
+      ['مسلسل طويل', 1, 1, 1, 0],
     ]);
     expect([y23, y24, itself, outside].map(folderOf)).toEqual(['2023', 'الكوري', 'مسلسل طويل', null]);
   });
@@ -185,10 +186,10 @@ describe('the folders of a section', () => {
     expect(folderOf(a)).toBe('sa7-09');
   });
 
-  it('a library with a folder and a folder inside it: the deepest is the work\'s root', () => {
+  it('a library with a folder and a folder inside it: the tree starts at the outer, the work is shown at the inner', () => {
     const s = title('series', { section: 2, folder: `${ASIAN}\\2023\\أ`, files: [`${ASIAN}\\2023\\أ\\1.mp4`] });
     buildSectionFolders(db, 2, [ASIAN, `${ASIAN}\\2023`], 100);
-    expect(rows(2).map((x) => [x.display_name, x.depth])).toEqual([['2023', 0]]);
+    expect(rows(2).map((x) => [x.display_name, x.depth])).toEqual([['المسلسلات الاسيوية', 0], ['2023', 1]]);
     expect(folderOf(s)).toBe('2023');
   });
 
@@ -212,5 +213,33 @@ describe('the folders of a section', () => {
       { section_id: 1, path_key: 'sa7-05/sa7/sa7/المسرحيات' }, { section_id: 1, path_key: 'sa7-05/sa7/sa7/المسرحيات/أ' },
       { section_id: 3, path_key: 'sa7-05/sa7/sa7/المسرحيات' }, { section_id: 3, path_key: 'sa7-05/sa7/sa7/المسرحيات/أ' },
     ]);
+  });
+});
+
+describe('where a section\'s tree starts (ق-14.15)', () => {
+  const p = (s: string) => uncParts(`${H}\\${s}`) as string[];
+  const names = (tops: string[][]) => tops.map((t) => t.join('/'));
+  it('one root: itself', () => {
+    expect(names(topFolders([p('sa7-02\\الافلام\\الافلام العربية')]))).toEqual(['sa7-02/الافلام/الافلام العربية']);
+  });
+  it('roots on one share start where they meet, below the share', () => {
+    const ramadan = ['2019\\شامية', '2020\\شامية', '2018\\جميع المسلاسلات الرمضانية 2018\\مسلسلات شامية'].map((x) => p(`sa7-08\\مكتبة رمضان\\${x}`));
+    expect(names(topFolders(ramadan))).toEqual(['sa7-08/مكتبة رمضان']);
+  });
+  it('roots that meet only at the share stay as they are, unless their names are twins: then each goes one folder up, never to the share', () => {
+    expect(names(topFolders([p('sa7-02\\افلام'), p('sa7-02\\الافلام التركية')]))).toEqual(['sa7-02/افلام', 'sa7-02/الافلام التركية']);
+    // the same name on two shares: each is shown under its parent
+    expect(names(topFolders([p('sa7-05\\SA7\\المسلسلات الاسيوية\\2023'), p('sa7-07\\كوري\\2023')]))).toEqual(['sa7-05/SA7/المسلسلات الاسيوية', 'sa7-07/كوري']);
+    // twins right under their shares cannot go up
+    expect(names(topFolders([p('sa7-05\\2023'), p('sa7-07\\2023')]))).toEqual(['sa7-05/2023', 'sa7-07/2023']);
+  });
+  it('parts of series as roots: under the series', () => {
+    const anime = [p('sa7-04\\انمي\\سيبستون\\part1'), p('sa7-06\\قديم\\ون بيس\\part1'), p('sa7-06\\قديم\\ون بيس\\part2')];
+    expect(names(topFolders(anime))).toEqual(['sa7-04/انمي/سيبستون', 'sa7-06/قديم/ون بيس']);
+  });
+  it('a root inside another is not a top; the same root twice is one', () => {
+    expect(names(topFolders([p('sa7-05\\a\\b'), p('sa7-05\\a'), p('SA7-05\\A')]))).toEqual(['sa7-05/a']);
+    // roots that meet only at the share, one inside another
+    expect(names(topFolders([p('sa7-05\\a'), p('sa7-05\\a\\x'), p('sa7-05\\b')]))).toEqual(['sa7-05/a', 'sa7-05/b']);
   });
 });

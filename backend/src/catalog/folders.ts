@@ -8,6 +8,8 @@
 //
 //   ق-14.4  the roots of a section: the folders of its library in Jellyfin; without them, the
 //           longest folder all its works share (one per share).
+//   ق-14.15 the tree starts where the roots meet (topFolders): deep roots with the same name are
+//           shown under the folders that tell them apart, never under a share's own name.
 //   ق-14.5  the folder a work is shown in: a series, the one above its own folder; a film or a clip,
 //           the one above its folder when nothing of another work lies there (a play in two parts is
 //           a folder with two cards), else its folder; a sound file, the folder it lies in.
@@ -22,6 +24,7 @@
 
 import type { Db } from '../db/db.js';
 import { repairText } from '../jellyfin/names.js';
+import { partLike } from './searchNames.js';
 
 // ---- paths ----
 
@@ -116,6 +119,51 @@ export function sharedRoots(folders: readonly string[][]): string[][] {
 }
 
 /**
+ * ق-14.15: the folders a section's tree starts at. The roots alone, when they are few and say what
+ * they are; but roots deep in the NAS ("…\2019\شامية", "…\2020\شامية") would show as twins: the
+ * roots on one share start at the folder they share, when it is below the share itself; and a top
+ * whose name another top has, or that is named as a part, a season or a number, is taken one folder
+ * up, never to the share itself (د2: the share is
+ * no folder for a subscriber). A top inside another top is not a top.
+ */
+export function topFolders(roots: readonly string[][]): string[][] {
+  const tidy = (list: string[][]): string[][] => {
+    const byKey = new Map<string, string[]>();
+    for (const p of list) if (!byKey.has(keyOfParts(p))) byKey.set(keyOfParts(p), p);
+    const keys = [...byKey.keys()];
+    return keys.filter((k) => !keys.some((o) => o !== k && under(k, o))).map((k) => byKey.get(k) as string[]);
+  };
+  let tops = tidy([...roots]);
+  const byShare = new Map<string, string[][]>();
+  for (const t of tops) {
+    const share = keyOfParts(t.slice(0, 1));
+    byShare.set(share, [...(byShare.get(share) ?? []), t]);
+  }
+  tops = tidy(
+    [...byShare.values()].flatMap((group) => {
+      const common = sharedRoots(group)[0] ?? [];
+      return common.length >= 2 ? [common] : group;
+    }),
+  );
+  for (let round = 0; round < 10; round++) {
+    const names = new Map<string, number>();
+    for (const t of tops) names.set(folderDisplayName(t.at(-1) as string), (names.get(folderDisplayName(t.at(-1) as string)) ?? 0) + 1);
+    let moved = false;
+    tops = tidy(
+      tops.map((t) => {
+        const name = folderDisplayName(t.at(-1) as string);
+        // a twin, or a part, a season or a bare number ("part1", "الموسم 2"): one folder up
+        if (((names.get(name) ?? 0) < 2 && !partLike(name)) || t.length <= 2) return t;
+        moved = true;
+        return t.slice(0, -1);
+      }),
+    );
+    if (!moved) break;
+  }
+  return tops;
+}
+
+/**
  * The folders of one section, written to catalog_folders and titles.catalog_folder_id.
  * `locations`: the paths of the section's library in Jellyfin, or null when they are not known.
  */
@@ -186,6 +234,7 @@ export function buildSectionFolders(db: Db, sectionId: number, locations: readon
   const rootsBy = fromLibrary.length ? 'library' : 'shared';
   const roots = fromLibrary.length ? fromLibrary : sharedRoots([...place.values()].map((p) => (p.home.length ? p.home : p.self)));
   const rootKeys = roots.map((r) => ({ parts: r, key: keyOfParts(r) })).sort((a, b) => b.key.length - a.key.length);
+  const tops = topFolders(roots).map((t) => ({ parts: t, key: keyOfParts(t) }));
 
   // the chain of folders from its root to each work's folder
   const nodes = new Map<string, Node>();
@@ -206,7 +255,8 @@ export function buildSectionFolders(db: Db, sectionId: number, locations: readon
     if (!root) continue;
     // a work whose own folder is the library's folder itself is shown at that folder
     const home = under(keyOfParts(p.home), root.key) ? p.home : root.parts;
-    const node = ensure(home, root.parts.length, hostOf.get(titleId) ?? '');
+    const top = tops.find((t) => under(root.key, t.key)) ?? root;
+    const node = ensure(home, top.parts.length, hostOf.get(titleId) ?? '');
     node.titlesHere++;
     homeOf.set(titleId, node.key);
     const fileCount = filesOf.get(titleId)?.length ?? 0;

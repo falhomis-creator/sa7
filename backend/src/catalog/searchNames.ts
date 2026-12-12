@@ -8,6 +8,8 @@
 //   + for a film or a clip: the cleaned names of its files, three at most          (ق-13.4, ق-13.5)
 //   + for a film or a clip: its own folder's name, when the folder is its own       (ق-13.3)
 //   + the other names the owner wrote for it in the panel, for any work            (ق-13.6)
+//   + for a series: the names of its groups of episodes that say something, not a
+//     season, a part or a number ("هارون الرشيد" in a folder read as one series)  (ق-13.10)
 // all through the same normalisation as what the subscriber types (letters and hamza unified,
 // diacritics gone: db/normalize.ts), then the stems. The ranking of /api/search does not change
 // (ق-13.7): the extra names only let the work be found.
@@ -24,6 +26,10 @@ import { repairText, titleFromFile } from '../jellyfin/names.js';
 export const FOLDER_MAX_TITLES = 6;
 /** ق-13.5: the file names of one work that are searched by (its versions). */
 export const FILE_NAMES_MAX = 3;
+/** ق-13.10: the names of a series' groups that are searched by. */
+export const GROUP_NAMES_MAX = 30;
+/** ق-13.10: names of groups that say nothing of a work. */
+const GENERIC_GROUPS = new Set(['حلقات', 'الحلقات', 'حلقات خاصه', 'الحلقات الخاصه', 'specials', 'special', 'extras', 'extra', 'bonus'].map((w) => normalize(w)));
 /** ق-13.6: the owner's other names for one work. */
 export const ALIASES_MAX = 10;
 export const ALIAS_MIN_CHARS = 2;
@@ -78,7 +84,7 @@ export function parentFolder(path: string | null | undefined): string | null {
 
 const lastPart = (folder: string): string => folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
 /** A part, a season, a disc or a bare number ("الجزء الثاني", "Season 2", "CD1", "2"): the work's folder is the one above. */
-const partLike = (name: string): boolean => /^(cd|dvd|disc|disk|part|pt)[\s._-]*\d{1,2}$/i.test(name.trim()) || /^\d{1,3}$/.test(name.trim()) || seasonOfFolder(name) !== null;
+export const partLike = (name: string): boolean => /^(cd|dvd|disc|disk|part|pt)[\s._-]*\d{1,2}$/i.test(name.trim()) || /^\d{1,3}$/.test(name.trim()) || seasonOfFolder(name) !== null;
 const stems = (s: string): string[] => words(s).map((w) => stem(w) ?? w);
 /** Every word of the folder's name is a word of the section's name ("الافلام" in "الأفلام العربية"), by their stems. */
 const withinName = (folder: string, section: string): boolean => {
@@ -146,6 +152,8 @@ export interface SearchNames {
   files: string[];
   /** The owner's other names. */
   aliases: string[];
+  /** A series' groups of episodes that are searched by (ق-13.10). */
+  groups: string[];
 }
 
 interface Row {
@@ -189,7 +197,19 @@ export function searchNamesOf(db: Db, titleId: number): (SearchNames & { row: Ro
       if (files.length >= FILE_NAMES_MAX) break;
     }
   }
-  return { folder, files, aliases: aliasesOf(row.search_aliases), row };
+  const groups: string[] = [];
+  if (row.kind === 'series') {
+    const seen = new Set<string>([normalize(row.name)]);
+    for (const g of db.prepare('SELECT name FROM seasons WHERE title_id = ? ORDER BY number, id').all(titleId) as { name: string }[]) {
+      const n = g.name.replace(/\s+/g, ' ').trim();
+      const key = normalize(n);
+      if ((n.match(/\p{L}/gu)?.length ?? 0) < 2 || partLike(n) || GENERIC_GROUPS.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      groups.push(n);
+      if (groups.length >= GROUP_NAMES_MAX) break;
+    }
+  }
+  return { folder, files, aliases: aliasesOf(row.search_aliases), groups, row };
 }
 
 /** The search text of one work as data-model.md "البحث" and "019_search_names" define it. null: no such title. */
@@ -197,7 +217,7 @@ export function composeSearchText(db: Db, titleId: number): string | null {
   const n = searchNamesOf(db, titleId);
   if (!n) return null;
   const r = n.row;
-  return searchText(r.name, r.original_title, r.year, r.artist, r.album, n.folder, ...n.files, ...n.aliases);
+  return searchText(r.name, r.original_title, r.year, r.artist, r.album, n.folder, ...n.files, ...n.aliases, ...n.groups);
 }
 
 /** Writes the work's search text when it differs (the index follows by its trigger). Returns the text, and whether it changed. */

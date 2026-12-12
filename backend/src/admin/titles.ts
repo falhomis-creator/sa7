@@ -101,8 +101,8 @@ export interface AdminTitle {
   episodes: AdminEpisode[];
   /** T136 (ق-13.6): the owner's other names for the search, as he wrote them. */
   searchAliases: string[];
-  /** T136 (ق-13.8): what the work is searched by beside its name and the other names: its own folder's name and its file names. */
-  searchNames: { folder: string | null; files: string[] };
+  /** T136 (ق-13.8, ق-13.10): what the work is searched by beside its name and the other names: its own folder's name, its file names, a series' groups. */
+  searchNames: { folder: string | null; files: string[]; groups: string[] };
 }
 
 interface Row extends DownloadLevels, RateLevels {
@@ -227,7 +227,7 @@ export function adminTitle(db: Db, rawId: string, nowS: number, policy: StreamPo
 
 function searchFields(db: Db, tid: number): Pick<AdminTitle, 'searchAliases' | 'searchNames'> {
   const n = searchNamesOf(db, tid);
-  return { searchAliases: n?.aliases ?? [], searchNames: { folder: n?.folder ?? null, files: n?.files ?? [] } };
+  return { searchAliases: n?.aliases ?? [], searchNames: { folder: n?.folder ?? null, files: n?.files ?? [], groups: n?.groups ?? [] } };
 }
 
 const change = z

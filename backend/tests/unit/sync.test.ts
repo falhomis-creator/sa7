@@ -669,6 +669,26 @@ describe('ق-13: the names a film is searched by (T136, FR-1618)', () => {
   });
 });
 
+describe('ق-13.10: a folder read as one series is found by the names of its groups', () => {
+  it('"هارون الرشيد" in "مسلاسلات سورية تاريخية"', async () => {
+    const sid = hex(8, 'b');
+    const S = '\\\\nas\\sa7-08\\مسلسلات شامية\\مسلاسلات سورية تاريخية';
+    jf.items_.push({ Id: sid, Type: 'Series', Name: 'Historical', Path: S, DateCreated: '2026-10-01T00:00:00Z', _lib: LIB_TV, _saved: jf.clock });
+    const eps: Item[] = [];
+    [['هارون الرشيد', 3], ['الزير سالم', 2]].forEach(([g, n], gi) => {
+      for (let e = 1; e <= (n as number); e++) {
+        eps.push({ Id: hex(8000 + gi * 100 + e, 'd'), Type: 'Episode', Name: `ep ${e}`, SeriesId: sid, IndexNumber: e, _lib: LIB_TV, _saved: jf.clock,
+          MediaSources: [{ Id: hex(8000 + gi * 100 + e, 'd'), Path: `${S}\\${g}\\${e}.mp4`, Container: 'mp4', MediaStreams: [{ Type: 'Video', Codec: 'h264', Width: 720 }] }] });
+      }
+    });
+    jf.episodes_.set(sid, eps);
+    await sync.run('full', { source: 'boot' });
+    expect(q('SELECT name FROM seasons ORDER BY name').map((r) => (r as { name: string }).name)).toEqual(['الزير سالم', 'هارون الرشيد']);
+    expect(search('هارون الرشيد')).toEqual(['مسلاسلات سورية تاريخية']);
+    expect(search('الزير')).toEqual(['مسلاسلات سورية تاريخية']);
+  });
+});
+
 describe('ق-14: the folders of the catalogue (T137.1)', () => {
   const folders = () => q<{ section: string; path_key: string; titles_total: number }>(
     'SELECT s.jf_name AS section, f.path_key, f.titles_total FROM catalog_folders f JOIN sections s ON s.id = f.section_id ORDER BY s.id, f.lo',
