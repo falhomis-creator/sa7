@@ -100,7 +100,7 @@ describe('GET /api/admin/sections', () => {
     ]);
     expect(b.sections[0]).toEqual({
       id: 1, jfName: 'أفلام عربية', displayName: null, icon: null, kind: 'movies', tabId: 1, sortOrder: 1, status: 'active',
-      langBadge: null, homeRow: true, trendingExcluded: false, itemCount: 2, collectionType: 'movies', lastSyncedAt: '2026-12-01T00:00:00.000Z',
+      langBadge: null, homeRow: true, trendingExcluded: false, browseFolders: false, showYears: true, itemCount: 2, collectionType: 'movies', lastSyncedAt: '2026-12-01T00:00:00.000Z',
       download: 'inherit', // T109: follows its tab, and every tab starts off (download-permission.test.ts)
       ...NO_RATE,
     });

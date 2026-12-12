@@ -23,6 +23,7 @@ import { RateLimiter } from '../lib/rateLimit.js';
 import { DOWNLOAD_COLUMNS, episodeAllows, onNas, titleAllows, type DownloadChoice, type DownloadLevels } from '../downloads/permission.js';
 import { maintenanceError, type StreamPolicy } from '../stream/authorize.js';
 import { BADGE_COLUMNS, FILE_INFO_COLUMNS, badges, episodeFileBadges, fileInfo, readNewDays, type BadgeRow, type Badges, type FileInfoRow } from './badges.js';
+import { FolderBrowser } from './browse.js';
 import { VISIBLE_JOINS, VISIBLE_SQL } from './visibility.js';
 
 // ---- Shapes (contract 2) ----
@@ -106,7 +107,8 @@ export class CatalogVersion {
            (SELECT coalesce(max(id), 0) FROM sync_runs WHERE items_changed > 0 OR items_removed > 0) AS sync,
            (SELECT coalesce(group_concat(id || ':' || items_seen), '') FROM sync_runs WHERE status = 'running') AS running,
            (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT id || ':' || status || ':' || sort_order || ':' || coalesce(tab_id, '') || ':' || kind || ':' || home_row || ':'
-              || coalesce(lang_badge, '') || ':' || coalesce(icon, '') || ':' || coalesce(display_name, '') || ':' || download || ':' || updated_at AS v FROM sections ORDER BY id)) AS sections,
+              || coalesce(lang_badge, '') || ':' || coalesce(icon, '') || ':' || coalesce(display_name, '') || ':' || download || ':' || browse_folders || ':' || show_years || ':' || updated_at AS v FROM sections ORDER BY id)) AS sections,
+           (SELECT coalesce(max(built_at), 0) || ':' || count(*) || ':' || coalesce(sum(id), 0) FROM catalog_folders) AS folders,
            (SELECT coalesce(max(updated_at), 0) || ':' || count(*) FROM title_overrides) AS overrides,
            (SELECT coalesce(min(hidden_until), 0) FROM title_overrides WHERE hidden_until > ?) AS unhide,
            (SELECT coalesce(group_concat(v, ','), '') FROM (SELECT key || '=' || value AS v FROM settings ORDER BY key)) AS settings,
@@ -187,6 +189,17 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
   const limiter = d.limiter ?? new RateLimiter(300, { now });
   const version = new CatalogVersion(d.db, d.build, now);
   const db = d.db;
+  // T139 (ق-15): the tiles of each section, worked out once per version of the catalogue
+  const browser = new FolderBrowser(db);
+  /** ?f= of a section page: a folder of the section, when the section is browsed by folders (ق-15.9). */
+  function folderRange(sectionId: number, raw: string | undefined, nowS: number): { id: number; lo: number; hi: number } | null {
+    const f = intIn(raw, 1, 1e12);
+    if (f === null) return null;
+    const on = db.prepare('SELECT browse_folders FROM sections WHERE id = ?').get(sectionId) as { browse_folders: number } | undefined;
+    return on?.browse_folders ? browser.range(sectionId, f, { key: version.get(), nowS }) : null;
+  }
+  const inRange = (r: { lo: number; hi: number } | null, sectionId: number): { sql: string; args: number[] } =>
+    r ? { sql: ' AND t.catalog_folder_id IN (SELECT id FROM catalog_folders WHERE section_id = ? AND lo >= ? AND lo <= ?)', args: [sectionId, r.lo, r.hi] } : { sql: '', args: [] };
 
   /** Limits and maintenance, then the ETag: a 304 costs one small query, never the answer itself. */
   function guard(req: FastifyRequest, reply: FastifyReply): { done: true } | { done: false; nowS: number; newDays: number } {
@@ -282,8 +295,11 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
     const sectionOut = { ...section, tab: tab ? { id: tab.id, name: tab.name, sectionCount: tab.sectionIds.length } : null };
 
     const f = filterSql(genre, years);
-    const where = `t.section_id = ? AND ${VISIBLE_SQL}${f.sql}`;
-    const args: (number | string)[] = [section.id, g.nowS, ...f.args];
+    // T139 (ق-15.4): in a folder, the works under it
+    const range = folderRange(section.id, q.f, g.nowS);
+    const r = inRange(range, section.id);
+    const where = `t.section_id = ? AND ${VISIBLE_SQL}${f.sql}${r.sql}`;
+    const args: (number | string)[] = [section.id, g.nowS, ...f.args, ...r.args];
     const total = (db.prepare(`SELECT count(*) AS n FROM titles t ${VISIBLE_JOINS} WHERE ${where}`).get(...args) as { n: number }).n;
     // Unknown years and ratings last whatever the order; the id keeps pages stable between requests.
     const dir = order === 'asc' ? 'ASC' : 'DESC';
@@ -292,7 +308,7 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
         .prepare(`SELECT ${CARD_COLUMNS} FROM titles t ${VISIBLE_JOINS} WHERE ${where} ORDER BY ${SORTS[sort]} ${dir} NULLS LAST, t.id ${dir} LIMIT ? OFFSET ?`)
         .all(...args, limit, offset) as unknown as CardRow[]
     ).map((r) => card(r, g.nowS, g.newDays));
-    return reply.send({ section: sectionOut, items, total, nextOffset: offset + items.length < total ? offset + items.length : null });
+    return reply.send({ section: sectionOut, folderId: range?.id ?? null, items, total, nextOffset: offset + items.length < total ? offset + items.length : null });
   });
 
   // T119 — what a section can be narrowed to: its genres and its years, each counted within the
@@ -307,7 +323,11 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
     if (g.done) return reply;
     const ok = sectionId !== null && db.prepare("SELECT 1 FROM sections WHERE id = ? AND status = 'active'").get(sectionId);
     if (!ok) throw new AppError('NOT_FOUND');
+    // T139 (ق-15.4): counted within the folder open
+    const r = inRange(folderRange(sectionId, req.query.f, g.nowS), sectionId);
     const inYears = filterSql(null, years);
+    inYears.sql += r.sql;
+    inYears.args.push(...r.args);
     const genres = db
       .prepare(
         `SELECT gn.id, coalesce(gn.label, gn.name) AS label, count(*) AS n FROM titles t ${VISIBLE_JOINS}
@@ -320,6 +340,8 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
       if (chosen) genres.push({ ...chosen, n: 0 });
     }
     const inGenre = filterSql(genre, null);
+    inGenre.sql += r.sql;
+    inGenre.args.push(...r.args);
     // ق-08: a series counts under each of its years, and once in a decade it has several years in
     const yearsFrom = `FROM title_years ty JOIN titles t ON t.id = ty.title_id ${VISIBLE_JOINS} WHERE t.section_id = ? AND ${VISIBLE_SQL}${inGenre.sql}`;
     const yearRows = db.prepare(`SELECT ty.year, count(*) AS n ${yearsFrom} GROUP BY ty.year ORDER BY ty.year DESC`).all(sectionId, g.nowS, ...inGenre.args) as { year: number; n: number }[];
@@ -331,6 +353,18 @@ export function catalogRoutes(app: FastifyInstance, d: CatalogDeps): void {
       years: yearRows.map((y) => ({ year: y.year, count: y.n })),
       decades: decadeRows.map((x) => ({ from: x.decade, count: x.n })),
     });
+  });
+
+  // T139 (ق-15, contract 3.4) — the folders of a section, one level: the folder open, the way to it, its tiles
+  app.get<{ Params: { id: string }; Querystring: Record<string, string | undefined> }>('/api/sections/:id/folders', async (req, reply) => {
+    const f = intIn(req.query.f, 1, 1e12);
+    const sectionId = /^\d{1,9}$/.test(req.params.id) ? Number(req.params.id) : null;
+    const g = guard(req, reply);
+    if (g.done) return reply;
+    const s = sectionId === null ? undefined : (db.prepare("SELECT browse_folders, show_years FROM sections WHERE id = ? AND status = 'active'").get(sectionId) as { browse_folders: number; show_years: number } | undefined);
+    if (!s || sectionId === null) throw new AppError('NOT_FOUND');
+    if (!s.browse_folders) return reply.send({ browse: false, folder: null, crumbs: [], folders: [] });
+    return reply.send({ browse: true, ...browser.level(sectionId, f, { key: version.get(), nowS: g.nowS, showYears: s.show_years === 1 }) });
   });
 
   // 3.6 — several cards at once (registered before 3.5 is irrelevant: different paths)

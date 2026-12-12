@@ -2,6 +2,7 @@
 // "sections").
 //
 //   GET    /api/admin/sections          every tab and every section, whatever its status
+//   GET    /api/admin/sections/{id}/folders  the first level of its folders, as subscribers would see it (T139.3, ق-15.11)
 //   PUT    /api/admin/sections/{id}     display name, icon, kind, tab, status, language badge,
 //                                       home row, trending exclusion (any of them)
 //   PUT    /api/admin/sections/order    the whole result of a drag: { tabs: [{ id, sectionIds }] }
@@ -32,6 +33,7 @@ import type { Db } from '../db/db.js';
 import { DOWNLOAD_CHOICES, type DownloadChoice } from '../downloads/permission.js';
 import { choiceOf, generalPolicy, parseRateChoice, readDownloadSettings, resolveRate, type EffectiveRate, type RateChoice, type RatePolicy } from '../downloads/rate.js';
 import { AppError } from '../lib/errors.js';
+import { FolderBrowser } from '../catalog/browse.js';
 
 /** Icon names the front end can draw (frontend/src/lib/sectionIcons.tsx has the same list). */
 export const SECTION_ICONS = ['film', 'tv', 'sparkles', 'music', 'mic', 'star', 'globe', 'kids', 'theater', 'book', 'ball', 'heart'] as const;
@@ -66,6 +68,9 @@ export interface AdminSection {
   langBadge: 'subbed' | 'dubbed' | 'none' | null;
   homeRow: boolean;
   trendingExcluded: boolean;
+  /** T139 (ق-15.2, ق-15.10): browsing by folders for subscribers (off until turned on), and the tiles of the years shown. */
+  browseFolders: boolean;
+  showYears: boolean;
   itemCount: number;
   collectionType: string | null;
   lastSyncedAt: string | null;
@@ -78,7 +83,7 @@ export interface AdminSection {
 
 // ------------------------------------------------------------------ reading
 const SECTION_COLUMNS = `s.id, s.jf_name, s.display_name, s.icon, s.kind, s.tab_id, s.sort_order, s.status, s.lang_badge,
-  s.home_row, s.trending_excluded, s.jf_collection_type, s.last_synced_at, s.download, s.download_rate_mode, s.download_rate_value,
+  s.home_row, s.trending_excluded, s.browse_folders, s.show_years, s.jf_collection_type, s.last_synced_at, s.download, s.download_rate_mode, s.download_rate_value,
   (SELECT tb.download_rate_mode FROM tabs tb WHERE tb.id = s.tab_id) AS tab_rate_mode, (SELECT tb.download_rate_value FROM tabs tb WHERE tb.id = s.tab_id) AS tab_rate_value, (SELECT count(*) FROM titles t WHERE t.section_id = s.id) AS titles`;
 
 interface SectionRow {
@@ -93,6 +98,8 @@ interface SectionRow {
   lang_badge: AdminSection['langBadge'];
   home_row: number;
   trending_excluded: number;
+  browse_folders: number;
+  show_years: number;
   jf_collection_type: string | null;
   last_synced_at: number | null;
   download: DownloadChoice;
@@ -117,6 +124,8 @@ function section(r: SectionRow, general: RatePolicy): AdminSection {
     langBadge: r.lang_badge,
     homeRow: r.home_row === 1,
     trendingExcluded: r.trending_excluded === 1,
+    browseFolders: r.browse_folders === 1,
+    showYears: r.show_years === 1,
     itemCount: Number(r.titles),
     collectionType: r.jf_collection_type,
     lastSyncedAt: r.last_synced_at === null ? null : new Date(Number(r.last_synced_at) * 1000).toISOString(),
@@ -199,6 +208,8 @@ const sectionPatch = z
     langBadge: nul(z.enum(LANG_BADGES)),
     homeRow: z.boolean(),
     trendingExcluded: z.boolean(),
+    browseFolders: z.boolean(),
+    showYears: z.boolean(),
     download: z.enum(DOWNLOAD_CHOICES),
     downloadRate: rateChoice,
   })
@@ -247,6 +258,8 @@ export function updateSection(db: Db, id: number, patch: SectionPatch, now: numb
     if ('langBadge' in patch) cols.push(['lang_badge', patch.langBadge ?? null]);
     if (patch.homeRow !== undefined) cols.push(['home_row', patch.homeRow ? 1 : 0]);
     if (patch.trendingExcluded !== undefined) cols.push(['trending_excluded', patch.trendingExcluded ? 1 : 0]);
+    if (patch.browseFolders !== undefined) cols.push(['browse_folders', patch.browseFolders ? 1 : 0]);
+    if (patch.showYears !== undefined) cols.push(['show_years', patch.showYears ? 1 : 0]);
     if (patch.download) cols.push(['download', patch.download]);
     if (patch.downloadRate) cols.push(['download_rate_mode', patch.downloadRate.mode], ['download_rate_value', patch.downloadRate.value]);
     db.prepare(`UPDATE sections SET ${cols.map(([c]) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...(cols.map(([, v]) => v) as never[]), now, id);
@@ -344,6 +357,17 @@ export function adminSectionRoutes(app: FastifyInstance, d: SectionsDeps): void 
   const both = () => ({ tabs: listTabs(d.db), sections: listAdminSections(d.db) });
 
   app.get('/api/admin/sections', async () => both());
+
+  // T139.3 (ق-15.11): the first level of a section's folders as subscribers would see it, before it is turned on;
+  // the years folded are still listed, marked (year: true), so the owner sees what folding hides
+  app.get<{ Params: { id: string } }>('/api/admin/sections/:id/folders', async (req) => {
+    const id = idParam(req.params.id);
+    const s = d.db.prepare('SELECT browse_folders, show_years FROM sections WHERE id = ?').get(id) as { browse_folders: number; show_years: number } | undefined;
+    if (!s) throw new AppError('NOT_FOUND', { message: 'لا يوجد قسم بهذا الرقم.' });
+    const level = new FolderBrowser(d.db).level(id, null, { key: 'preview', nowS: nowS(), showYears: true });
+    const folders = (d.db.prepare('SELECT count(*) AS n FROM catalog_folders WHERE section_id = ?').get(id) as { n: number }).n;
+    return { browseFolders: s.browse_folders === 1, showYears: s.show_years === 1, foldersTotal: folders, folders: level.folders };
+  });
 
   app.put('/api/admin/sections/order', async (req) => {
     orderSections(d.db, parse(sectionOrder, req.body).tabs, nowS());
