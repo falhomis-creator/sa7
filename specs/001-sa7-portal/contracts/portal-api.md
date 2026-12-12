@@ -1711,6 +1711,24 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 - **الرفض:** `409 CONFLICT` برسالة `blockedBy` نفسها أثناء أي قارئ آخر للـ NAS (ق-14.11)، أو لمجلد مستثنى؛ `404` لمجلد ليس في الصورة أو اختفى؛ `422` لجسم فيه غير `folder`.
 - لا شيء يُكتب على الـ NAS أو في Jellyfin. الإعدادات `nas.tree_enabled` و`nas.tree_parallel` و`nas.tree_max_minutes` تُغيَّر بـ`PUT /api/admin/settings` (§6.4).
 
+### 6.14 شجرة المحتوى — القرار ق-14 · FR-1619 · T138.1
+
+للمدير وحده، للقراءة فقط (ق-14.20). `backend/src/admin/contentTree.ts`. لا تُقرأ الـ NAS ولا يُسأل Jellyfin: الفهرس وصورة الـ NAS (§6.13) وعدّ في الذاكرة (ق-14.19).
+
+| المسار | الطلب | الرد |
+|---|---|---|
+| `GET /api/admin/tree/summary` | — | `{ nasFiles, portalFiles, unlinked: { folders, files }, hidden: { sections, titles, collective }, picture: { status, at } \| null, countedAt }` |
+| `GET /api/admin/tree/children` | `?ref=<عقدة>&offset=<n>` (`root` حين يغيب) | `{ items: [TreeNode], next: n \| null }` |
+| `GET /api/admin/tree/node` | `?ref=section:N \| folder:N \| title:<jf> \| nas:N` | `{ node: TreeNode, path: [ref], view: "portal" \| "nas", nasPath, facts: [{ label, value }], guidance, actions: [Action] }` |
+| `GET /api/admin/tree/search` | `?q=<نص>` (حرفان على الأقل) | `{ items: [{ node: TreeNode, path: [ref], view }] }` |
+
+- **العُقد (`ref`):** `root`، `branch:unlinked`، `branch:hidden`، `group:sections|hidden|collective`، `tab:N`، `notab`، `section:N`، `folder:N` (`catalog_folders`)، `title:<jf_id>`، `season:N`، `nasroot`، `nas:N` (`nas_tree`). والحلقة `episode:<jf_id>` ورقة لا تُفتح.
+- `TreeNode` = `{ ref, kind: "branch"|"group"|"tab"|"section"|"folder"|"title"|"season"|"episode"|"nas", name, sub, leaf, nas, portal, verdict: { code, text, tone: "ok"|"warn"|"bad"|"muted" } }`؛ `nas` ملفات الـ NAS تحتها و`portal` ملفات البوابة تحتها، و`null` حين لا يُعرف.
+- `verdict.code` واحد من: `visible`، `section_off`، `hidden`، `partial`، `not_in_portal`، `unlinked`، `has_libraries`، `collective`، `ignored`، `unread`، `pending`، `empty`، `none` (ق-14.17).
+- `Action` = `{ type: "reread", folder: <path_key> }` (→ `POST /api/admin/nas-tree/refresh`) · `{ type: "openNasFolders", nasFolderId }` · `{ type: "scanNew" }` (→ `POST /api/admin/nas-folders/scan`) · `{ type: "syncFolder", sectionId, path }` · `{ type: "syncLibrary", sectionId }` · `{ type: "activateSection", sectionId }` (→ `PUT /api/admin/sections/:id`) · `{ type: "unhide", titleId }` · `{ type: "fixTitle", titleId }` (→ `PUT /api/admin/titles/:id/override`). الواجهة تنفّذها بمساراتها وحراستها.
+- `path` العُقد من أعلى عرضها إلى العقدة، لفتح الشجرة عندها؛ `nasPath` المسار على الـ NAS للمدير وحده (د2)، ولا يظهر اسم المشاركة عقدةً للمشتركين (T139).
+- **الرفض:** `422` لعقدة ليست من الأشكال أعلاه أو `offset` ليس رقماً؛ `404` لعقدة لم تعد موجودة.
+
 ## 7. رموز الأخطاء
 
 | الرمز | HTTP | المعنى | الرسالة للمشترك |

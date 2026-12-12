@@ -30,6 +30,7 @@ import { reportRoutes } from './community/reports.js';
 import { requestRoutes } from './community/requests.js';
 import { adminTitleRoutes } from './admin/titles.js';
 import { titleMatchRoutes, type TitleMatcher } from './admin/titleMatch.js';
+import { ContentTree, contentTreeRoutes } from './admin/contentTree.js';
 import { adminNasTreeRoutes } from './admin/nasTree.js';
 import { adminStaleRoutes } from './admin/stale.js';
 import type { SizeMeter } from './nas/sizes.js';
@@ -100,6 +101,8 @@ export interface AppDeps {
   stale?: { meter: SizeMeter };
   /** Decision ق-14 (T137.2): the picture of the NAS's folders. */
   nasTree?: { reader: NasTreeReader };
+  /** Decision ق-14 (T138.1): the content tree; one is made when none is given. */
+  contentTree?: ContentTree;
   /** T079: the live channels. dataDir holds the logos; liveDirInitial is SA7_LIVE_DIR, used until live.dir is set. */
   live?: { dataDir: string; liveDirInitial: string };
   /**
@@ -250,6 +253,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
   // ق-09: "المحتوى الراكد وتوفير المساحة" (read-only: sizes, viewings, paths to copy)
   adminStaleRoutes(app, { db: d.db, now: d.admin?.now ?? d.stream?.now, ...(d.stale ? { meter: d.stale.meter } : {}) });
   adminNasTreeRoutes(app, { db: d.db, ...(d.nasTree ? { reader: d.nasTree.reader } : {}) });
+  contentTreeRoutes(app, d.contentTree ?? new ContentTree(d.db, d.admin?.now ?? d.stream?.now));
   if (d.live) {
     const live = d.live;
     liveRoutes(app, { db: d.db, dataDir: live.dataDir, liveDir: () => liveDirOf(d.db, live.liveDirInitial), policy, now: d.admin?.now ?? d.stream?.now });

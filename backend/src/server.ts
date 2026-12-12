@@ -41,6 +41,7 @@ import { NasOps } from './nas/ops.js';
 import { NasWatcher, listDir, readWatchSettings } from './nas/watch.js';
 import { SizeMeter } from './nas/sizes.js';
 import { NasTreeReader, readTreeSettings } from './nas/tree.js';
+import { ContentTree } from './admin/contentTree.js';
 
 export async function main(): Promise<FastifyInstance> {
   const config = loadConfig();
@@ -71,6 +72,8 @@ export async function main(): Promise<FastifyInstance> {
     const nasWatcher = new NasWatcher({ db, jf, nasRoot: `\\\\${config.nasHost}`, log: syncLog });
     // Decision ق-09: the room each title takes on the NAS, for "المحتوى الراكد" (sizes are read; nothing is written there)
     const sizeMeter = new SizeMeter({ db, nasHost: config.nasHost, log: syncLog });
+    // Decision ق-14 (T138.1): the content tree of /admin; its counts are warmed once the backend listens (ق-14.19)
+    const contentTree = new ContentTree(db);
     // Decision ق-14 (T137.2): the picture of the NAS's folders (names only), one reader of the NAS at a time
     const nasTree = new NasTreeReader({
       db,
@@ -121,6 +124,7 @@ export async function main(): Promise<FastifyInstance> {
       nasWatch: { watcher: nasWatcher, planFile, addedFile, ops: nasOps },
       stale: { meter: sizeMeter },
       nasTree: { reader: nasTree },
+      contentTree,
       titleMatch: new TitleMatcher({ db, jf, catalog: sync, log: syncLog }),
       // T079: the live channels; logos in data\\logos (nginx: /live-logos/), SA7_LIVE_DIR until live.dir is set
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
@@ -216,6 +220,14 @@ export async function main(): Promise<FastifyInstance> {
     await app.listen({ host: '127.0.0.1', port: config.port });
     log.info({ port: config.port }, `sa7-backend ${build} listening on 127.0.0.1:${config.port}`);
     scheduler.start();
+    // ق-14.19: the portal's files under every NAS folder, counted once at start rather than at the first page
+    setTimeout(() => {
+      try {
+        contentTree.warm();
+      } catch (e) {
+        log.warn(`the content tree's counts were not warmed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }, 2000).unref();
     liveHealth.start();
     matches?.start();
     return app;
