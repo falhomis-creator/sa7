@@ -360,3 +360,22 @@ describe('the library page points here', () => {
     expect(link.getAttribute('href')).toBe('/admin/nas-folders');
   });
 });
+
+describe('opened from the content tree (ق-14, T138.2)', () => {
+  it('#nas-folder-<id> marks that folder, new or in a table', async () => {
+    for (const [id, tag] of [[1, 'LI'], [2, 'TR']] as const) {
+      const { unmount } = render(
+        <QueryClientProvider client={makeQueryClient()}>
+          <RouterProvider router={createMemoryRouter(routes, { initialEntries: [`/admin/nas-folders#nas-folder-${id}`] })} />
+        </QueryClientProvider>,
+      );
+      await screen.findByRole('heading', { name: 'مجلدات الـ NAS' });
+      const el = await waitFor(() => document.getElementById(`nas-folder-${id}`) as HTMLElement);
+      expect(el.tagName).toBe(tag);
+      expect(el.className).toMatch(tag === 'LI' ? /ring-2 ring-accent/ : /bg-accent\/10/);
+      const other = document.getElementById(`nas-folder-${id === 1 ? 2 : 1}`) as HTMLElement;
+      expect(other.className).not.toMatch(/ring-2|bg-accent\/10/);
+      unmount();
+    }
+  });
+});

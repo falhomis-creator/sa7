@@ -15,6 +15,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useLocation } from 'react-router';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
 import { count, counted, FILES, FOLDERS } from '../lib/format';
@@ -148,6 +149,13 @@ export default function NasFolders() {
     refetchInterval: (query) => (query.state.data?.running || query.state.data?.linking?.running ? RUNNING_EVERY_MS : IDLE_EVERY_MS),
   });
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  // ق-14 (T138.2): "فتح في «مجلدات الـ NAS»" from the content tree comes with #nas-folder-<id>
+  const { hash } = useLocation();
+  const marked = /^#nas-folder-\d+$/.test(hash) ? Number(hash.slice('#nas-folder-'.length)) : null;
+  const loaded = q.data !== undefined;
+  useEffect(() => {
+    if (loaded && marked !== null) document.getElementById(`nas-folder-${marked}`)?.scrollIntoView?.({ block: 'center' });
+  }, [loaded, marked]);
   const failed = (e: unknown) => setNotice({ ok: false, text: e instanceof ApiError ? e.message : 'حدث خطأ، حاول مرة أخرى.' });
 
   const look = useMutation({
@@ -278,7 +286,7 @@ export default function NasFolders() {
         ) : (
           <ul className="space-y-3">
             {waiting.map((f) => (
-              <li key={f.id} className="space-y-2 rounded-card border border-warn/50 bg-warn/5 p-4">
+              <li key={f.id} id={`nas-folder-${f.id}`} className={`space-y-2 rounded-card border border-warn/50 bg-warn/5 p-4 ${marked === f.id ? 'ring-2 ring-accent' : ''}`}>
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <p className="font-medium">
                     <bdi>{f.name}</bdi>
@@ -311,6 +319,7 @@ export default function NasFolders() {
           { label: 'تجاهل', status: 'ignored' },
         ]}
         onDecide={(id, status) => decide.mutate({ id, status })}
+        marked={marked}
         extra={(f) => <LinkControl folder={f} link={f.link} libraries={libraries} busy={opBusy} onLink={onLink} />}
       />
       <FolderTable
@@ -321,6 +330,7 @@ export default function NasFolders() {
         busy={busy}
         actions={[{ label: 'إلغاء التجاهل', status: 'new' }]}
         onDecide={(id, status) => decide.mutate({ id, status })}
+        marked={marked}
       />
       {d.folders.length < d.counts.new + d.counts.known + d.counts.ignored && <p className="text-xs text-faint">تظهر أول {count(d.folders.length)} مجلد فقط؛ الجديدة كلها بينها.</p>}
 
@@ -346,6 +356,8 @@ function FolderTable(p: {
   onDecide: (id: number, status: 'ignored' | 'new') => void;
   /** ق-05: under the folder's path (its "ربط ومزامنة"). */
   extra?: (f: NasFolder) => ReactNode;
+  /** ق-14 (T138.2): the folder the content tree opened this page on. */
+  marked?: number | null;
 }) {
   return (
     <section aria-labelledby={p.id} className="space-y-2">
@@ -369,7 +381,7 @@ function FolderTable(p: {
             </thead>
             <tbody className="divide-y divide-line">
               {p.folders.map((f) => (
-                <tr key={f.id}>
+                <tr key={f.id} id={`nas-folder-${f.id}`} className={p.marked === f.id ? 'bg-accent/10' : undefined}>
                   {/* min-w: on a phone the table scrolls sideways inside its box instead of breaking the sentence under the path word by word */}
                   <td className={`max-w-md px-3 py-2 ${p.extra ? 'min-w-64' : ''}`}>
                     <bdi className="block font-medium">{f.name}</bdi>

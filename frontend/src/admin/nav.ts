@@ -18,6 +18,8 @@ export const ADMIN_PAGES: readonly AdminPage[] = [
   // T113, decision ن7: the first page; /admin opens it
   { path: 'stats', label: 'الإحصاءات', about: 'من يشغّل الآن، الأجهزة ومسارات التشغيل، الأعمال التي تحتاج VLC أو تحويلاً، البث والاتصالات المرفوضة.', task: 'T113' },
   // decision ق-01
+  // decision ق-14 (T138): everything in the portal and on the NAS, side by side
+  { path: 'content-tree', label: 'شجرة المحتوى', about: 'كل ما في البوابة كما يراه المشتركون وكل ما على الـ NAS، وأمام كل مجلد وعمل ملفاته هنا وهناك وحكمه، وما لم يُربط أو لم يظهر.', task: 'T138' },
   { path: 'downloads', label: 'التحميل', about: 'من يحمّل الآن وكم حمّل، ملخص اليوم و7 و30 يوماً، الأكثر تحميلاً، وسرعة تحميل خاصة لمشترك بعينه.', task: 'ق-01' },
   { path: 'sections', label: 'الأقسام والترتيب', about: 'ترتيب الأقسام والتبويبات، الإخفاء، الاسم الظاهر، وتفعيل المكتبات الجديدة.', task: 'T069' },
   { path: 'protection', label: 'الحماية والسرعة', about: 'سقف السرعة، عدد الاتصالات، البرامج المحظورة، ووضع الصيانة.', task: 'T070' },

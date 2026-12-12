@@ -79,7 +79,7 @@ const V = {
   visible: (): Verdict => ({ code: 'visible', text: 'ظاهر في البوابة', tone: 'ok' }),
   sectionOff: (): Verdict => ({ code: 'section_off', text: 'في البوابة، لكن قسمه غير مفعّل للمشتركين', tone: 'warn' }),
   hidden: (): Verdict => ({ code: 'hidden', text: 'مخفي من الإدارة', tone: 'warn' }),
-  partial: (missing: number): Verdict => ({ code: 'partial', text: `جزئي: ${missing} من ملفات الـ NAS ليست في البوابة`, tone: 'warn' }),
+  partial: (missing: number): Verdict => ({ code: 'partial', text: `جزئي: ينقص البوابة ${counted(missing, FILES)} من ملفات الـ NAS`, tone: 'warn' }),
   notInPortal: (): Verdict => ({ code: 'not_in_portal', text: 'مربوط بمكتبة، ولم يصل البوابة شيء منه', tone: 'bad' }),
   unlinked: (): Verdict => ({ code: 'unlinked', text: 'غير مربوط: لا يقع في أي مكتبة', tone: 'bad' }),
   hasLibraries: (): Verdict => ({ code: 'has_libraries', text: 'فيه مجلدات مربوطة بمكتبات', tone: 'muted' }),
@@ -101,6 +101,23 @@ const ancestors = (key: string): string[] => {
   for (let i = key.indexOf('/'); i > 0; i = key.indexOf('/', i + 1)) out.push(key.slice(0, i));
   return out;
 };
+/** A number with its counted word by the rules of Arabic (as frontend/src/lib/format.ts). */
+interface Forms { one: string; two: string; few: string; many: string; unit: string; none: string }
+const grouped = new Intl.NumberFormat('en-US');
+export function counted(n: number, f: Forms): string {
+  if (n === 0) return f.none;
+  if (n === 1) return f.one;
+  if (n === 2) return f.two;
+  const r = n % 100;
+  return `${grouped.format(n)} ${r >= 3 && r <= 10 ? f.few : r <= 2 ? f.unit : f.many}`;
+}
+const WORKS: Forms = { one: 'عمل واحد', two: 'عملان', few: 'أعمال', many: 'عملاً', unit: 'عمل', none: 'لا أعمال' };
+const SECTIONS: Forms = { one: 'قسم واحد', two: 'قسمان', few: 'أقسام', many: 'قسماً', unit: 'قسم', none: 'لا أقسام' };
+const FOLDERS: Forms = { one: 'مجلد واحد', two: 'مجلدان', few: 'مجلدات', many: 'مجلداً', unit: 'مجلد', none: 'لا مجلدات' };
+const FILES: Forms = { one: 'ملف واحد', two: 'ملفان', few: 'ملفات', many: 'ملفاً', unit: 'ملف', none: 'لا ملفات' };
+const EPISODES: Forms = { one: 'حلقة واحدة', two: 'حلقتان', few: 'حلقات', many: 'حلقة', unit: 'حلقة', none: 'لا حلقات' };
+const SERIES: Forms = { one: 'مسلسل واحد', two: 'مسلسلان', few: 'مسلسلات', many: 'مسلسلاً', unit: 'مسلسل', none: 'لا مسلسلات' };
+const COPIES: Forms = { one: 'نسخة واحدة', two: 'نسختان', few: 'نسخ', many: 'نسخة', unit: 'نسخة', none: 'لا نسخ' };
 const KIND_LABEL: Record<string, string> = { movie: 'فيلم', series: 'مسلسل', video: 'مقطع', audio: 'صوت' };
 const STATUS_LABEL: Record<string, string> = { active: 'مفعّل', pending: 'بانتظار التفعيل', hidden: 'مخفي', gone: 'لم يعد في Jellyfin' };
 
@@ -291,14 +308,14 @@ export class ContentTree {
     const nasTotals = roots.map((x) => this.nasRow(x.path_key)?.media_total ?? null);
     const nas = nasTotals.length && nasTotals.every((n) => n !== null) ? (nasTotals as number[]).reduce((a, b) => a + b, 0) : null;
     const verdict = s.status !== 'active' ? { ...V.sectionOff(), text: `القسم ${STATUS_LABEL[s.status] ?? s.status}: لا يراه المشتركون` } : nas !== null && nas > r.files ? V.partial(nas - r.files) : V.visible();
-    return { ref: `section:${s.id}`, kind: 'section', name: s.name, sub: `${r.titles} عمل · ${STATUS_LABEL[s.status] ?? s.status}`, leaf: r.titles === 0, nas, portal: r.files, verdict };
+    return { ref: `section:${s.id}`, kind: 'section', name: s.name, sub: `${counted(r.titles, WORKS)} · ${STATUS_LABEL[s.status] ?? s.status}`, leaf: r.titles === 0, nas, portal: r.files, verdict };
   }
   private folderNode(f: { id: number; section_id: number; path_key: string; display_name: string; name: string; titles_total: number; files_total: number; pass_through: number }): TreeNode {
     const sec = this.sections().get(f.section_id);
     const nas = this.nasRow(f.path_key)?.media_total ?? null;
     const verdict = !sec || sec.status !== 'active' ? V.sectionOff() : nas !== null && nas > f.files_total ? V.partial(nas - f.files_total) : V.visible();
     return {
-      ref: `folder:${f.id}`, kind: 'folder', name: f.display_name, sub: `${f.titles_total} عمل${f.display_name !== f.name ? ` · على الـ NAS: ${f.name}` : ''}${f.pass_through ? ' · يُتجاوز في العرض' : ''}`,
+      ref: `folder:${f.id}`, kind: 'folder', name: f.display_name, sub: `${counted(f.titles_total, WORKS)}${f.display_name !== f.name ? ` · اسم المجلد «${f.name}»` : ''}${f.pass_through ? ' · يُتجاوز في العرض' : ''}`,
       leaf: f.titles_total === 0, nas, portal: f.files_total, verdict,
     };
   }
@@ -323,15 +340,15 @@ export class ContentTree {
         const info = this.nas();
         const hidden = this.hiddenCounts();
         const items: TreeNode[] = [
-          { ref: 'branch:unlinked', kind: 'branch', name: 'على الـ NAS وغير مربوط', sub: `${info.unlinkedTop.length} مجلد`, leaf: info.unlinkedTop.length === 0, nas: null, portal: null, verdict: info.unlinkedTop.length ? V.unlinked() : V.none() },
-          { ref: 'branch:hidden', kind: 'branch', name: 'مربوط وغير ظاهر', sub: `${hidden.sections} قسم · ${hidden.titles} عمل مخفي · ${hidden.collective} مجلد جامع`, leaf: hidden.sections + hidden.titles + hidden.collective === 0, nas: null, portal: null, verdict: hidden.sections + hidden.titles + hidden.collective ? { ...V.sectionOff(), text: 'ما لا يراه المشتركون وهو في البوابة' } : V.none() },
+          { ref: 'branch:unlinked', kind: 'branch', name: 'على الـ NAS وغير مربوط', sub: counted(info.unlinkedTop.length, FOLDERS), leaf: info.unlinkedTop.length === 0, nas: null, portal: null, verdict: info.unlinkedTop.length ? V.unlinked() : V.none() },
+          { ref: 'branch:hidden', kind: 'branch', name: 'مربوط وغير ظاهر', sub: `أقسام غير مفعّلة: ${hidden.sections} · أعمال مخفية: ${hidden.titles} · مجلدات جامعة: ${hidden.collective}`, leaf: hidden.sections + hidden.titles + hidden.collective === 0, nas: null, portal: null, verdict: hidden.sections + hidden.titles + hidden.collective ? { ...V.sectionOff(), text: 'ما لا يراه المشتركون وهو في البوابة' } : V.none() },
         ];
         for (const t of this.db.prepare('SELECT id, name FROM tabs ORDER BY sort_order, id').all() as { id: number; name: string }[]) {
           const n = (this.db.prepare("SELECT count(*) AS n FROM sections WHERE tab_id = ? AND status <> 'gone'").get(t.id) as { n: number }).n;
-          if (n) items.push({ ref: `tab:${t.id}`, kind: 'tab', name: t.name, sub: `${n} قسم`, leaf: false, nas: null, portal: null, verdict: V.none() });
+          if (n) items.push({ ref: `tab:${t.id}`, kind: 'tab', name: t.name, sub: counted(n, SECTIONS), leaf: false, nas: null, portal: null, verdict: V.none() });
         }
         const loose = (this.db.prepare("SELECT count(*) AS n FROM sections WHERE tab_id IS NULL AND status <> 'gone'").get() as { n: number }).n;
-        if (loose) items.push({ ref: 'notab', kind: 'tab', name: 'أقسام بلا تبويب', sub: `${loose} قسم`, leaf: false, nas: null, portal: null, verdict: V.none() });
+        if (loose) items.push({ ref: 'notab', kind: 'tab', name: 'أقسام بلا تبويب', sub: counted(loose, SECTIONS), leaf: false, nas: null, portal: null, verdict: V.none() });
         return page(items, false);
       }
       case 'tab':
@@ -358,13 +375,13 @@ export class ContentTree {
         const seasons = this.db
           .prepare('SELECT s.id, s.name, s.number, (SELECT count(*) FROM episodes e WHERE e.season_id = s.id) AS episodes FROM seasons s JOIN titles t ON t.id = s.title_id WHERE t.jf_id = ? ORDER BY s.number, s.id')
           .all(id) as { id: number; name: string; number: number | null; episodes: number }[];
-        return page(seasons.map((s) => ({ ref: `season:${s.id}`, kind: 'season', name: s.name, sub: `${s.episodes} حلقة`, leaf: s.episodes === 0, nas: null, portal: null, verdict: V.none() })), false);
+        return page(seasons.map((s) => ({ ref: `season:${s.id}`, kind: 'season', name: s.name, sub: counted(s.episodes, EPISODES), leaf: s.episodes === 0, nas: null, portal: null, verdict: V.none() })), false);
       }
       case 'season': {
         const eps = this.db
           .prepare('SELECT e.jf_id, e.name, e.number, (SELECT count(*) FROM media_files f WHERE f.episode_id = e.id) AS files FROM episodes e WHERE e.season_id = ? ORDER BY e.sort_key, e.id LIMIT ?')
           .all(Number(id), EPISODES_MAX) as { jf_id: string; name: string; number: number | null; files: number }[];
-        return page(eps.map((e) => ({ ref: `episode:${e.jf_id}`, kind: 'episode', name: e.name, sub: e.files > 1 ? `${e.files} نسخ` : null, leaf: true, nas: null, portal: e.files, verdict: V.none() })), false);
+        return page(eps.map((e) => ({ ref: `episode:${e.jf_id}`, kind: 'episode', name: e.name, sub: e.files > 1 ? counted(e.files, COPIES) : null, leaf: true, nas: null, portal: e.files, verdict: V.none() })), false);
       }
       case 'nasroot': {
         const rows = this.db.prepare('SELECT * FROM nas_tree WHERE parent_id IS NULL AND gone_at IS NULL ORDER BY path_key').all() as unknown as NasRow[];
@@ -384,9 +401,9 @@ export class ContentTree {
           const h = this.hiddenCounts();
           return page(
             [
-              { ref: 'group:sections', kind: 'group', name: 'أقسام غير مفعّلة', sub: `${h.sections} قسم`, leaf: h.sections === 0, nas: null, portal: null, verdict: V.none() },
-              { ref: 'group:hidden', kind: 'group', name: 'أعمال مخفية من الإدارة', sub: `${h.titles} عمل`, leaf: h.titles === 0, nas: null, portal: null, verdict: V.none() },
-              { ref: 'group:collective', kind: 'group', name: 'مجلدات جامعة قُرئ كل منها مسلسلاً واحداً', sub: `${h.collective} مسلسل`, leaf: h.collective === 0, nas: null, portal: null, verdict: V.none() },
+              { ref: 'group:sections', kind: 'group', name: 'أقسام غير مفعّلة', sub: counted(h.sections, SECTIONS), leaf: h.sections === 0, nas: null, portal: null, verdict: V.none() },
+              { ref: 'group:hidden', kind: 'group', name: 'أعمال مخفية من الإدارة', sub: counted(h.titles, WORKS), leaf: h.titles === 0, nas: null, portal: null, verdict: V.none() },
+              { ref: 'group:collective', kind: 'group', name: 'مجلدات جامعة قُرئ كل منها مسلسلاً واحداً', sub: counted(h.collective, SERIES), leaf: h.collective === 0, nas: null, portal: null, verdict: V.none() },
             ] satisfies TreeNode[],
             false,
           );
@@ -489,7 +506,9 @@ export class ContentTree {
       facts.push(
         { label: 'على الـ NAS (هو وما تحته)', value: String(r.media_total) },
         { label: 'في البوابة', value: String(node.portal ?? 0) },
-        { label: 'فيه مباشرة', value: `${r.media_here} ملف${r.audio_here ? `، منها ${r.audio_here} صوت` : ''}${r.other_here ? `، و${r.other_here} لا يقرؤها Jellyfin أو لم تكتمل` : ''}، و${r.dirs_here} مجلد` },
+        { label: 'ملفات فيه مباشرة', value: `${r.media_here}${r.audio_here ? ` (منها صوت: ${r.audio_here})` : ''}` },
+        ...(r.other_here ? [{ label: 'لا يقرؤها Jellyfin أو لم تكتمل', value: String(r.other_here) }] : []),
+        { label: 'مجلدات فيه مباشرة', value: String(r.dirs_here) },
         { label: 'المكتبات', value: r.libraries ? (JSON.parse(r.libraries) as string[]).join('، ') : '—' },
       );
       guidance = this.folderActions(r, node.portal ?? 0, actions);
@@ -547,7 +566,7 @@ export class ContentTree {
 
   private collectiveGuidance(key: string): string {
     const names = this.nas().collectiveKeys.get(key) ?? [];
-    return `Jellyfin قرأ هذا المجلد مسلسلاً واحداً، وفيه مسلسلات: ${names.slice(0, 8).join('، ')}${names.length > 8 ? '…' : ''}. البحث يجدها بأسمائها (ق-13.10). الحل الدائم على الـ NAS: انقل مجلداتها مستوى واحداً إلى أعلى، بجانب هذا المجلد، ثم «مزامنة مكتبة». المسلسلات المنقولة أعمال جديدة: يضيع منها «أكمل المشاهدة» والمفضلة.`;
+    return `Jellyfin قرأ هذا المجلد مسلسلاً واحداً، وفيه مسلسلات: ${names.slice(0, 8).join('، ')}${names.length > 8 ? '…' : ''}. البحث يجدها بأسمائها. الحل الدائم على الـ NAS: انقل مجلداتها مستوى واحداً إلى أعلى، بجانب هذا المجلد، ثم «مزامنة مكتبة». المسلسلات المنقولة أعمال جديدة: يضيع منها «أكمل المشاهدة» والمفضلة.`;
   }
 
   // ---------------------------------------------------------------- search

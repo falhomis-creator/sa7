@@ -1,6 +1,6 @@
 // T138.1 — decision ق-14 (FR-1619; contract 6.14): the content tree of /admin, read-only.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ContentTree, COLLECTIVE_MIN_FILES, keyOf, PAGE } from '../../src/admin/contentTree.js';
+import { ContentTree, COLLECTIVE_MIN_FILES, counted, keyOf, PAGE } from '../../src/admin/contentTree.js';
 import { setPassword } from '../../src/admin/auth.js';
 import { buildApp } from '../../src/app.js';
 import { buildSectionFolders } from '../../src/catalog/folders.js';
@@ -81,7 +81,7 @@ beforeEach(async () => {
     [`${H}\\sa7-05`]: ['SA7/', 'NVR/'],
     [`${H}\\sa7-05\\SA7`]: ['المسرحيات/', 'مسلسلات طويلة/'],
     [PLAYS]: ['مدرسة المشاغبين/', 'العيال كبرت/', 'صور/'],
-    [`${PLAYS}\\صور`]: ['a.jpg', 'b.txt'],
+    [`${PLAYS}\\صور`]: ['a.jpg', 'b.mp4.part', 'c.dat'],
     [`${PLAYS}\\مدرسة المشاغبين`]: ['1.mp4', '2.mp4', '3.mp4'],
     [`${PLAYS}\\العيال كبرت`]: ['a.avi'],
     [`${H}\\sa7-05\\SA7\\مسلسلات طويلة`]: ['الهيبة/', 'باب الحارة/'],
@@ -119,13 +119,14 @@ const find = (ref: string, name: string) => tree.children(ref).items.find((n) =>
 describe('the subscribers\' view', () => {
   it('the top: the two branches, the tabs that hold sections, and the sections in no tab', () => {
     expect(names('root')).toEqual(['على الـ NAS وغير مربوط', 'مربوط وغير ظاهر', 'أفلام', 'مسلسلات', 'صوتيات', 'أقسام بلا تبويب']);
-    expect(tree.children('root').items[0]).toMatchObject({ ref: 'branch:unlinked', sub: '1 مجلد', verdict: { code: 'unlinked' } });
+    expect(tree.children('root').items.map((n) => n.sub)).toEqual(['مجلد واحد', 'أقسام غير مفعّلة: 1 · أعمال مخفية: 1 · مجلدات جامعة: 1', 'قسم واحد', 'قسم واحد', 'قسم واحد', 'قسم واحد']);
+    expect(tree.children('root').items[0]).toMatchObject({ ref: 'branch:unlinked', sub: 'مجلد واحد', verdict: { code: 'unlinked' } });
     expect(names('notab')).toEqual(['بلا تبويب']);
   });
 
   it('a tab\'s sections with the files on both sides and their verdict', () => {
     expect(tree.children('tab:1').items).toEqual([
-      { ref: 'section:1', kind: 'section', name: 'المسرحيات', sub: '3 عمل · مفعّل', leaf: false, nas: 4, portal: 3, verdict: { code: 'partial', text: 'جزئي: 1 من ملفات الـ NAS ليست في البوابة', tone: 'warn' } },
+      { ref: 'section:1', kind: 'section', name: 'المسرحيات', sub: '3 أعمال · مفعّل', leaf: false, nas: 4, portal: 3, verdict: { code: 'partial', text: 'جزئي: ينقص البوابة ملف واحد من ملفات الـ NAS', tone: 'warn' } },
     ]);
     expect(tree.children('tab:4').items[0]).toMatchObject({ name: 'الشيلات', verdict: { code: 'section_off', text: 'القسم مخفي: لا يراه المشتركون' } });
   });
@@ -139,13 +140,15 @@ describe('the subscribers\' view', () => {
     expect(parts).toMatchObject({ nas: 3, portal: 2, verdict: { code: 'partial' } });
     expect(find(root?.ref as string, 'العيال كبرت')).toMatchObject({ kind: 'title', verdict: { code: 'hidden' } });
     expect(names(parts?.ref as string)).toEqual(['School 1', 'School 2']);
+    expect(counted(0, { one: 'a', two: 'b', few: 'c', many: 'd', unit: 'e', none: 'f' })).toBe('f');
+    expect([3, 10, 11, 99, 100, 102, 103, 1244].map((n) => counted(n, { one: '', two: '', few: 'ملفات', many: 'ملفاً', unit: 'ملف', none: '' }))).toEqual(['3 ملفات', '10 ملفات', '11 ملفاً', '99 ملفاً', '100 ملف', '102 ملف', '103 ملفات', '1,244 ملفاً']);
     // the series read from a collective folder
     const shami = tree.children('section:2').items[0];
     const syr = find(shami?.ref as string, 'مسلاسلات سورية تاريخية');
     expect(syr).toMatchObject({ kind: 'title', nas: 13, portal: 11, verdict: { code: 'collective', text: 'مجلد جامع قُرئ مسلسلاً واحداً' } });
     expect(names(syr?.ref as string)).toEqual(['هارون الرشيد', 'الزير سالم']);
     const haroun = tree.children(syr?.ref as string).items[0];
-    expect(haroun).toMatchObject({ kind: 'season', sub: '6 حلقة' });
+    expect(haroun).toMatchObject({ kind: 'season', sub: '6 حلقات' });
     expect(names(haroun?.ref as string)).toHaveLength(6);
     // a series with a season folder is not collective
     expect(find(shami?.ref as string, 'ضيعة ضايعة')).toMatchObject({ verdict: { code: 'visible' } });
@@ -171,7 +174,7 @@ describe('the subscribers\' view', () => {
 
   it('the hidden branch: sections not on, works hidden, folders read as one series', () => {
     expect(tree.children('branch:hidden').items.map((n) => [n.name, n.sub])).toEqual([
-      ['أقسام غير مفعّلة', '1 قسم'], ['أعمال مخفية من الإدارة', '1 عمل'], ['مجلدات جامعة قُرئ كل منها مسلسلاً واحداً', '1 مسلسل'],
+      ['أقسام غير مفعّلة', 'قسم واحد'], ['أعمال مخفية من الإدارة', 'عمل واحد'], ['مجلدات جامعة قُرئ كل منها مسلسلاً واحداً', 'مسلسل واحد'],
     ]);
     expect(names('group:sections')).toEqual(['الشيلات']);
     expect(names('group:hidden')).toEqual(['العيال كبرت']);
@@ -229,7 +232,9 @@ describe('one node in full', () => {
     d = tree.node(`nas:${nasId(`${H}\\sa7-05\\SA7\\مسلسلات طويلة`)}`);
     expect(d).toMatchObject({ view: 'nas', nasPath: `${H}\\sa7-05\\SA7\\مسلسلات طويلة`, actions: [{ type: 'reread' }, { type: 'openNasFolders', nasFolderId: 7 }] });
     expect(d?.path).toEqual(['nasroot', `nas:${nasId(`${H}\\sa7-05`)}`, `nas:${nasId(`${H}\\sa7-05\\SA7`)}`, `nas:${nasId(`${H}\\sa7-05\\SA7\\مسلسلات طويلة`)}`]);
-    expect(d?.facts.map((f) => f.label)).toEqual(['على الـ NAS (هو وما تحته)', 'في البوابة', 'فيه مباشرة', 'المكتبات']);
+    expect(d?.facts.map((f) => f.label)).toEqual(['على الـ NAS (هو وما تحته)', 'في البوابة', 'ملفات فيه مباشرة', 'مجلدات فيه مباشرة', 'المكتبات']);
+    // what Jellyfin does not read, only when there is some
+    expect(tree.node(`nas:${nasId(`${PLAYS}\\صور`)}`)?.facts.slice(2, 4)).toEqual([{ label: 'ملفات فيه مباشرة', value: '0' }, { label: 'لا يقرؤها Jellyfin أو لم تكتمل', value: '2' }]);
   });
 
   it('a folder short of files: sync this folder or the library; a section not on: turn it on', () => {
@@ -263,7 +268,7 @@ describe('one node in full', () => {
 
   it('a series short of files on its folder', () => {
     db.prepare('UPDATE nas_tree SET media_total = 5 WHERE path_key = ?').run(keyOf(`${SHAMI}\\ضيعة ضايعة`));
-    expect(tree.node(`title:${jfId(5)}`)?.node).toMatchObject({ nas: 5, portal: 3, verdict: { code: 'partial', text: 'جزئي: 2 من ملفات الـ NAS ليست في البوابة' } });
+    expect(tree.node(`title:${jfId(5)}`)?.node).toMatchObject({ nas: 5, portal: 3, verdict: { code: 'partial', text: 'جزئي: ينقص البوابة ملفان من ملفات الـ NAS' } });
   });
 
   it('ق-14.18: not collective when the folders inside are seasons, parts or years', () => {
