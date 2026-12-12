@@ -84,6 +84,23 @@ export interface SectionChoice {
   genre?: number;
   yearFrom?: number;
   yearTo?: number;
+  /** T139 (ق-15.9): the folder open, when the section is browsed by folders. */
+  f?: number;
+}
+
+/** T139 (ق-15, contract 3.4): one level of a section's folders. */
+export interface FolderTile {
+  id: number;
+  name: string;
+  count: number;
+  year: boolean;
+  poster: { titleId: string; posterTag: string | null } | null;
+}
+export interface SectionFolders {
+  browse: boolean;
+  folder: { id: number; name: string } | null;
+  crumbs: { id: number; name: string }[];
+  folders: FolderTile[];
 }
 
 /** §1.1 */
@@ -147,6 +164,8 @@ export type SectionSort = 'added' | 'name' | 'year' | 'rating';
 export interface SectionPage extends Page<TitleCard> {
   /** T113: tab is the tab it is in, for the way back (absent from a backend older than T113). */
   section: SectionRef & { icon: string | null; tab?: { id: number; name: string; sectionCount: number } | null };
+  /** T139: the folder the page is narrowed to, or null (absent from a backend older than T139). */
+  folderId?: number | null;
 }
 
 /** §2 Caps: what this browser can play, sent with every POST /api/play (player/capabilities.ts). */

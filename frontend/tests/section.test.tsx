@@ -20,6 +20,8 @@ function serve(total: number, o: { failAt?: number; status?: number } = {}) {
     const u = new URL(url, 'http://x');
     // T119: the genres and years of the section (none here: tests/section-filters.test.tsx has them)
     if (u.pathname.endsWith('/filters')) return new Response(JSON.stringify({ genres: [], years: [] }), { headers: { 'X-Sa7-Build': 'dev' } });
+    // T139: a section not browsed by folders (tests/section-folders.test.tsx has one that is)
+    if (u.pathname.endsWith('/folders')) return new Response(JSON.stringify({ browse: false, folder: null, crumbs: [], folders: [] }), { headers: { 'X-Sa7-Build': 'dev' } });
     calls.push(u.searchParams);
     if (o.status) return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'لم نجد هذا العمل.', details: null } }), { status: o.status });
     const offset = Number(u.searchParams.get('offset') ?? 0);

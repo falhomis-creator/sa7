@@ -56,6 +56,12 @@ beforeEach(() => {
         return json({ error: { code: f.code, message: f.message, details: f.details ?? null } }, f.status);
       }
       if (url === '/api/admin/sections' && method === 'GET') return json(data);
+      // T139.3: the first level of a section's folders
+      if (url === '/api/admin/sections/4/folders')
+        return json({ browseFolders: false, showYears: true, foldersTotal: 12, folders: [
+          { id: 10, name: '2024', count: 30, year: true, poster: null }, { id: 11, name: '2023', count: 21, year: true, poster: null }, { id: 12, name: 'مسلسلات خليجية', count: 40, year: false, poster: null },
+        ] });
+      if (url === '/api/admin/sections/1/folders') return json({ browseFolders: false, showYears: true, foldersTotal: 0, folders: [] });
       const m = /^\/api\/admin\/sections\/(\d+)$/.exec(url);
       if (m && method === 'PUT') {
         data.sections = data.sections.map((s) => (s.id === Number(m[1]) ? { ...s, ...body } : s));
@@ -510,3 +516,37 @@ describe('T110: the download speed policy of tabs and sections (FR-1504, contrac
   });
 });
 
+describe('T139.3: browsing by folders (ق-15.2, ق-15.10, ق-15.11)', () => {
+  it('a section from before T139 shows no switches', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل المسلسلات' }));
+    expect(within(screen.getByRole('form', { name: 'تعديل المسلسلات' })).queryByText('التصفح بالمجلدات')).toBeNull();
+  });
+
+  it('off and years shown at first; the first level previewed, the years folded marked; only the switches are sent; the row says it', async () => {
+    data.sections = data.sections.map((x) => ({ ...x, browseFolders: false, showYears: true }));
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل المسلسلات' }));
+    const form = screen.getByRole('form', { name: 'تعديل المسلسلات' });
+    const on = within(form).getByLabelText(/يتصفح المشتركون هذا القسم بمجلداته/) as HTMLInputElement;
+    const years = within(form).getByLabelText(/إظهار مستوى السنوات/) as HTMLInputElement;
+    expect([on.checked, years.checked]).toEqual([false, true]);
+    const preview = await within(form).findByRole('group', { name: 'ما يراه المشتركون أولاً في المسلسلات' });
+    expect(within(preview).getByText(/ما يراه المشتركون أولاً/).textContent).toBe('ما يراه المشتركون أولاً (3 مجلدات من 12 مجلداً في القسم):');
+    expect(within(preview).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['2024 30 عملاً', '2023 21 عملاً', 'مسلسلات خليجية 40 عملاً']);
+    fireEvent.click(on);
+    fireEvent.click(years);
+    expect(within(preview).getByText(/ما يراه المشتركون أولاً/).textContent).toBe('ما يراه المشتركون أولاً (مجلد واحد من 12 مجلداً في القسم):');
+    expect(within(preview).getAllByRole('listitem')[0]?.className).toContain('line-through');
+    fireEvent.click(within(form).getByRole('button', { name: 'حفظ' }));
+    await waitFor(() => expect(changes()).toEqual([{ url: '/api/admin/sections/4', method: 'PUT', admin: '1', body: { browseFolders: true, showYears: false } }]));
+    expect(await screen.findByText(/يُتصفح بالمجلدات/)).toBeTruthy();
+  });
+
+  it('a section with no folders yet says the full sync builds them', async () => {
+    data.sections = data.sections.map((x) => ({ ...x, browseFolders: false, showYears: true }));
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'تعديل أفلام عربية' }));
+    expect(await screen.findByText('لا مجلدات في هذا القسم بعد: تبنيها «المزامنة الكاملة».')).toBeTruthy();
+  });
+});

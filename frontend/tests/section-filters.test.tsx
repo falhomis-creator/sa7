@@ -33,6 +33,7 @@ beforeEach(() => {
     vi.fn(async (url: string) => {
       const u = new URL(url, 'http://x');
       if (u.pathname === '/api/sections/3/filters') return (filters.push(u.searchParams), filtersAnswer());
+      if (u.pathname === '/api/sections/3/folders') return json({ browse: false, folder: null, crumbs: [], folders: [] });
       items.push(u.searchParams);
       return json({ section: { id: 3, name: 'أفلام عربية', kind: 'movies', icon: null, tab: null }, items: Array.from({ length: total }, (_, i) => card(i + 1)), total, nextOffset: null });
     }),

@@ -21,7 +21,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
+import { counted, FOLDERS, TITLES } from '../lib/format';
 import { ICON_NAMES, SECTION_ICONS, SectionIcon } from '../lib/sectionIcons';
+import type { FolderTile } from '../lib/types';
 import { ADMIN_KEY, adminApi, ME_KEY } from './api';
 import { choiceOf, draftOf, effectiveText, RateField, sameChoice, type EffectiveRate, type RateChoice } from './DownloadRate';
 
@@ -48,6 +50,9 @@ export interface AdminSection {
   langBadge: 'subbed' | 'dubbed' | 'none' | null;
   homeRow: boolean;
   trendingExcluded: boolean;
+  /** T139 (ق-15.2, ق-15.10); absent from a backend older than T139. */
+  browseFolders?: boolean;
+  showYears?: boolean;
   itemCount: number;
   collectionType: string | null;
   lastSyncedAt: string | null;
@@ -59,7 +64,7 @@ interface Data {
   tabs: AdminTab[];
   sections: AdminSection[];
 }
-type Patch = Partial<Pick<AdminSection, 'displayName' | 'icon' | 'kind' | 'tabId' | 'langBadge' | 'homeRow' | 'trendingExcluded' | 'download' | 'downloadRate'>> & { status?: 'active' | 'hidden' };
+type Patch = Partial<Pick<AdminSection, 'displayName' | 'icon' | 'kind' | 'tabId' | 'langBadge' | 'homeRow' | 'trendingExcluded' | 'browseFolders' | 'showYears' | 'download' | 'downloadRate'>> & { status?: 'active' | 'hidden' };
 
 const KEY = [ADMIN_KEY, 'sections'] as const;
 export const KIND_LABEL: Record<AdminSection['kind'], string> = { movies: 'أفلام', series: 'مسلسلات', clips: 'مقاطع ومنوعات', audio: 'صوتيات' };
@@ -351,6 +356,7 @@ function Row({ s, downloads, busy, first, last, onStep, onStatus, onEdit }: { s:
         <span className="block text-xs text-muted">
           {KIND_LABEL[s.kind]} · {count(s.itemCount)}
           {!s.homeRow && ' · ليس في الرئيسية'}
+          {s.browseFolders && ' · يُتصفح بالمجلدات'}
           {s.langBadge && ` · ${LANG_LABEL[s.langBadge]}`}
           {downloads && <span className="text-ok"> · يُحمَّل</span>}
         </span>
@@ -406,6 +412,8 @@ function Editor({ s, tabs, general, busy, onSave, onCancel }: { s: AdminSection;
     langBadge: s.langBadge,
     homeRow: s.homeRow,
     trendingExcluded: s.trendingExcluded,
+    browseFolders: s.browseFolders ?? false,
+    showYears: s.showYears ?? true,
     download: s.download,
   });
   const [rate, setRate] = useState(() => draftOf(s.downloadRate));
@@ -427,6 +435,8 @@ function Editor({ s, tabs, general, busy, onSave, onCancel }: { s: AdminSection;
     if (v.langBadge !== s.langBadge) p.langBadge = v.langBadge;
     if (v.homeRow !== s.homeRow) p.homeRow = v.homeRow;
     if (v.trendingExcluded !== s.trendingExcluded) p.trendingExcluded = v.trendingExcluded;
+    if (s.browseFolders !== undefined && v.browseFolders !== s.browseFolders) p.browseFolders = v.browseFolders;
+    if (s.showYears !== undefined && v.showYears !== s.showYears) p.showYears = v.showYears;
     if (v.download !== s.download) p.download = v.download;
     if (Object.keys(p).length === 0) return onCancel();
     onSave(p);
@@ -478,6 +488,7 @@ function Editor({ s, tabs, general, busy, onSave, onCancel }: { s: AdminSection;
         <input type="checkbox" checked={v.trendingExcluded} onChange={(e) => setV({ ...v, trendingExcluded: e.target.checked })} className="size-4 accent-accent" />
         <span>لا يدخل «الأكثر مشاهدة»</span>
       </label>
+      {s.browseFolders !== undefined && <BrowseFolders s={s} on={v.browseFolders} years={v.showYears} onOn={(browseFolders) => setV({ ...v, browseFolders })} onYears={(showYears) => setV({ ...v, showYears })} />}
       <div className="space-y-1 sm:col-span-2">
         <label className="block space-y-1">
           <span className="text-sm text-muted">تحميل الفيديوهات</span>
@@ -514,6 +525,55 @@ function Editor({ s, tabs, general, busy, onSave, onCancel }: { s: AdminSection;
         </button>
       </div>
     </form>
+  );
+}
+
+interface FoldersPreview {
+  browseFolders: boolean;
+  showYears: boolean;
+  foldersTotal: number;
+  folders: FolderTile[];
+}
+
+/** T139.3 (ق-15.2, ق-15.10, ق-15.11): the two switches, and the first level as subscribers would see it. */
+function BrowseFolders({ s, on, years, onOn, onYears }: { s: AdminSection; on: boolean; years: boolean; onOn: (v: boolean) => void; onYears: (v: boolean) => void }) {
+  const q = useQuery({ queryKey: [ADMIN_KEY, 'section-folders', s.id], queryFn: () => adminApi.get<FoldersPreview>(`/api/admin/sections/${s.id}/folders`) });
+  const tiles = q.data?.folders ?? [];
+  const shown = tiles.filter((t) => years || !t.year);
+  return (
+    <fieldset className="space-y-2 rounded-lg border border-line p-3 sm:col-span-2">
+      <legend className="px-1 text-sm text-muted">التصفح بالمجلدات</legend>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={on} onChange={(e) => onOn(e.target.checked)} className="size-4 accent-accent" />
+        <span>يتصفح المشتركون هذا القسم بمجلداته (مربعات فوق الأعمال)</span>
+      </label>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={years} onChange={(e) => onYears(e.target.checked)} className="size-4 accent-accent" />
+        <span>إظهار مستوى السنوات (مربعات المجلدات التي اسمها سنة)</span>
+      </label>
+      {q.isPending ? (
+        <Spinner />
+      ) : q.isError ? (
+        <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+      ) : tiles.length === 0 ? (
+        <p className="text-sm text-muted">لا مجلدات في هذا القسم بعد: تبنيها «المزامنة الكاملة».</p>
+      ) : (
+        <div className="space-y-1" aria-label={`ما يراه المشتركون أولاً في ${name(s)}`} role="group">
+          <p className="text-sm text-muted">
+            ما يراه المشتركون أولاً ({counted(shown.length, FOLDERS)} من {counted(q.data.foldersTotal, FOLDERS)} في القسم):
+          </p>
+          <ul className="flex flex-wrap gap-1.5 text-sm">
+            {tiles.map((t) => (
+              <li key={t.id} className={`rounded-full px-2.5 py-0.5 ${t.year && !years ? 'bg-surface-2 text-faint line-through' : 'bg-surface-2'}`}>
+                <bdi>{t.name}</bdi> <span className="text-xs text-muted">{counted(t.count, TITLES)}</span>
+                {t.year && !years && <span className="sr-only"> (مطوية)</span>}
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-faint">الأسماء أسماء المجلدات على الـ NAS بعد تنظيفها؛ أعمال المجلدات المطوية تبقى في الشبكة وفلتر السنة.</p>
+        </div>
+      )}
+    </fieldset>
   );
 }
 

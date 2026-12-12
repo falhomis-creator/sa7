@@ -6,14 +6,17 @@
 // T119: above the titles, the section's genres as a row of chips and its years in a list (a decade
 // or one year), each counted within the other choice; both in the address (?genre=4&year=2015 or
 // &decade=2010) with the sort. The third level of browsing (tab ‹ section ‹ genre).
+// T139 (ق-15): a section the owner browses by folders has its folders as tiles above the works, and
+// ?f= the folder open: the works under it, with the same sort and filters, and the way down to it.
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useParams, useSearchParams } from 'react-router';
+import { FolderTiles } from '../components/FolderTiles';
 import { EmptyState, ErrorState, POSTER_GRID, POSTER_GRID_SIZES, PosterGridSkeleton, Skeleton } from '../app/states';
 import { TitleCardView } from '../components/TitleCardView';
 import { ApiError, api } from '../lib/api';
 import { counted, TITLES } from '../lib/format';
-import type { SectionChoice, SectionFilters, SectionPage, SectionSort } from '../lib/types';
+import type { SectionChoice, SectionFilters, SectionFolders, SectionPage, SectionSort } from '../lib/types';
 import { PlayIcon } from '../app/icons';
 import { cardToItem, sectionLoader, useAudio } from '../player/AudioPlayer';
 import { Crumbs } from './Tab';
@@ -42,9 +45,11 @@ const whole = (v: string | null, min: number, max: number): number | undefined =
   const n = Number(v);
   return n >= min && n <= max ? n : undefined;
 };
-/** The choice in the address: ?genre=, and ?year= (one year) or ?decade= (its first year). Anything odd is left out. */
+/** The choice in the address: ?genre=, and ?year= (one year) or ?decade= (its first year); ?f= the folder (T139). Anything odd is left out. */
 export function choiceOf(params: URLSearchParams): SectionChoice {
   const out: SectionChoice = {};
+  const f = whole(params.get('f'), 1, 1e12);
+  if (f !== undefined) out.f = f;
   const genre = whole(params.get('genre'), 1, 1e9);
   if (genre !== undefined) out.genre = genre;
   const year = whole(params.get('year'), 1880, 2100);
@@ -77,12 +82,42 @@ export default function Section() {
   const raw = params.get('sort');
   const sort: SectionSort = isSort(raw) ? raw : 'added';
   const choice = choiceOf(params);
-  const chosen = Object.keys(choice).length > 0;
-  const q = useInfiniteQuery({ ...sectionQuery(id, sort, choice), enabled: /^\d{1,9}$/.test(id) });
+  // a genre or a year chosen (the folder is not a filter)
+  const chosen = choice.genre !== undefined || choice.yearFrom !== undefined;
+  const valid = /^\d{1,9}$/.test(id);
+  // T139 (ق-15): the folders of the level open; nothing more for a section not browsed by folders
+  const folders = useQuery({
+    queryKey: ['section-folders', id, choice.f ?? null] as const,
+    queryFn: ({ signal }) => api.get<SectionFolders>(`/api/sections/${encodeURIComponent(id)}/folders`, { signal, query: choice.f ? { f: choice.f } : {} }),
+    enabled: valid,
+    staleTime: 60_000,
+  });
+  const fd = folders.data;
+  // ق-15.9: a folder no longer there, the section's own top, or a section not browsed: the address follows what is open
+  useEffect(() => {
+    if (!fd || choice.f === undefined) return;
+    const open = fd.browse ? (fd.folder?.id ?? null) : null;
+    if (open === choice.f) return;
+    setParams((p) => {
+      const n = new URLSearchParams(p);
+      if (open === null) n.delete('f');
+      else n.set('f', String(open));
+      return n;
+    }, { replace: true });
+  }, [fd, choice.f, setParams]);
+  /** The address of a folder (null: the section's top), with the sort and the filters kept (ق-15.9). */
+  const folderTo = (f: number | null) => {
+    const n = new URLSearchParams(params);
+    if (f === null) n.delete('f');
+    else n.set('f', String(f));
+    const qs = n.toString();
+    return `/section/${id}${qs ? `?${qs}` : ''}`;
+  };
+  const q = useInfiniteQuery({ ...sectionQuery(id, sort, choice), enabled: valid });
   const filters = useQuery({
     queryKey: ['section-filters', id, choice] as const,
     queryFn: ({ signal }) => api.get<SectionFilters>(`/api/sections/${encodeURIComponent(id)}/filters`, { signal, query: { ...choice } }),
-    enabled: /^\d{1,9}$/.test(id),
+    enabled: valid,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
   });
@@ -125,20 +160,32 @@ export default function Section() {
     window.scrollTo({ top: 0 });
   };
 
-  if (!/^\d{1,9}$/.test(id) || (q.isError && q.error instanceof ApiError && q.error.code === 'NOT_FOUND')) {
+  if (!valid || (q.isError && q.error instanceof ApiError && q.error.code === 'NOT_FOUND')) {
     return <EmptyState title="القسم غير موجود">ربما أخفاه المشرف. ارجع إلى الرئيسية لتصفح الأقسام الأخرى.</EmptyState>;
   }
 
   const first = q.data?.pages[0];
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
   const tab = first?.section.tab ?? null;
+  const open = fd?.browse ? fd.folder : null;
+  const clearFilters = () => change({ genre: null, year: null, decade: null });
   return (
     <div className="space-y-5">
       {/* T113: the way back up: الأقسام ‹ the tab ‹ this section */}
       {/* a tab of one section opens the section itself: no step for it */}
-      {first && <Crumbs items={[{ to: '/browse', label: 'الأقسام' }, ...(tab && tab.sectionCount > 1 ? [{ to: `/tab/${tab.id}`, label: tab.name }] : []), { label: first.section.name }]} />}
+      {/* T139 (ق-15.6): in a folder, the section and the folders above it, each a step back up */}
+      {first && (
+        <Crumbs
+          items={[
+            { to: '/browse', label: 'الأقسام' },
+            ...(tab && tab.sectionCount > 1 ? [{ to: `/tab/${tab.id}`, label: tab.name }] : []),
+            ...(open ? [{ to: folderTo(null), label: first.section.name }, ...(fd?.crumbs ?? []).map((c) => ({ to: folderTo(c.id), label: c.name }))] : []),
+            { label: open ? open.name : first.section.name },
+          ]}
+        />
+      )}
       <header className="flex flex-wrap items-end gap-x-3 gap-y-1">
-        {first ? <h1 className="text-xl font-bold">{first.section.name}</h1> : <Skeleton className="h-7 w-40" />}
+        {first ? <h1 className="text-xl font-bold">{open ? <bdi>{open.name}</bdi> : first.section.name}</h1> : <Skeleton className="h-7 w-40" />}
         {first && <p className="text-sm text-muted">{counted(first.total, TITLES)}</p>}
         {first?.section.kind === 'audio' && items.length > 0 && audio && (
           <button
@@ -152,6 +199,8 @@ export default function Section() {
           </button>
         )}
       </header>
+
+      {fd?.browse && <FolderTiles key={open?.id ?? 'top'} tiles={fd.folders} linkTo={folderTo} />}
 
       <div role="group" aria-label="ترتيب الأعمال" className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4">
         {SORTS.map((s) => (
@@ -169,19 +218,28 @@ export default function Section() {
         ))}
       </div>
 
-      {filters.data && <Filters data={filters.data} choice={choice} params={params} onGenre={(g) => change({ genre: g === null ? null : String(g) })} onYear={chooseYear} onClear={() => change({ genre: null, year: null, decade: null })} />}
+      {filters.data && <Filters data={filters.data} choice={choice} params={params} onGenre={(g) => change({ genre: g === null ? null : String(g) })} onYear={chooseYear} onClear={clearFilters} />}
 
       {q.isPending ? (
         <PosterGridSkeleton />
       ) : q.isError && !q.data ? (
         <ErrorState error={q.error} onRetry={() => void q.refetch()} />
       ) : items.length === 0 ? (
-        chosen ? (
+        chosen && open ? (
+          // ق-15.9 (the owner's note): the folder is not empty, the choice is
+          <EmptyState title="لا أعمال في هذا المجلد بهذا الاختيار">
+            <button type="button" onClick={clearFilters} className="mt-3 rounded-full bg-accent px-5 py-2 font-bold text-accent-ink hover:brightness-110">
+              مسح الفلاتر
+            </button>
+          </EmptyState>
+        ) : chosen ? (
           <EmptyState title="لا أعمال بهذا الاختيار">
-            <button type="button" onClick={() => change({ genre: null, year: null, decade: null })} className="mt-2 font-medium text-accent hover:underline">
+            <button type="button" onClick={clearFilters} className="mt-2 font-medium text-accent hover:underline">
               أزل التصنيف والسنة
             </button>
           </EmptyState>
+        ) : open ? (
+          <EmptyState title="لا أعمال في هذا المجلد" />
         ) : (
           <EmptyState title="لا توجد أعمال في هذا القسم بعد" />
         )
