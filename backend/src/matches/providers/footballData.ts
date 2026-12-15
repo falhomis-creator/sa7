@@ -13,7 +13,6 @@ import { ProviderError, type FetchRequest, type FetchResult, type MatchProvider,
 export const FOOTBALL_DATA = 'football-data';
 export const FOOTBALL_DATA_URL = 'https://api.football-data.org/v4';
 const TIMEOUT_MS = 15_000;
-const REASONS_MAX = 5;
 
 /** The source's states (lookup tables, "status") -> the card's. Anything else is left out. */
 const STATUS: Record<string, MatchStatus> = {
@@ -39,6 +38,7 @@ const item = z.object({
   id: z.number().int(),
   utcDate: z.string(),
   status: z.string(),
+  lastUpdated: z.string().nullable().optional(),
   competition: z.object({ code: z.string().min(1) }),
   homeTeam: team,
   awayTeam: team,
@@ -56,15 +56,23 @@ const fullOf = (t: z.infer<typeof team>): string => {
   return full === nameOf(t) ? '' : full;
 };
 
-/** One entry of the answer, or why it is left out. */
+/** The id of an entry that could not be read, where it has one. */
+export function idOf(raw: unknown): string | null {
+  const id = raw && typeof raw === 'object' ? (raw as { id?: unknown }).id : undefined;
+  return Number.isInteger(id) ? String(id) : null;
+}
+
+/** One entry of the answer, or why it is left out: enough to find the match by (ق-16.7). */
 export function toMatch(raw: unknown): ProviderMatch | string {
   const p = item.safeParse(raw);
-  if (!p.success) return 'unexpected shape';
+  if (!p.success) return `match ${idOf(raw) ?? '?'}: unexpected shape (${p.error.issues[0]?.path.join('.') || 'not an object'})`;
   const m = p.data;
+  const who = `match ${m.id} (${m.competition.code}, ${nameOf(m.homeTeam) || '?'} - ${nameOf(m.awayTeam) || '?'}, ${m.utcDate.slice(0, 30)})`;
   const status = STATUS[m.status];
-  if (!status) return `match ${m.id}: unknown status ${m.status.slice(0, 30)}`;
+  if (!status) return `${who}: unknown status "${m.status.slice(0, 40)}"`;
   const kickoffAt = parseUtc(m.utcDate);
-  if (kickoffAt === null) return `match ${m.id}: time without a zone or not a date`; // t1
+  if (kickoffAt === null) return `${who}: time without a zone or not a date`; // t1
+  const updatedAt = parseUtc(m.lastUpdated ?? '');
   let home = side(m.score?.fullTime, 'home');
   let away = side(m.score?.fullTime, 'away');
   // fullTime counts the shootout goals (7-6 for a 1-1 won 6-5 on penalties): the card shows the match
@@ -88,6 +96,7 @@ export function toMatch(raw: unknown): ProviderMatch | string {
     status,
     homeScore: scored ? home : null,
     awayScore: scored ? away : null,
+    ...(updatedAt !== null ? { updatedAt } : {}),
   };
 }
 
@@ -131,13 +140,15 @@ export class FootballDataProvider implements MatchProvider {
     }
     const a = answer.safeParse(body);
     if (!a.success) throw new ProviderError('the answer has no matches list');
-    const out: FetchResult = { matches: [], skipped: 0, reasons: [] };
+    const skippedIds: (string | null)[] = [];
+    const out: FetchResult = { matches: [], skipped: 0, reasons: [], skippedIds };
     for (const raw of a.data.matches) {
       const m = toMatch(raw);
       if (typeof m !== 'string') out.matches.push(m);
       else {
         out.skipped++;
-        if (out.reasons.length < REASONS_MAX) out.reasons.push(m);
+        out.reasons.push(m);
+        skippedIds.push(idOf(raw));
       }
     }
     return out;

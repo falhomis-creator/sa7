@@ -46,6 +46,8 @@ export interface RunResult {
   asked: boolean;
   ok: boolean;
   saved: number;
+  /** Matches left as we hold them: the source gave an older copy (ق-16.8). */
+  kept: number;
   removed: number;
   /** Entries the source gave that could not be used (t1, unknown status, unasked competition). */
   skipped: number;
@@ -66,6 +68,9 @@ export class MatchScheduler {
   private running: Promise<RunResult> | null = null;
   private stopped = true;
   private failing = false;
+  /** Said in the log already, while it stays the same: the entries left out, the older copies. */
+  private saidLeft = new Set<string>();
+  private saidKept = '';
 
   constructor(o: MatchSchedulerOptions) {
     this.o = o;
@@ -107,7 +112,7 @@ export class MatchScheduler {
   private async run(): Promise<RunResult> {
     const { db, provider, log } = this.o;
     const codes = enabledCodes(db, provider.id);
-    if (!codes.length) return { asked: false, ok: true, saved: 0, removed: 0, skipped: 0, error: null };
+    if (!codes.length) return { asked: false, ok: true, saved: 0, kept: 0, removed: 0, skipped: 0, error: null };
     const req = { codes, ...fetchRange(Math.floor(this.now() / 1000)) };
     try {
       const r = await provider.fetchMatches(req);
@@ -115,8 +120,14 @@ export class MatchScheduler {
       const skipped = r.skipped + s.skipped;
       if (this.failing) log?.info(`matches: ${provider.id} answers again`);
       this.failing = false;
-      if (r.skipped) log?.warn(`matches: ${r.skipped} from ${provider.id} left out (${r.reasons.join('; ')})`);
-      return { asked: true, ok: true, saved: s.saved, removed: s.removed, skipped, error: null };
+      // once each while it lasts, not every 5 minutes (ق-16.13)
+      for (const why of new Set(r.reasons)) if (!this.saidLeft.has(why)) log?.warn(`matches: left out, not deleted: ${why}`);
+      this.saidLeft = new Set(r.reasons);
+      const kept = s.keptList.join('; ');
+      if (kept && kept !== this.saidKept) log?.warn(`matches: ${provider.id} gave an older copy of ${s.kept}, ours stays (${kept})`);
+      this.saidKept = kept;
+      if (s.removed) log?.info(`matches: ${s.removed} not given by ${provider.id} any more, deleted (${s.removedList.join('; ')})`);
+      return { asked: true, ok: true, saved: s.saved, kept: s.kept, removed: s.removed, skipped, error: null };
     } catch (e) {
       const msg = e instanceof ProviderError ? e.message : `internal: ${e instanceof Error ? e.message : String(e)}`;
       try {
@@ -126,7 +137,7 @@ export class MatchScheduler {
       }
       if (!this.failing) log?.warn(`matches: ${provider.id} failed (${msg}); the last matches stay on the card`);
       this.failing = true;
-      return { asked: true, ok: false, saved: 0, removed: 0, skipped: 0, error: msg };
+      return { asked: true, ok: false, saved: 0, kept: 0, removed: 0, skipped: 0, error: msg };
     }
   }
 }

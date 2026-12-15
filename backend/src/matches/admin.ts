@@ -5,6 +5,9 @@
 //                                              channels to pick from and the names still in English
 //   POST   /api/admin/matches                  a manual match (FR-405)          201
 //   PUT    /api/admin/matches/{id}             manual: anything; fetched: channel and hidden only
+//   PUT    /api/admin/matches/{id}/result      { home, away }: the owner's result of a fetched match
+//                                              that waits for one, or a change of his (T140, ق-16.4)
+//   DELETE /api/admin/matches/{id}/result      his result off: what the source says is back
 //   DELETE /api/admin/matches/{id}             manual only (a fetched one comes back: hide it)  204
 //   POST   /api/admin/matches/refresh          fetch now (the scheduler's own fetch, T100)
 //   GET    /api/admin/competitions             with the free plan's competitions not added yet
@@ -32,7 +35,7 @@ import { FOOTBALL_DATA } from './providers/footballData.js';
 import { STATUSES, type MatchStatus } from './providers/types.js';
 import { NO_CHANNEL, ruleChannel, shownChannel, type MatchRule } from './rules.js';
 import type { RunResult } from './scheduler.js';
-import { displayStatus, loadNames, matchesEnabled, providerState, type ProviderState } from './store.js';
+import { attentionIds, displayStatus, lastFetch, loadNames, matchesEnabled, providerState, sourceDiffers, type LastFetch, type ProviderState, type ShownStatus } from './store.js';
 import { fromYemenLocal, kickoffLocal, yemenDay } from './time.js';
 
 export const TEAM_MAX = 60;
@@ -77,8 +80,8 @@ export interface AdminMatch {
   time: string;
   /** As stored (the source's, or the admin's for a manual match). */
   status: MatchStatus;
-  /** What the card shows now (x6). */
-  shownStatus: MatchStatus;
+  /** What the card shows now (x6, ق-16.10). */
+  shownStatus: ShownStatus;
   homeScore: number | null;
   awayScore: number | null;
   hidden: boolean;
@@ -89,6 +92,9 @@ export interface AdminMatch {
   /** The channel the card sends to. */
   channelId: number | null;
   updatedAt: number;
+  /** The owner's own result, which no fetch changes: what the source says beside it, and whether it
+   *  says otherwise since he last looked (ق-16.11). null: the match is as the source gives it. */
+  ownResult: { status: MatchStatus; homeScore: number | null; awayScore: number | null; differs: boolean } | null;
 }
 
 export interface AdminCompetition {
@@ -119,6 +125,11 @@ interface MatchRow {
   hidden: number;
   channel_override_id: number | null;
   updated_at: number;
+  result_by_admin: number;
+  source_status: MatchStatus | null;
+  source_home: number | null;
+  source_away: number | null;
+  source_seen: number;
 }
 
 const notFound = (what: string) => new AppError('NOT_FOUND', { message: `${what} غير موجود.` });
@@ -152,7 +163,7 @@ const competitionExists = (db: Db, id: number) => db.prepare('SELECT 1 FROM comp
 
 // ------------------------------------------------------------------ matches
 const MATCH_SELECT = `SELECT m.id, m.provider, m.manual, m.competition_id, c.name AS competition, c.enabled AS comp_enabled, m.home, m.away, m.home_full, m.away_full, m.kickoff_at,
-  m.status, m.home_score, m.away_score, m.hidden, m.channel_override_id, m.updated_at FROM matches m JOIN competitions c ON c.id = m.competition_id`;
+  m.status, m.home_score, m.away_score, m.hidden, m.channel_override_id, m.updated_at, m.result_by_admin, m.source_status, m.source_home, m.source_away, m.source_seen FROM matches m JOIN competitions c ON c.id = m.competition_id`;
 
 function toAdmin(db: Db, rows: MatchRow[], nowS: number): AdminMatch[] {
   const map = names(db);
@@ -189,6 +200,7 @@ function toAdmin(db: Db, rows: MatchRow[], nowS: number): AdminMatch[] {
       ruleChannelId: rule,
       channelId: shownChannel({ channelId: rule, channelOverrideId: r.channel_override_id }, usable),
       updatedAt: r.updated_at,
+      ownResult: r.result_by_admin === 1 ? { status: r.source_status ?? 'scheduled', homeScore: r.source_home, awayScore: r.source_away, differs: sourceDiffers(r) } : null,
     };
   });
 }
@@ -221,8 +233,9 @@ export function dayView(db: Db, nowS: number, day: string | undefined, configure
   const from = fromYemenLocal(d, '00:00');
   if (from === null) throw new AppError('VALIDATION', { details: { day: 'YYYY-MM-DD' } });
   const rows = db.prepare(`${MATCH_SELECT} WHERE m.kickoff_at >= ? AND m.kickoff_at < ? ORDER BY m.kickoff_at, c.sort_order, c.id, m.id`).all(from, from + 86_400) as unknown as MatchRow[];
-  const provider: (ProviderState & { configured: boolean; competitions: number }) = {
+  const provider: ProviderState & { configured: boolean; competitions: number; last: LastFetch | null } = {
     ...providerState(db, FOOTBALL_DATA, nowS),
+    last: lastFetch(db, FOOTBALL_DATA),
     configured,
     competitions: (db.prepare('SELECT COUNT(*) AS n FROM competitions WHERE provider = ? AND enabled = 1').get(FOOTBALL_DATA) as { n: number }).n,
   };
@@ -232,6 +245,8 @@ export function dayView(db: Db, nowS: number, day: string | undefined, configure
     enabled: matchesEnabled(db),
     provider,
     matches: toAdmin(db, rows, nowS),
+    // whatever the day: those that wait for a result, or that the source gives another one (ق-16.14)
+    attention: toAdmin(db, attentionIds(db, nowS).map((id) => matchRow(db, id)), nowS),
     channels: channelRows(db).map((c) => ({ id: c.id, name: c.name, visible: c.visible === 1 })),
     competitions: listCompetitions(db),
     missing: missingNames(db),
@@ -329,6 +344,35 @@ export function updateMatch(db: Db, id: number, raw: unknown, nowS: number): Adm
   db.prepare(
     `UPDATE matches SET competition_id = ?, home = ?, away = ?, kickoff_at = ?, status = ?, home_score = ?, away_score = ?, channel_override_id = ?, hidden = ?, updated_at = ? WHERE id = ?`,
   ).run(v.competitionId, v.home, v.away, v.kickoffAt, v.status, v.homeScore, v.awayScore, v.channelOverrideId, hidden, nowS, id);
+  return toAdmin(db, [matchRow(db, id)], nowS)[0] as AdminMatch;
+}
+
+const resultBody = z.object({ home: z.number().int().min(0).max(99), away: z.number().int().min(0).max(99) }).strict();
+
+/** The owner's result (ق-16.4, ق-16.11): the match is over with it, and no fetch changes it. What
+ *  the source says goes on beside it; sending the result again says he saw it and keeps his. */
+export function setResult(db: Db, id: number, raw: unknown, nowS: number): AdminMatch {
+  const b = parse(resultBody, raw);
+  const r = matchRow(db, id);
+  if (r.manual === 1) throw new AppError('CONFLICT', { message: 'هذه المباراة يدوية: نتيجتها من «تعديل».' });
+  if (r.result_by_admin !== 1 && displayStatus({ status: r.status, manual: false, kickoffAt: r.kickoff_at }, nowS) !== 'awaiting')
+    throw new AppError('CONFLICT', { message: 'هذه المباراة لا تنتظر نتيجة: تُكتب بعد 3 ساعات من موعدها إن لم ينهها المصدر.' });
+  // the first time, what the source said so far moves beside it (right-hand sides are the old values)
+  db.prepare(
+    `UPDATE matches SET source_status = CASE result_by_admin WHEN 1 THEN source_status ELSE status END, source_home = CASE result_by_admin WHEN 1 THEN source_home ELSE home_score END,
+       source_away = CASE result_by_admin WHEN 1 THEN source_away ELSE away_score END, source_seen = 1, result_by_admin = 1, status = 'finished', home_score = ?, away_score = ?, updated_at = ? WHERE id = ?`,
+  ).run(b.home, b.away, nowS, id);
+  return toAdmin(db, [matchRow(db, id)], nowS)[0] as AdminMatch;
+}
+
+/** The owner's result off: the match is as the source last said. */
+export function dropResult(db: Db, id: number, nowS: number): AdminMatch {
+  const r = matchRow(db, id);
+  if (r.result_by_admin !== 1) throw new AppError('CONFLICT', { message: 'لا نتيجة لك على هذه المباراة.' });
+  db.prepare(
+    `UPDATE matches SET status = COALESCE(source_status, 'scheduled'), home_score = source_home, away_score = source_away, result_by_admin = 0,
+       source_status = NULL, source_home = NULL, source_away = NULL, source_seen = 1, updated_at = ? WHERE id = ?`,
+  ).run(nowS, id);
   return toAdmin(db, [matchRow(db, id)], nowS)[0] as AdminMatch;
 }
 
@@ -599,7 +643,7 @@ export function matchAdminRoutes(app: FastifyInstance, d: MatchAdminDeps): void 
   app.post('/api/admin/matches/refresh', async (req) => {
     if (!d.refresh) return { configured: false, result: null };
     const result = await d.refresh();
-    req.log.info({ admin: who(req), ok: result.ok, saved: result.saved }, 'matches refreshed');
+    req.log.info({ admin: who(req), ok: result.ok, saved: result.saved, kept: result.kept, skipped: result.skipped }, 'matches refreshed');
     return { configured: true, result };
   });
   app.post('/api/admin/matches', async (req, reply) => {
@@ -610,6 +654,16 @@ export function matchAdminRoutes(app: FastifyInstance, d: MatchAdminDeps): void 
   app.put<{ Params: { id: string } }>('/api/admin/matches/:id', async (req) => {
     const m = updateMatch(db, idParam(req.params.id, 'هذه المباراة'), req.body, nowS());
     req.log.info({ admin: who(req), match: m.id }, 'match changed');
+    return m;
+  });
+  app.put<{ Params: { id: string } }>('/api/admin/matches/:id/result', async (req) => {
+    const m = setResult(db, idParam(req.params.id, 'هذه المباراة'), req.body, nowS());
+    req.log.info({ admin: who(req), match: m.id, home: m.homeScore, away: m.awayScore }, "match: the owner's result");
+    return m;
+  });
+  app.delete<{ Params: { id: string } }>('/api/admin/matches/:id/result', async (req) => {
+    const m = dropResult(db, idParam(req.params.id, 'هذه المباراة'), nowS());
+    req.log.info({ admin: who(req), match: m.id }, "match: the owner's result taken off");
     return m;
   });
   app.delete<{ Params: { id: string } }>('/api/admin/matches/:id', async (req, reply) => {

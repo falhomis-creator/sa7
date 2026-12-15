@@ -53,7 +53,7 @@ try {
       if (!/"msg":"(matches|database ready)/.test(line)) continue;
       let j;
       try { j = JSON.parse(line); } catch { continue; }
-      const t = Math.floor(Number(j.time) / 1000);
+      const t = Math.floor(new Date(j.time).getTime() / 1000); // the backend writes ISO text, pino's default is a number
       if (!(t > now - 3 * DAY)) continue;
       const msg = j.msg + (j.saved === undefined ? '' : ` (ok ${j.ok}, saved ${j.saved})`);
       const s = seen.get(msg) ?? { n: 0, first: t, last: t };

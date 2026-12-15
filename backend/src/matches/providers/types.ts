@@ -21,6 +21,8 @@ export interface ProviderMatch {
   status: MatchStatus;
   homeScore: number | null;
   awayScore: number | null;
+  /** When the source last changed this match, UTC seconds, where it says so (ق-16.8). */
+  updatedAt?: number;
 }
 
 export interface FetchRequest {
@@ -33,9 +35,11 @@ export interface FetchRequest {
 
 export interface FetchResult {
   matches: ProviderMatch[];
-  /** Entries left out (t1: a time without a zone, an unknown status...), with the first reasons. */
+  /** Entries left out (t1: a time without a zone, an unknown status...), with why, one line each. */
   skipped: number;
   reasons: string[];
+  /** The ids of those entries, so that their matches are not taken for gone (ق-16.6); null: no id. */
+  skippedIds?: (string | null)[];
 }
 
 export interface MatchProvider {

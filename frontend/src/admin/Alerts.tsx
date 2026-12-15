@@ -4,7 +4,7 @@
 // From GET /api/admin/me, asked every 10 seconds, also while the tab is in the background:
 //   - a chip in the header for each thing that waits, linking to its page: maintenance on, channels
 //     that stopped, titles with open reports, new requests, new libraries to activate, new NAS
-//     folders that no library holds (decision ق-02)
+//     folders that no library holds (decision ق-02), matches without a result (decision ق-16)
 //   - the same number beside the page's name in the menu, and a line for each on the overview
 //   - the browser tab's title starts with the total, "(3) لوحة الإدارة…", for a tab left open
 //   - a report or request that arrives while the panel is open is said once (a polite live region,
@@ -17,7 +17,7 @@ import type { AdminMe } from './api';
 
 export const ME_EVERY_MS = 10_000;
 
-export type AlertKey = 'backup' | 'channelsDown' | 'reports' | 'requests' | 'pendingSections' | 'newFolders';
+export type AlertKey = 'backup' | 'channelsDown' | 'reports' | 'requests' | 'pendingSections' | 'newFolders' | 'matches';
 export interface Alert {
   key: AlertKey;
   /** The admin page it belongs to, under /admin; null: none (the backup is done on the server). */
@@ -93,6 +93,10 @@ export function alertsOf(me: AdminMe, nowMs: number = Date.now()): Alert[] {
     out.push({ key: 'requests', page: 'requests', count: a.requests, tone: 'info', chip: `طلبات جديدة: ${a.requests}`, label: `طلبات جديدة: ${a.requests}`, line: `${many(a.requests, 'طلب جديد', 'طلبان جديدان', 'طلبات جديدة', 'طلباً جديداً')} من المشتركين.` });
   if (a.pendingSections > 0)
     out.push({ key: 'pendingSections', page: 'sections', count: a.pendingSections, tone: 'warn', chip: `أقسام جديدة: ${a.pendingSections}`, label: `أقسام جديدة بانتظار التفعيل: ${a.pendingSections}`, line: `${many(a.pendingSections, 'قسم جديد', 'قسمان جديدان', 'أقسام جديدة', 'قسماً جديداً')} من Jellyfin بانتظار التفعيل.` });
+  // decision ق-16: a result the source has not given for 3 hours, or another one than his
+  const matches = a.matches;
+  if (matches)
+    out.push({ key: 'matches', page: 'matches', count: matches, tone: 'warn', chip: `مباريات تحتاجك: ${matches}`, label: `مباريات بلا نتيجة، أو نتيجتها عند المصدر غير نتيجتك: ${matches}`, line: `${many(matches, 'مباراة تنتظر نتيجتها', 'مباراتان تنتظران نتيجتيهما', 'مباريات تنتظر نتائجها', 'مباراة تنتظر نتيجتها')}، أو أعطى المصدر لها نتيجة غير نتيجتك.` });
   // decision ق-02; a backend from before it sends no such count
   const folders = a.newFolders;
   if (folders)

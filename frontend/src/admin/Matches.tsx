@@ -12,18 +12,25 @@
 // of that team, those already stored and those to come.
 // T129.5 (decision ق-11.17): a coming match's row has "توقّع واربح", the setup of the cards page's
 // "التوقعات" tab (CardRounds.tsx), or "التوقع مفعّل" once it is opened.
+// T140 (decision ق-16): the source answers at times from an old copy. "تحتاج نتيجة منك" lists the
+// matches of any day that wait for a result, or that the source gives another one than the owner's;
+// his result is written there or in the match's row, and no fetch changes it. Beside "آخر جلب
+// ناجح": how many were written, how many the source gave an older copy of, and what it gave that
+// could not be read.
 // Days and times are Yemen time whatever this computer's clock says (Asia/Aden, UTC+3).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { ErrorState, Spinner } from '../app/states';
 import { ApiError } from '../lib/api';
-import { count } from '../lib/format';
+import { count, counted, MATCHES } from '../lib/format';
 import { ADMIN_KEY, adminApi } from './api';
 import { MatchPredictButton } from './CardRounds';
 import { moveId } from './Channels';
 
 export type Status = 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled';
+/** As shown: `awaiting` is never stored and never chosen (ق-16.10). */
+export type ShownStatus = Status | 'awaiting';
 export type NameOrigin = 'admin' | 'builtin';
 export interface AdminMatch {
   id: number;
@@ -43,7 +50,7 @@ export interface AdminMatch {
   day: string;
   time: string;
   status: Status;
-  shownStatus: Status;
+  shownStatus: ShownStatus;
   homeScore: number | null;
   awayScore: number | null;
   hidden: boolean;
@@ -51,6 +58,8 @@ export interface AdminMatch {
   ruleChannelId: number | null;
   channelId: number | null;
   updatedAt: number;
+  /** The owner's result, with what the source says beside it (ق-16.11); null: as the source gives it. */
+  ownResult?: { status: Status; homeScore: number | null; awayScore: number | null; differs: boolean } | null;
 }
 export interface Competition {
   id: number;
@@ -65,8 +74,10 @@ export interface DayView {
   day: string;
   today: string;
   enabled: boolean;
-  provider: { configured: boolean; competitions: number; lastOkAt: number | null; lastError: string | null; lastErrorAt: number | null; requestsToday: number };
+  provider: { configured: boolean; competitions: number; lastOkAt: number | null; lastError: string | null; lastErrorAt: number | null; requestsToday: number; last?: { saved: number; kept: number; skipped: number; notes: string[] } | null };
   matches: AdminMatch[];
+  /** Of any day: those that need the owner (ق-16.14). */
+  attention?: AdminMatch[];
   channels: { id: number; name: string; visible: boolean }[];
   competitions: Competition[];
   missing: { team: string[]; competition: string[] };
@@ -96,6 +107,7 @@ export interface BuiltinEntry {
 interface RunResult {
   ok: boolean;
   saved: number;
+  kept?: number;
   skipped: number;
   error: string | null;
   asked: boolean;
@@ -103,7 +115,8 @@ interface RunResult {
 
 const KEY = [ADMIN_KEY, 'matches'] as const;
 export const STATUS_LABEL: Record<Status, string> = { scheduled: 'لم تبدأ', live: 'جارية', finished: 'انتهت', postponed: 'مؤجلة', cancelled: 'ملغاة' };
-const STATUS_TONE: Record<Status, string> = { scheduled: 'bg-info/15 text-info', live: 'bg-ok/15 text-ok', finished: 'bg-surface-2 text-muted', postponed: 'bg-warn/15 text-warn', cancelled: 'bg-surface-2 text-muted' };
+const SHOWN_LABEL: Record<ShownStatus, string> = { ...STATUS_LABEL, awaiting: 'بانتظار النتيجة' };
+const STATUS_TONE: Record<ShownStatus, string> = { awaiting: 'bg-warn/15 text-warn', scheduled: 'bg-info/15 text-info', live: 'bg-ok/15 text-ok', finished: 'bg-surface-2 text-muted', postponed: 'bg-warn/15 text-warn', cancelled: 'bg-surface-2 text-muted' };
 const input = 'h-10 rounded-lg border border-line bg-surface px-3 text-ink placeholder:text-faint focus:border-accent focus:outline-none';
 const small = 'rounded-full bg-surface-2 px-3 py-1 text-sm hover:bg-line disabled:opacity-40';
 const primary = 'rounded-full bg-accent px-5 py-2 text-sm font-medium text-accent-ink disabled:opacity-50';
@@ -149,6 +162,16 @@ export function errorLines(e: unknown): string[] {
   return lines.length ? [...new Set(lines)] : [e.message];
 }
 
+/** What one fetch did, in words: written, kept as ours, left out. */
+export const fetchedText = (f: { saved: number; kept?: number; skipped: number }): string => {
+  const all = f.saved + (f.kept ?? 0);
+  return [
+    all ? `جُلبت ${counted(all, MATCHES)}` : 'لم يعطِ المصدر أي مباراة (ولم يُحذف شيء)',
+    ...(f.kept ? [`نسخ قديمة من المصدر لم نأخذها: ${count(f.kept)}`] : []),
+    ...(f.skipped ? [`لم تُفهم: ${count(f.skipped)}`] : []),
+  ].join('، ');
+};
+
 type Run = (fn: () => Promise<unknown>, done?: string | ((r: unknown) => string | null)) => void;
 type Tab = 'matches' | 'setup' | 'names';
 const TABS: [Tab, string][] = [['matches', 'المباريات'], ['setup', 'البطولات والقنوات'], ['names', 'القاموس']];
@@ -183,6 +206,7 @@ export default function Matches() {
         <p className="text-sm text-muted">كارت «مباريات اليوم» في رئيسية المشتركين. البطولات الأوروبية تأتي من football-data.org وحدها، ودوري روشن والبطولات العربية تضيفها هنا يدوياً. كل الأوقات بتوقيت اليمن.</p>
       </header>
       <Switch v={v} busy={busy} run={run} />
+      {v.attention && v.attention.length > 0 && <Attention list={v.attention} busy={busy} run={run} />}
       {notice && (
         <div role={notice.ok ? 'status' : 'alert'} className={`rounded-card px-4 py-3 text-sm ${notice.ok ? 'bg-ok/15 text-ok' : 'bg-danger/15 text-danger'}`}>
           {notice.lines.map((l) => (
@@ -231,6 +255,17 @@ function Switch({ v, busy, run }: { v: DayView; busy: boolean; run: Run }) {
             <p className="text-muted">
               آخر جلب ناجح: {p.lastOkAt ? yemenWhen(p.lastOkAt) : 'لم ينجح جلب بعد'}. طلبات اليوم: {p.requestsToday}.
             </p>
+            {p.last && <p className={p.last.skipped || p.last.saved + p.last.kept === 0 ? 'text-warn' : 'text-muted'}>في آخر جلب: {fetchedText(p.last)}.</p>}
+            {p.last && p.last.notes.length > 0 && (
+              <details className="text-muted">
+                <summary className="cursor-pointer">ما لم يُفهم (لم يُحذف شيء بسببه)</summary>
+                <ul dir="ltr" className="mt-1 space-y-1 text-start text-xs [overflow-wrap:anywhere]" aria-label="ما لم يُفهم">
+                  {p.last.notes.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
             {failing && (
               <p className="text-danger">
                 آخر محاولة فشلت ({yemenWhen(p.lastErrorAt as number)}): <span dir="ltr">{p.lastError}</span>. المشتركون يرون آخر ما جُلب.
@@ -248,7 +283,7 @@ function Switch({ v, busy, run }: { v: DayView; busy: boolean; run: Run }) {
                     if (!res) return 'لا مفتاح للمصدر.';
                     if (!res.asked) return 'لا بطولة مفعّلة من المصدر، لم يُطلب شيء.';
                     if (!res.ok) throw new ApiError('INTERNAL', `تعذّر الجلب: ${res.error ?? ''}`);
-                    return `جُلبت ${res.saved} مباراة${res.skipped ? `، وتُرك ${res.skipped} لم تُفهم` : ''}.`;
+                    return `${fetchedText(res)}.`;
                   },
                 )
               }
@@ -258,6 +293,91 @@ function Switch({ v, busy, run }: { v: DayView; busy: boolean; run: Run }) {
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ what needs the owner (ق-16)
+function Attention({ list, busy, run }: { list: AdminMatch[]; busy: boolean; run: Run }) {
+  return (
+    <section aria-labelledby="attention" className="space-y-3 rounded-card border border-warn/40 bg-surface p-4">
+      <h2 id="attention" className="font-bold text-warn">
+        تحتاج نتيجة منك
+      </h2>
+      <p className="text-sm text-muted">مضت 3 ساعات على موعدها ولم ينهها المصدر، أو أعطى نتيجة غير نتيجتك. نتيجتك لا يغيّرها الجلب بعد ذلك.</p>
+      <ul className="space-y-3" aria-label="مباريات تحتاج نتيجة منك">
+        {list.map((m) => (
+          <li key={m.id} aria-label={pairOf(m)} className="space-y-2 border-t border-line pt-3">
+            <p className="text-sm">
+              <span className="font-medium">{pairOf(m)}</span>{' '}
+              <span className="text-muted">
+                {m.competition} · {yemenWhen(m.kickoffAt)}
+              </span>
+            </p>
+            {m.manual ? <p className="text-sm text-muted">مباراة يدوية تركتها «جارية»: اكتب نتيجتها من «تعديل» في يومها.</p> : <Result key={`${m.ownResult ? 'own' : 'none'}-${m.homeScore}-${m.awayScore}`} m={m} busy={busy} run={run} />}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+const pairOf = (m: AdminMatch): string => `${nameOf(m.home, m.homeAr)} - ${nameOf(m.away, m.awayAr)}`;
+
+/** The owner's result of a fetched match: to write, to change, or beside what the source says. */
+function Result({ m, busy, run }: { m: AdminMatch; busy: boolean; run: Run }) {
+  const own = m.ownResult ?? null;
+  const [hs, setHs] = useState(own ? String(m.homeScore) : '');
+  const [as, setAs] = useState(own ? String(m.awayScore) : '');
+  const home = nameOf(m.home, m.homeAr);
+  const away = nameOf(m.away, m.awayAr);
+  const good = (x: string) => /^\d{1,2}$/.test(x.trim());
+  const changed = !own || Number(hs) !== m.homeScore || Number(as) !== m.awayScore;
+  const put = (h: number, a: number, done: string) => run(() => adminApi.put(`/api/admin/matches/${m.id}/result`, { home: h, away: a }), done);
+  // each score beside its own team's name: "3 - 0" alone reads either way in Arabic
+  const says = own && (own.homeScore !== null && own.awayScore !== null && own.status === 'finished' ? `${home} ${own.homeScore}، ${away} ${own.awayScore}` : `«${STATUS_LABEL[own.status]}»`);
+  return (
+    <div className="space-y-2 text-sm">
+      {own && (
+        <p className={own.differs ? 'text-warn' : 'text-muted'}>
+          نتيجتك: {home} {m.homeScore}، {away} {m.awayScore} (مقفلة). المصدر يقول: {says}.
+        </p>
+      )}
+      {own?.differs && (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={small} disabled={busy} onClick={() => put(m.homeScore as number, m.awayScore as number, 'بقيت نتيجتك.')}>
+            أبقِ نتيجتي
+          </button>
+          <button type="button" className={small} disabled={busy} onClick={() => run(() => adminApi.del(`/api/admin/matches/${m.id}/result`), 'أُخذ ما يقوله المصدر.')}>
+            خذ ما يقوله المصدر
+          </button>
+        </div>
+      )}
+      <form
+        className="flex flex-wrap items-end gap-2"
+        aria-label={`نتيجة ${pairOf(m)}`}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (good(hs) && good(as) && changed) put(Number(hs), Number(as), `حُفظت نتيجتك: ${home} ${Number(hs)}، ${away} ${Number(as)}. لن يغيّرها الجلب.`);
+        }}
+      >
+        <label className="flex items-center gap-1.5">
+          {home}
+          <input aria-label={`أهداف ${home}`} inputMode="numeric" dir="ltr" maxLength={2} value={hs} onChange={(e) => setHs(e.target.value)} className={`${input} h-9 w-14 text-center`} />
+        </label>
+        <label className="flex items-center gap-1.5">
+          {away}
+          <input aria-label={`أهداف ${away}`} inputMode="numeric" dir="ltr" maxLength={2} value={as} onChange={(e) => setAs(e.target.value)} className={`${input} h-9 w-14 text-center`} />
+        </label>
+        <button type="submit" className={good(hs) && good(as) && changed ? primary : small} disabled={busy || !good(hs) || !good(as) || !changed}>
+          {own ? 'عدّل نتيجتي' : 'احفظ النتيجة'}
+        </button>
+        {own && !own.differs && (
+          <button type="button" className={small} disabled={busy} onClick={() => run(() => adminApi.del(`/api/admin/matches/${m.id}/result`), 'أُلغيت نتيجتك، وعادت المباراة كما يقول المصدر.')}>
+            ألغِ نتيجتي
+          </button>
+        )}
+      </form>
     </div>
   );
 }
@@ -310,7 +430,9 @@ function MatchRow({ m, v, busy, run }: { m: AdminMatch; v: DayView; busy: boolea
   const untranslated = teams.filter(([, ar]) => ar === null).length;
   const ruleName = v.channels.find((c) => c.id === m.ruleChannelId)?.name;
   const put = (body: Record<string, unknown>, done?: string) => run(() => adminApi.put(`/api/admin/matches/${m.id}`, body), done);
-  const score = m.homeScore !== null && m.awayScore !== null && (m.shownStatus === 'live' || m.shownStatus === 'finished') ? `${m.homeScore} - ${m.awayScore}` : null;
+  const score = m.homeScore !== null && m.awayScore !== null && (m.shownStatus === 'live' || m.shownStatus === 'finished') ? `${m.awayScore} - ${m.homeScore}` : null; // right to left: the home team's goals beside its name, as on the phones' card
+  // written in the box above the tabs while it needs him; here otherwise
+  const listed = v.attention?.some((x) => x.id === m.id) ?? false;
   return (
     <li className={`rounded-card bg-surface p-3 ${m.hidden || !m.competitionEnabled ? 'opacity-60' : ''}`} aria-label={label}>
       <div className="flex flex-wrap items-start gap-3">
@@ -329,8 +451,14 @@ function MatchRow({ m, v, busy, run }: { m: AdminMatch; v: DayView; busy: boolea
             <Team source={m.away} ar={m.awayAr} onTranslate={() => setNaming(true)} />
           </p>
         </div>
-        <span className={`rounded-full px-3 py-1 text-xs ${STATUS_TONE[m.shownStatus]}`}>{STATUS_LABEL[m.shownStatus]}</span>
+        <span className={`rounded-full px-3 py-1 text-xs ${STATUS_TONE[m.shownStatus]}`}>{SHOWN_LABEL[m.shownStatus]}</span>
       </div>
+      {!m.manual && !listed && (m.shownStatus === 'awaiting' || m.ownResult) && (
+        <div className="mt-2">
+          {/* opened anew when his result or the source's changes */}
+          <Result key={`${m.ownResult ? 'own' : 'none'}-${m.homeScore}-${m.awayScore}`} m={m} busy={busy} run={run} />
+        </div>
+      )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <select
           aria-label={`القناة: ${label}`}

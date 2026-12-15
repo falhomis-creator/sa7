@@ -7,7 +7,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUILTIN_SHOWN, errorLines, searchBuiltin, shiftDay, translatable, yemenWhen, type AdminMatch, type BuiltinEntry, type Competition, type DayView } from '../src/admin/Matches';
+import { BUILTIN_SHOWN, errorLines, fetchedText, searchBuiltin, shiftDay, translatable, yemenWhen, type AdminMatch, type BuiltinEntry, type Competition, type DayView } from '../src/admin/Matches';
 import { routes } from '../src/app/router';
 import { ApiError } from '../src/lib/api';
 import { makeQueryClient } from '../src/lib/queryClient';
@@ -148,7 +148,7 @@ describe('the switch and the source', () => {
     reply = (m, u) => (m === 'POST' && u === '/api/admin/matches/refresh' ? json({ configured: true, result: { asked: true, ok: true, saved: 7, removed: 0, skipped: 1, error: null } }) : null);
     await open();
     fireEvent.click(screen.getByRole('button', { name: 'تحديث الآن' }));
-    expect(await screen.findByText('جُلبت 7 مباراة، وتُرك 1 لم تُفهم.')).toBeTruthy();
+    expect(await screen.findByText('جُلبت 7 مباريات، لم تُفهم: 1.')).toBeTruthy();
     reply = (m, u) => (m === 'POST' && u === '/api/admin/matches/refresh' ? json({ configured: true, result: { asked: true, ok: false, saved: 0, removed: 0, skipped: 0, error: 'no connection to football-data.org' } }) : null);
     fireEvent.click(screen.getByRole('button', { name: 'تحديث الآن' }));
     expect((await screen.findByRole('alert')).textContent).toBe('تعذّر الجلب: no connection to football-data.org');
@@ -531,5 +531,95 @@ describe('the admin frame', () => {
       </QueryClientProvider>,
     );
     expect(await screen.findAllByRole('link', { name: /المباريات/ })).not.toHaveLength(0);
+  });
+});
+
+describe('matches the source does not end (T140, decision ق-16)', () => {
+  const waiting = (more: Partial<AdminMatch> = {}) => match(20, { shownStatus: 'awaiting', home: 'Atalanta', away: 'Genoa', homeAr: 'أتالانتا', awayAr: 'جنوى', day: '2026-12-02', ...more });
+  const own = (more: Partial<NonNullable<AdminMatch['ownResult']>> = {}) =>
+    waiting({ status: 'finished', shownStatus: 'finished', homeScore: 3, awayScore: 0, ownResult: { status: 'scheduled', homeScore: null, awayScore: null, differs: false, ...more } });
+  const box = () => screen.findByRole('region', { name: 'تحتاج نتيجة منك' });
+
+  it('one fetch in words: written, older copies, not understood, nothing at all', () => {
+    expect(fetchedText({ saved: 101, kept: 0, skipped: 0 })).toBe('جُلبت 101 مباراة');
+    expect(fetchedText({ saved: 96, kept: 5, skipped: 2 })).toBe('جُلبت 101 مباراة، نسخ قديمة من المصدر لم نأخذها: 5، لم تُفهم: 2');
+    expect(fetchedText({ saved: 0, skipped: 0 })).toBe('لم يعطِ المصدر أي مباراة (ولم يُحذف شيء)');
+  });
+
+  it('the last fetch beside "آخر جلب ناجح", with what was not understood (ق-16.5, ق-16.7)', async () => {
+    const line = 'match 564778 (PD, Espanyol - Celta, 2026-12-14T20:00:00Z): unknown status "X"';
+    view.provider.last = { saved: 96, kept: 5, skipped: 1, notes: [line] };
+    await open();
+    expect(await screen.findByText('في آخر جلب: جُلبت 101 مباراة، نسخ قديمة من المصدر لم نأخذها: 5، لم تُفهم: 1.')).toBeTruthy();
+    expect(screen.getByText(line)).toBeTruthy();
+  });
+
+  it('nothing needs him: no box; a backend from before it says neither', async () => {
+    view.attention = [];
+    await open();
+    expect(screen.queryByRole('region', { name: 'تحتاج نتيجة منك' })).toBeNull();
+    expect(screen.queryByText(/في آخر جلب/)).toBeNull();
+  });
+
+  it('a match of another day that waits: his result is sent, each score beside its team', async () => {
+    view.attention = [waiting()];
+    await open();
+    const b1 = within(await box());
+    const save = b1.getByRole('button', { name: 'احفظ النتيجة' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    change(b1.getByLabelText('أهداف أتالانتا'), '3');
+    expect(save.disabled).toBe(true); // one score is no result
+    change(b1.getByLabelText('أهداف جنوى'), '-1');
+    expect(save.disabled).toBe(true);
+    change(b1.getByLabelText('أهداف جنوى'), '0');
+    fireEvent.click(save);
+    await waitFor(() => expect(last()).toEqual({ method: 'PUT', url: '/api/admin/matches/20/result', body: { home: 3, away: 0 } }));
+    expect(await screen.findByText('حُفظت نتيجتك: أتالانتا 3، جنوى 0. لن يغيّرها الجلب.')).toBeTruthy();
+  });
+
+  it('the source gives another result: "keep mine" or "take its"', async () => {
+    view.attention = [own({ status: 'finished', homeScore: 3, awayScore: 1, differs: true })];
+    await open();
+    const b1 = within(await box());
+    expect(b1.getByText('نتيجتك: أتالانتا 3، جنوى 0 (مقفلة). المصدر يقول: أتالانتا 3، جنوى 1.')).toBeTruthy();
+    fireEvent.click(b1.getByRole('button', { name: 'أبقِ نتيجتي' }));
+    await waitFor(() => expect(last()).toEqual({ method: 'PUT', url: '/api/admin/matches/20/result', body: { home: 3, away: 0 } }));
+    await screen.findByText('بقيت نتيجتك.');
+    fireEvent.click(b1.getByRole('button', { name: 'خذ ما يقوله المصدر' }));
+    await waitFor(() => expect(last()).toEqual({ method: 'DELETE', url: '/api/admin/matches/20/result', body: undefined }));
+  });
+
+  it('in the row of its day: waiting, or his result to change or take off; a match that does not wait has none of it', async () => {
+    view.matches = [match(10), waiting({ id: 21 }), { ...own(), id: 22, home: 'Juventus', homeAr: 'يوفنتوس' }];
+    await open();
+    expect(within(row('ريال مدريد - Man City')).queryByRole('form', { name: /^نتيجة/ })).toBeNull();
+    const w = within(row('أتالانتا - جنوى'));
+    expect(w.getByText('بانتظار النتيجة')).toBeTruthy();
+    expect(w.getByRole('button', { name: 'احفظ النتيجة' })).toBeTruthy();
+    const o = within(row('يوفنتوس - جنوى'));
+    expect(o.getByText('نتيجتك: يوفنتوس 3، جنوى 0 (مقفلة). المصدر يقول: «لم تبدأ».')).toBeTruthy();
+    expect((o.getByRole('button', { name: 'عدّل نتيجتي' }) as HTMLButtonElement).disabled).toBe(true); // nothing changed
+    fireEvent.click(o.getByRole('button', { name: 'ألغِ نتيجتي' }));
+    await waitFor(() => expect(last()).toEqual({ method: 'DELETE', url: '/api/admin/matches/22/result', body: undefined }));
+  });
+
+  it('listed above: written there, not twice; the score in the row has each number beside its team', async () => {
+    const m = own({ status: 'finished', homeScore: 3, awayScore: 1, differs: true });
+    view.matches = [m];
+    view.attention = [m];
+    await open();
+    await box();
+    const r = within(row('أتالانتا - جنوى'));
+    expect(r.queryByRole('form', { name: /^نتيجة/ })).toBeNull();
+    const score = r.getByText('0 - 3'); // left to right between the two names, the home team on the right
+    expect(score.getAttribute('dir')).toBe('ltr');
+  });
+
+  it('a manual match left "playing": told where to write it, no form that the server would refuse', async () => {
+    view.attention = [match(30, { manual: true, provider: 'manual', home: 'الهلال', away: 'النصر', homeAr: null, awayAr: null, status: 'live', shownStatus: 'awaiting' })];
+    await open();
+    const b1 = within(await box());
+    expect(b1.getByText(/اكتب نتيجتها من «تعديل»/)).toBeTruthy();
+    expect(b1.queryByRole('button', { name: 'احفظ النتيجة' })).toBeNull();
   });
 });

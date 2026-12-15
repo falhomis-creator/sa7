@@ -174,7 +174,7 @@ function database() {
 }
 
 // ---------------------------------------------------------------- 2. as a phone
-const STATUSES = ['scheduled', 'live', 'finished', 'postponed', 'cancelled'];
+const STATUSES = ['scheduled', 'live', 'awaiting', 'finished', 'postponed', 'cancelled'];
 let card = null;
 
 async function asPhone() {

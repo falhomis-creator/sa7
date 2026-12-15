@@ -157,6 +157,14 @@ describe('the backup is late (T114, ل8)', () => {
 });
 
 describe('helpers', () => {
+  it('matches that need the owner (ق-16.14): in words, to their page; none from a backend that does not say', () => {
+    expect(alertsOf(me({ matches: 1 })).map((a) => [a.key, a.page, a.count, a.chip, a.line])).toEqual([['matches', 'matches', 1, 'مباريات تحتاجك: 1', 'مباراة تنتظر نتيجتها، أو أعطى المصدر لها نتيجة غير نتيجتك.']]);
+    expect(alertsOf(me({ matches: 5 }))[0]?.line).toBe('5 مباريات تنتظر نتائجها، أو أعطى المصدر لها نتيجة غير نتيجتك.');
+    expect(countFor(me({ matches: 5 }), 'matches')).toBe(5);
+    expect(alertsOf(me({ matches: 0 }))).toEqual([]);
+    expect(alertsOf(me())).toEqual([]);
+  });
+
   it('counts in words, the most urgent first', () => {
     expect(alertsOf(me({ requests: 1, reports: 2 })).map((a) => [a.key, a.line])).toEqual([
       ['reports', 'عملان عليهما بلاغات مفتوحة.'],

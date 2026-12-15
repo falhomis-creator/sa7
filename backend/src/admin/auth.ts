@@ -23,6 +23,7 @@ import type { Db } from '../db/db.js';
 import { clientKey, isFromServer } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
 import { openAlerts } from '../live/health.js';
+import { attentionIds } from '../matches/store.js';
 import { currentValue } from '../settings/save.js';
 import { openReportTitles } from '../community/reports.js';
 import type { BackupAlert } from '../upkeep/status.js';
@@ -298,8 +299,10 @@ export function adminAuthRoutes(app: FastifyInstance, d: AdminDeps): void {
     const maintenance = currentValue(d.db, 'maintenance.enabled') === true; // the header shows it (T072)
     const requests = (d.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE status = 'new' AND merged_into IS NULL").get() as { n: number }).n;
     // newFolders: folders on the NAS no library holds, found after the first look (decision ق-02)
+    // matches: those that wait for a result, or that the source gives another one than his (ق-16.14)
+    const matches = attentionIds(d.db, Math.floor(now() / 1000)).length;
     // backup: null while a backup succeeded in the last 48 hours (T114, decision ل8)
     const backup = d.backupAlert?.() ?? null;
-    return { username: req.admin?.username, maintenance, backup, alerts: { reports: openReportTitles(d.db), requests, channelsDown: openAlerts(d.db), pendingSections: pending, newFolders: newFolderCount(d.db) } };
+    return { username: req.admin?.username, maintenance, backup, alerts: { reports: openReportTitles(d.db), requests, channelsDown: openAlerts(d.db), pendingSections: pending, newFolders: newFolderCount(d.db), matches } };
   });
 }

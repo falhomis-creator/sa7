@@ -18,7 +18,8 @@ import { useDevice } from '../device/useDevice';
 import { api } from '../lib/api';
 import { PredictBar, usePredictions, type SubMatch } from './MatchPredict';
 
-export type MatchStatus = 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled';
+/** `awaiting`: 3 hours after its kickoff the source has not ended it yet (T140, ق-16.3). */
+export type MatchStatus = 'scheduled' | 'live' | 'awaiting' | 'finished' | 'postponed' | 'cancelled';
 export interface TodayMatch {
   id: number;
   competition: string;
@@ -48,7 +49,7 @@ export const MATCHES_SHOWN = 5;
 /** How soon to ask again: sooner while a match plays. */
 export const refreshEvery = (data: MatchesToday | undefined): number => (data?.matches.some((m) => m.status === 'live') ? LIVE_EVERY_MS : IDLE_EVERY_MS);
 
-const ORDER: Record<MatchStatus, number> = { live: 0, scheduled: 1, finished: 2, postponed: 3, cancelled: 3 };
+const ORDER: Record<MatchStatus, number> = { live: 0, scheduled: 1, awaiting: 2, finished: 2, postponed: 3, cancelled: 3 };
 /** Playing first, then to come, then the rest; each group by kickoff (the server's order). */
 export const ordered = (list: readonly TodayMatch[]): TodayMatch[] => list.map((m, i) => ({ m, i })).sort((a, b) => ORDER[a.m.status] - ORDER[b.m.status] || a.i - b.i).map((x) => x.m);
 
@@ -64,6 +65,7 @@ export function clock12(hhmm: string): string {
 
 const STATE: Record<Exclude<MatchStatus, 'scheduled'>, { label: string; tone: string }> = {
   live: { label: 'جارية', tone: 'text-danger' },
+  awaiting: { label: 'بانتظار النتيجة', tone: 'text-muted' },
   finished: { label: 'انتهت', tone: 'text-muted' },
   postponed: { label: 'مؤجلة', tone: 'text-warn' },
   cancelled: { label: 'ملغاة', tone: 'text-muted' },

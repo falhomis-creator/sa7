@@ -3,6 +3,7 @@
 // fetched matches stay on the card, with their "last update" time and stale = true.
 
 import type { Db } from '../db/db.js';
+import { newerView, type SourceView } from './merge.js';
 import { NameMap, type NameKind } from './names.js';
 import type { FetchRequest, FetchResult, MatchStatus } from './providers/types.js';
 import { ruleChannel, shownChannel, type MatchRule } from './rules.js';
@@ -12,10 +13,19 @@ import { kickoffLocal, LIVE_CARRY_S, onTodayCard, yemenDay, yemenDayRange } from
 export const STALE_AFTER_S = 45 * 60;
 /** A manual match left "scheduled" is shown live this long from its kickoff, then finished (x6). */
 export const MANUAL_PLAY_S = 2 * 3600;
+/** Past this from its kickoff a match that is not over waits for its result (ق-16.3, ق-16.10). */
+export const AWAIT_AFTER_S = 3 * 3600;
+/** A match to come that the source gives no more is deleted after this long without it (ق-16.12). */
+export const MISSING_AFTER_S = 3600;
+/** Reasons kept for the matches page (provider_state.last_notes); the log has them all. */
+export const NOTES_MAX = 10;
 /** Shown for a team the source does not know yet (a draw still to come). */
 export const UNKNOWN_TEAM = 'لم يُحدَّد';
 /** Matches older than this are deleted by the nightly clean-up. */
 export const MATCHES_KEEP_DAYS = 7;
+
+/** What is shown: the stored state, or "waiting for the result", which is never stored (ق-16.10). */
+export type ShownStatus = MatchStatus | 'awaiting';
 
 export interface TodayMatch {
   id: number;
@@ -24,7 +34,7 @@ export interface TodayMatch {
   away: string;
   kickoff: string;
   kickoffLocal: string;
-  status: MatchStatus;
+  status: ShownStatus;
   score: { home: number; away: number } | null;
   channelId: number | null;
 }
@@ -72,11 +82,14 @@ export const matchesEnabled = (db: Db): boolean => {
 export const enabledCodes = (db: Db, provider: string): string[] =>
   (db.prepare('SELECT provider_code FROM competitions WHERE provider = ? AND enabled = 1 ORDER BY sort_order, id').all(provider) as { provider_code: string }[]).map((r) => r.provider_code);
 
-/** What the card shows for a manual match: "scheduled" turns live at kickoff and finished after
- *  MANUAL_PLAY_S, unless the admin set its state himself (x6). A fetched match is as fetched. */
-export function displayStatus(m: { status: MatchStatus; manual: boolean; kickoffAt: number }, nowS: number): MatchStatus {
-  if (!m.manual || m.status !== 'scheduled' || nowS < m.kickoffAt) return m.status;
-  return nowS < m.kickoffAt + MANUAL_PLAY_S ? 'live' : 'finished';
+/** What the card shows. A manual match: "scheduled" turns live at kickoff and finished after
+ *  MANUAL_PLAY_S, unless the admin set its state himself (x6). A fetched match is as fetched. Any
+ *  match left "playing", and a fetched one left "not started", waits for its result from
+ *  AWAIT_AFTER_S after its kickoff: never "playing" for ever (ق-16.3). */
+export function displayStatus(m: { status: MatchStatus; manual: boolean; kickoffAt: number }, nowS: number): ShownStatus {
+  if (m.manual && m.status === 'scheduled' && nowS >= m.kickoffAt) return nowS < m.kickoffAt + MANUAL_PLAY_S ? 'live' : 'finished';
+  if ((m.status === 'scheduled' || m.status === 'live') && nowS >= m.kickoffAt + AWAIT_AFTER_S) return 'awaiting';
+  return m.status;
 }
 
 // ------------------------------------------------------------------ provider_state
@@ -107,60 +120,152 @@ export function recordFailure(db: Db, provider: string, message: string, nowS: n
   });
 }
 
+/** The counts of the last good fetch (ق-16.5); null before the first one since migration 022. */
+export interface LastFetch {
+  saved: number;
+  kept: number;
+  skipped: number;
+  /** Why entries were left out, the first NOTES_MAX. */
+  notes: string[];
+}
+
+export function lastFetch(db: Db, provider: string): LastFetch | null {
+  const r = db.prepare('SELECT last_saved, last_kept, last_skipped, last_notes FROM provider_state WHERE provider = ?').get(provider) as
+    | { last_saved: number | null; last_kept: number | null; last_skipped: number | null; last_notes: string | null }
+    | undefined;
+  if (!r || r.last_saved === null) return null;
+  return { saved: r.last_saved, kept: r.last_kept ?? 0, skipped: r.last_skipped ?? 0, notes: r.last_notes ? (JSON.parse(r.last_notes) as string[]) : [] };
+}
+
 // ------------------------------------------------------------------ a good fetch
 export interface SaveResult {
+  /** Matches written as the source gave them. */
   saved: number;
+  /** Matches whose answer was an older copy than ours: left as they are (ق-16.8). */
+  kept: number;
   removed: number;
   /** Matches of a competition that was not asked for. */
   skipped: number;
+  /** For the log, "558497 Atalanta - Genoa" each: the kept ones, and the deleted ones. */
+  keptList: string[];
+  removedList: string[];
 }
 
+interface StoredRow {
+  id: number;
+  kickoff_at: number;
+  status: MatchStatus;
+  home_score: number | null;
+  away_score: number | null;
+  source_updated_at: number | null;
+  result_by_admin: number;
+  source_status: MatchStatus | null;
+  source_home: number | null;
+  source_away: number | null;
+}
+
+/** What the source last said of a stored match: beside the owner's result where he gave one. */
+const sourceOf = (r: StoredRow): SourceView => ({
+  kickoffAt: r.kickoff_at,
+  ...(r.result_by_admin === 1 ? { status: r.source_status ?? 'scheduled', homeScore: r.source_home, awayScore: r.source_away } : { status: r.status, homeScore: r.home_score, awayScore: r.away_score }),
+  updatedAt: r.source_updated_at,
+});
+
 /**
- * One good fetch, in one transaction: every match is written (the admin's channel and hidden
- * columns are left as they are), and a match of the asked competitions on today's Yemen day that
- * the source no longer gives is deleted (moved to another day, x5). Only today: a match moved inside
- * the asked days is written again on its new day, under the same id. Then provider_state.last_ok_at.
+ * One good fetch, in one transaction. A match is written unless the source's copy is older than
+ * ours (merge.ts); the admin's channel and hidden columns are left as they are, and so is the
+ * result he gave (ق-16.4): what the source says then is kept beside it, and waits for him to see it
+ * when it changes. Then what the source gives no more (forget), and provider_state.
  */
 export function saveFetched(db: Db, provider: string, req: FetchRequest, r: FetchResult, nowS: number): SaveResult {
-  const out: SaveResult = { saved: 0, removed: 0, skipped: 0 };
+  const out: SaveResult = { saved: 0, kept: 0, removed: 0, skipped: 0, keptList: [], removedList: [] };
   db.tx(() => {
     const comps = new Map<string, number>();
     for (const code of req.codes) {
       const c = db.prepare('SELECT id FROM competitions WHERE provider = ? AND provider_code = ?').get(provider, code) as { id: number } | undefined;
       if (c) comps.set(code, c.id);
     }
-    const upsert = db.prepare(`INSERT INTO matches (provider, provider_match_id, competition_id, home, away, home_full, away_full, kickoff_at, status, home_score, away_score, fetched_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (provider, provider_match_id) DO UPDATE SET
-        competition_id = excluded.competition_id, home = excluded.home, away = excluded.away, home_full = excluded.home_full, away_full = excluded.away_full, kickoff_at = excluded.kickoff_at,
-        status = excluded.status, home_score = excluded.home_score, away_score = excluded.away_score,
-        fetched_at = excluded.fetched_at, updated_at = excluded.updated_at`);
-    const kept: string[] = [];
+    const find = db.prepare('SELECT id, kickoff_at, status, home_score, away_score, source_updated_at, result_by_admin, source_status, source_home, source_away FROM matches WHERE provider = ? AND provider_match_id = ?');
+    const insert = db.prepare(`INSERT INTO matches (provider, provider_match_id, competition_id, home, away, home_full, away_full, kickoff_at, status, home_score, away_score, source_updated_at, fetched_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const seen = db.prepare('UPDATE matches SET fetched_at = ?, missing_since = NULL WHERE id = ?');
+    const names = db.prepare('UPDATE matches SET competition_id = ?, home = ?, away = ?, home_full = ?, away_full = ?, source_updated_at = COALESCE(?, source_updated_at) WHERE id = ?');
+    const write = db.prepare('UPDATE matches SET kickoff_at = ?, status = ?, home_score = ?, away_score = ?, updated_at = ? WHERE id = ?');
+    const beside = db.prepare(`UPDATE matches SET source_status = ?1, source_home = ?2, source_away = ?3,
+      source_seen = CASE WHEN source_status IS ?1 AND source_home IS ?2 AND source_away IS ?3 THEN source_seen ELSE 0 END WHERE id = ?4`);
     for (const m of r.matches) {
       const comp = comps.get(m.competitionCode);
       if (comp === undefined) {
         out.skipped++;
         continue;
       }
-      upsert.run(provider, m.providerMatchId, comp, m.home, m.away, m.homeFull ?? null, m.awayFull ?? null, m.kickoffAt, m.status, m.homeScore, m.awayScore, nowS, nowS);
-      kept.push(m.providerMatchId);
+      const next: SourceView = { kickoffAt: m.kickoffAt, status: m.status, homeScore: m.homeScore, awayScore: m.awayScore, updatedAt: m.updatedAt ?? null };
+      const row = find.get(provider, m.providerMatchId) as StoredRow | undefined;
+      if (!row) {
+        insert.run(provider, m.providerMatchId, comp, m.home, m.away, m.homeFull ?? null, m.awayFull ?? null, next.kickoffAt, next.status, next.homeScore, next.awayScore, next.updatedAt, nowS, nowS);
+        out.saved++;
+        continue;
+      }
+      seen.run(nowS, row.id);
+      const view = newerView(sourceOf(row), next, nowS);
+      if (!view) {
+        out.kept++;
+        out.keptList.push(`${m.providerMatchId} ${m.home} - ${m.away}`);
+        continue;
+      }
+      names.run(comp, m.home, m.away, m.homeFull ?? null, m.awayFull ?? null, view.updatedAt, row.id);
+      if (row.result_by_admin === 1) beside.run(view.status, view.homeScore, view.awayScore, row.id);
+      else write.run(view.kickoffAt, view.status, view.homeScore, view.awayScore, nowS, row.id);
       out.saved++;
     }
-    if (comps.size) {
-      const { from, to } = yemenDayRange(nowS);
-      out.removed = Number(
-        db
-          .prepare(
-            `DELETE FROM matches WHERE provider = ? AND kickoff_at >= ? AND kickoff_at < ?
-               AND competition_id IN (SELECT value FROM json_each(?)) AND provider_match_id NOT IN (SELECT value FROM json_each(?))`,
-          )
-          .run(provider, from, to, JSON.stringify([...comps.values()]), JSON.stringify(kept)).changes,
-      );
-    }
+    out.removedList = forget(db, provider, req, r, [...comps.values()], nowS);
+    out.removed = out.removedList.length;
     db.prepare(COUNT_REQUEST).run(provider, yemenDay(nowS));
-    db.prepare('UPDATE provider_state SET last_ok_at = ? WHERE provider = ?').run(nowS, provider);
+    const notes = JSON.stringify(r.reasons.slice(0, NOTES_MAX));
+    db.prepare('UPDATE provider_state SET last_ok_at = ?, last_saved = ?, last_kept = ?, last_skipped = ?, last_notes = ? WHERE provider = ?').run(nowS, out.saved, out.kept, r.skipped + out.skipped, notes, provider);
   });
   return out;
+}
+
+/**
+ * Matches the source gives no more (moved past the asked days, or dropped: x5 as changed by
+ * ق-16.12). Only those not started, with their time still to come, in the asked competitions and
+ * days, and only after MISSING_AFTER_S of answers without them: one answer may be an old copy. An
+ * answer with no match at all says nothing, and neither does one with an entry that has no id.
+ * Gives the names of the deleted ones.
+ */
+function forget(db: Db, provider: string, req: FetchRequest, r: FetchResult, comps: number[], nowS: number): string[] {
+  if (!r.matches.length) return [];
+  const unread = r.skippedIds ?? (r.skipped ? [null] : []);
+  if (unread.includes(null)) return [];
+  const given = JSON.stringify([...r.matches.map((m) => m.providerMatchId), ...unread]);
+  const gone = `provider = ? AND status = 'scheduled' AND result_by_admin = 0 AND kickoff_at > ? AND kickoff_at < ?
+    AND competition_id IN (SELECT value FROM json_each(?)) AND provider_match_id NOT IN (SELECT value FROM json_each(?))`;
+  const args = [provider, nowS, Date.parse(`${req.dateTo}T00:00:00Z`) / 1000, JSON.stringify(comps), given] as const;
+  db.prepare(`UPDATE matches SET missing_since = ? WHERE missing_since IS NULL AND ${gone}`).run(nowS, ...args);
+  const rows = db.prepare(`DELETE FROM matches WHERE missing_since <= ? AND ${gone} RETURNING provider_match_id AS id, home, away`).all(nowS - MISSING_AFTER_S, ...args) as { id: string; home: string; away: string }[];
+  return rows.map((x) => `${x.id} ${x.home} - ${x.away}`);
+}
+
+// ------------------------------------------------------------------ what waits for the owner
+/** Does the source say otherwise than the owner's result, and he has not seen it yet (ق-16.11)? */
+export function sourceDiffers(m: { result_by_admin: number; source_seen: number; source_status: MatchStatus | null; source_home: number | null; source_away: number | null; home_score: number | null; away_score: number | null }): boolean {
+  if (m.result_by_admin !== 1 || m.source_seen === 1) return false;
+  if (m.source_status === 'postponed' || m.source_status === 'cancelled') return true;
+  return m.source_status === 'finished' && m.source_home !== null && m.source_away !== null && (m.source_home !== m.home_score || m.source_away !== m.away_score);
+}
+
+/** The matches that need him: waiting for a result, or given another one by the source (ق-16.14). */
+export function attentionIds(db: Db, nowS: number): number[] {
+  const rows = db
+    .prepare(
+      `SELECT m.id, m.status, m.manual, m.kickoff_at, m.home_score, m.away_score, m.result_by_admin, m.source_seen, m.source_status, m.source_home, m.source_away
+         FROM matches m JOIN competitions c ON c.id = m.competition_id
+        WHERE c.enabled = 1 AND m.hidden = 0 AND m.kickoff_at <= ?
+        ORDER BY m.kickoff_at, m.id`,
+    )
+    .all(nowS) as unknown as (Parameters<typeof sourceDiffers>[0] & { id: number; status: MatchStatus; manual: number; kickoff_at: number })[];
+  return rows.filter((m) => sourceDiffers(m) || displayStatus({ status: m.status, manual: m.manual === 1, kickoffAt: m.kickoff_at }, nowS) === 'awaiting').map((m) => m.id);
 }
 
 /** Kickoff and state of the provider's matches that could be playing now (the scheduler's 5 minutes). */

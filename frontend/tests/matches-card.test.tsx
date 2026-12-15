@@ -66,6 +66,8 @@ describe('helpers', () => {
   it('playing first, then to come, then the rest, each by kickoff (q2)', () => {
     const list = [m(1, { status: 'finished' }), m(2), m(3, { status: 'live' }), m(4, { status: 'postponed' }), m(5), m(6, { status: 'live' }), m(7, { status: 'cancelled' })];
     expect(ordered(list).map((x) => x.id)).toEqual([3, 6, 2, 5, 1, 4, 7]);
+    // waiting for its result (ق-16.3): with the ones that are over, not with those that play or come
+    expect(ordered([m(1, { status: 'awaiting' }), m(2), m(3, { status: 'live' }), m(4, { status: 'postponed' })]).map((x) => x.id)).toEqual([3, 2, 1, 4]);
   });
   it('asked again every 2 minutes while a match plays, every 10 otherwise', () => {
     expect(refreshEvery(undefined)).toBe(IDLE_EVERY_MS);
@@ -84,6 +86,16 @@ describe('helpers', () => {
 });
 
 describe('on the home page', () => {
+  it('3 hours without an end from the source: "بانتظار النتيجة", no score, and not counted as playing (ق-16.3)', async () => {
+    answer = today([m(1, { status: 'awaiting' })]);
+    openHome();
+    const c = await card();
+    expect(lines(c)[0]?.textContent).toContain('بانتظار النتيجة');
+    expect(lines(c)[0]?.textContent).not.toContain('9:45 م');
+    expect(c.textContent).toContain('اليوم: 1');
+    expect(c.textContent).not.toContain('جارية');
+  });
+
   it('each match: competition, teams, Yemen time or state, the score; "last update"', async () => {
     answer = today([
       m(1),

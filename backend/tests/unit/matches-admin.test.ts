@@ -6,11 +6,13 @@ import type { LightMyRequestResponse } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setPassword } from '../../src/admin/auth.js';
 import { buildApp } from '../../src/app.js';
+import { roundsAdmin } from '../../src/cards/predict.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 import { FOOTBALL_DATA_FREE, type AdminCompetition, type AdminMatch } from '../../src/matches/admin.js';
 import { BUILTIN_NAMES, NameMap } from '../../src/matches/names.js';
 import type { RunResult } from '../../src/matches/scheduler.js';
+import { saveFetched } from '../../src/matches/store.js';
 
 const s = (iso: string): number => Date.parse(iso) / 1000;
 const NOW = s('2026-12-03T12:00:00Z'); // 15:00 in Yemen, 3 December
@@ -19,7 +21,7 @@ let db: Db;
 let app: ReturnType<typeof buildApp>;
 let cookie: string;
 let refreshes: number;
-const OK: RunResult = { asked: true, ok: true, saved: 3, removed: 0, skipped: 0, error: null };
+const OK: RunResult = { asked: true, ok: true, saved: 3, kept: 0, removed: 0, skipped: 0, error: null };
 
 async function start(refresh = true) {
   app = buildApp({
@@ -92,7 +94,7 @@ describe('the day (GET /api/admin/matches)', () => {
       {
         id, provider: 'football-data', manual: false, competitionId: comp('CL'), competition: 'دوري أبطال أوروبا', competitionEnabled: true,
         home: 'Real Madrid', away: 'Man City', homeAr: 'الملكي', awayAr: 'مانشستر سيتي', homeArFrom: 'admin', awayArFrom: 'builtin', kickoffAt: s('2026-12-03T18:45:00Z'), day: '2026-12-03', time: '21:45',
-        status: 'scheduled', shownStatus: 'scheduled', homeScore: null, awayScore: null, hidden: false, channelOverrideId: null, ruleChannelId: beIN, channelId: beIN, updatedAt: expect.any(Number),
+        status: 'scheduled', shownStatus: 'scheduled', homeScore: null, awayScore: null, hidden: false, channelOverrideId: null, ruleChannelId: beIN, channelId: beIN, updatedAt: expect.any(Number), ownResult: null,
       },
     ]);
     const next = await ok<{ matches: AdminMatch[] }>('GET', '/api/admin/matches?day=2026-12-04');
@@ -414,5 +416,122 @@ describe('competition -> channel rules (FR-404)', () => {
     await ok('DELETE', `/api/admin/match-rules/${r1.id}`, undefined, 204);
     expect((await card()).matches[0]?.channelId).toBeNull();
     expect((await admin('DELETE', `/api/admin/match-rules/${r1.id}`)).statusCode).toBe(404);
+  });
+});
+
+describe("the owner's result of a match the source does not finish (T140, ق-16.4, ق-16.11)", () => {
+  const PATH = (id: number) => `/api/admin/matches/${id}/result`;
+  const req = { codes: ['CL'], dateFrom: '2026-12-01', dateTo: '2026-12-10' };
+  type Given = { status: 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled'; score?: [number, number]; updatedAt?: number; kickoff?: string };
+  const source = (g: Given, after = 60) =>
+    saveFetched(db, 'football-data', req, {
+      matches: [{ providerMatchId: 'f1', competitionCode: 'CL', home: 'Real Madrid', away: 'Man City', kickoffAt: s(g.kickoff ?? '2026-12-03T08:00:00Z'), status: g.status, homeScore: g.score?.[0] ?? null, awayScore: g.score?.[1] ?? null, ...(g.updatedAt ? { updatedAt: g.updatedAt } : {}) }],
+      skipped: 0, reasons: [],
+    }, NOW + after);
+  const late = () => fetched('f1', '2026-12-03T08:00:00Z'); // 11:00 in Yemen, four hours ago
+  const day = () => ok<{ matches: AdminMatch[]; attention: AdminMatch[]; provider: { last: unknown } }>('GET', '/api/admin/matches');
+  const alerts = async () => (await ok<{ alerts: { matches: number } }>('GET', '/api/admin/me')).alerts.matches;
+  beforeEach(() => void db.prepare("INSERT INTO settings (key, value) VALUES ('matches.enabled', 'true')").run());
+
+  it('waits on the card and in the panel; his result ends it, and no fetch changes it', async () => {
+    const id = late();
+    expect((await card()).matches).toMatchObject([{ id, status: 'awaiting', score: null }]);
+    expect(await alerts()).toBe(1);
+    expect((await day()).attention).toMatchObject([{ id, shownStatus: 'awaiting', ownResult: null }]);
+    expect(await ok('PUT', PATH(id), { home: 3, away: 0 })).toMatchObject({ status: 'finished', shownStatus: 'finished', homeScore: 3, awayScore: 0, ownResult: { status: 'scheduled', homeScore: null, awayScore: null, differs: false } });
+    expect(await alerts()).toBe(0);
+    const held = { id, status: 'finished', score: { home: 3, away: 0 } };
+    for (const g of [{ status: 'scheduled' }, { status: 'live', score: [1, 0] }, { status: 'scheduled' }, { status: 'finished', score: [3, 0] }] as Given[]) {
+      source(g);
+      expect((await card()).matches, JSON.stringify(g)).toMatchObject([held]);
+      expect(await alerts(), JSON.stringify(g)).toBe(0); // the same result, or none: nothing to say
+    }
+  });
+
+  it('another result from the source: an alert, not a change; kept, it is quiet until the source says something new', async () => {
+    const id = late();
+    await ok('PUT', PATH(id), { home: 3, away: 0 });
+    source({ status: 'finished', score: [3, 1], updatedAt: NOW - 600 });
+    expect((await card()).matches).toMatchObject([{ status: 'finished', score: { home: 3, away: 0 } }]);
+    expect(await alerts()).toBe(1);
+    expect((await day()).attention).toMatchObject([{ id, homeScore: 3, awayScore: 0, ownResult: { status: 'finished', homeScore: 3, awayScore: 1, differs: true } }]);
+    // an old copy after it changes nothing: the alert stays
+    expect(source({ status: 'scheduled', updatedAt: NOW - 40_000 })).toMatchObject({ kept: 1 });
+    expect(await alerts()).toBe(1);
+    // "keep mine"
+    expect(await ok('PUT', PATH(id), { home: 3, away: 0 })).toMatchObject({ homeScore: 3, awayScore: 0, ownResult: { homeScore: 3, awayScore: 1, differs: false } });
+    source({ status: 'finished', score: [3, 1], updatedAt: NOW - 300 });
+    expect(await alerts()).toBe(0);
+    source({ status: 'finished', score: [4, 1], updatedAt: NOW - 200 });
+    expect(await alerts()).toBe(1);
+    // "take the source's"
+    expect(await ok('DELETE', PATH(id))).toMatchObject({ status: 'finished', homeScore: 4, awayScore: 1, ownResult: null });
+    expect(await alerts()).toBe(0);
+    source({ status: 'finished', score: [4, 2], updatedAt: NOW - 100 });
+    expect((await card()).matches).toMatchObject([{ score: { home: 4, away: 2 } }]);
+  });
+
+  it('postponed or cancelled by the source after his result: an alert too', async () => {
+    const id = late();
+    await ok('PUT', PATH(id), { home: 1, away: 1 });
+    for (const status of ['postponed', 'cancelled'] as const) {
+      source({ status });
+      expect((await day()).attention).toMatchObject([{ id, status: 'finished', ownResult: { status, differs: true } }]);
+      await ok('PUT', PATH(id), { home: 1, away: 1 });
+    }
+  });
+
+  it('changed by him; taken off before the source said anything: it waits again', async () => {
+    const id = late();
+    await ok('PUT', PATH(id), { home: 1, away: 1 });
+    expect(await ok('PUT', PATH(id), { home: 2, away: 1 })).toMatchObject({ homeScore: 2, ownResult: { status: 'scheduled' } });
+    expect(await ok('DELETE', PATH(id))).toMatchObject({ status: 'scheduled', shownStatus: 'awaiting', homeScore: null, awayScore: null, ownResult: null });
+  });
+
+  it('a result the source gave half of (still "playing") goes beside his, and comes back', async () => {
+    const id = late();
+    source({ status: 'live', score: [1, 0] });
+    expect(await ok('PUT', PATH(id), { home: 2, away: 0 })).toMatchObject({ ownResult: { status: 'live', homeScore: 1, awayScore: 0 } });
+    expect(await ok('DELETE', PATH(id))).toMatchObject({ status: 'live', homeScore: 1, awayScore: 0, shownStatus: 'awaiting' });
+  });
+
+  it('refused: a match that does not wait, a manual one, a wrong body, no result to take off, no such match, no session', async () => {
+    const soon = fetched('f2', '2026-12-03T09:00:01Z'); // a second less than three hours ago
+    expect(code(await admin('PUT', PATH(soon), { home: 1, away: 0 }))).toBe('CONFLICT');
+    const own = await ok<AdminMatch>('POST', '/api/admin/matches', manual({ time: '08:00', status: 'live' }), 201);
+    expect(code(await admin('PUT', PATH(own.id), { home: 1, away: 0 }))).toBe('CONFLICT');
+    expect((await day()).attention.map((m) => m.id)).toEqual([own.id]); // but it waits for him: "تعديل"
+    const id = late();
+    expect(code(await admin('DELETE', PATH(id)))).toBe('CONFLICT');
+    for (const body of [{}, { home: 1 }, { home: -1, away: 0 }, { home: 1.5, away: 0 }, { home: 100, away: 0 }, { home: 1, away: 0, status: 'live' }]) expect((await admin('PUT', PATH(id), body)).statusCode, JSON.stringify(body)).toBe(422);
+    expect((await admin('PUT', PATH(999), { home: 1, away: 0 })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'PUT', url: PATH(id), remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { home: 1, away: 0 } })).statusCode).toBe(401);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM matches WHERE result_by_admin = 1').get()).toEqual({ n: 0 });
+  });
+
+  it('hidden, or of a competition switched off: nobody is called; a match not due is not either', async () => {
+    const id = late();
+    fetched('f3', '2026-12-03T20:00:00Z');
+    expect(await alerts()).toBe(1);
+    await ok('PUT', `/api/admin/matches/${id}`, { hidden: true });
+    expect(await alerts()).toBe(0);
+    await ok('PUT', `/api/admin/matches/${id}`, { hidden: false });
+    db.prepare("UPDATE competitions SET enabled = 0 WHERE provider_code = 'CL'").run();
+    expect(await alerts()).toBe(0);
+  });
+
+  it('the last fetch beside "last good fetch" (ق-16.5)', async () => {
+    expect((await day()).provider.last).toBeNull();
+    source({ status: 'live', score: [0, 0] });
+    expect((await day()).provider.last).toEqual({ saved: 1, kept: 0, skipped: 0, notes: [] });
+  });
+
+  it('his result is the one "التوقعات" offers to approve', async () => {
+    const id = late();
+    db.prepare("INSERT INTO prediction_rounds (provider, provider_match_id, competition, home, away, kickoff_at, kind, status, winners, created_at) VALUES ('football-data', 'f1', 'c', 'h', 'a', ?, 'outcome', 'open', 1, 1)").run(s('2026-12-03T08:00:00Z'));
+    const result = () => roundsAdmin(db, NOW).rounds[0]?.sourceResult;
+    expect(result()).toBeNull();
+    await ok('PUT', PATH(id), { home: 3, away: 0 });
+    expect(result()).toEqual({ home: 3, away: 0 });
   });
 });

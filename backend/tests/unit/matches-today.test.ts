@@ -10,7 +10,7 @@ import { nightlyCleanup } from '../../src/db/housekeeping.js';
 import { migrate } from '../../src/db/migrate.js';
 import { RateLimiter } from '../../src/lib/rateLimit.js';
 import { matchRoutes } from '../../src/matches/routes.js';
-import { displayStatus, MANUAL_PLAY_S, matchesToday, STALE_AFTER_S, UNKNOWN_TEAM, type MatchesToday } from '../../src/matches/store.js';
+import { AWAIT_AFTER_S, displayStatus, MANUAL_PLAY_S, matchesToday, STALE_AFTER_S, UNKNOWN_TEAM, type MatchesToday } from '../../src/matches/store.js';
 import Fastify from 'fastify';
 
 const s = (iso: string): number => Date.parse(iso) / 1000;
@@ -200,6 +200,26 @@ describe('manual matches (FR-405, x6)', () => {
     expect(displayStatus(m('scheduled'), k + MANUAL_PLAY_S)).toBe('finished');
     expect(displayStatus(m('postponed'), k + 60)).toBe('postponed');
     expect(displayStatus(m('scheduled', false), k + 60)).toBe('scheduled'); // fetched: as the source says
+  });
+
+  it('3 hours after its kickoff a match that is not over waits for its result, never "playing" for ever (ق-16.3, ق-16.10)', () => {
+    const k = s('2026-12-03T17:00:00Z');
+    const at = (status: 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled', manual: boolean, after: number) => displayStatus({ status, manual, kickoffAt: k }, k + after);
+    for (const status of ['scheduled', 'live'] as const) {
+      expect(at(status, false, AWAIT_AFTER_S - 1)).toBe(status);
+      expect(at(status, false, AWAIT_AFTER_S)).toBe('awaiting');
+    }
+    expect(at('live', true, AWAIT_AFTER_S - 1)).toBe('live'); // set by the admin himself
+    expect(at('live', true, AWAIT_AFTER_S)).toBe('awaiting');
+    expect(at('scheduled', true, AWAIT_AFTER_S)).toBe('finished'); // x6 as it was
+    for (const status of ['finished', 'postponed', 'cancelled'] as const) expect(at(status, false, AWAIT_AFTER_S)).toBe(status);
+    expect(AWAIT_AFTER_S).toBe(3 * 3600);
+  });
+  it('on the card: waiting, without the score of half the match; gone with its day', () => {
+    match({ kickoff: '2026-12-03T09:00:00Z', status: 'live', hs: 1, as: 0 });
+    expect(today(NOW - 1).matches[0]).toMatchObject({ status: 'live', score: { home: 1, away: 0 } });
+    expect(today().matches[0]).toMatchObject({ status: 'awaiting', score: null });
+    expect(today(s('2026-12-03T21:00:00Z')).matches).toEqual([]);
   });
 
   it('on the card: live with no score', () => {

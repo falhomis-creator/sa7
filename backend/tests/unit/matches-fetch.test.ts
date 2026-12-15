@@ -9,7 +9,7 @@ import { migrate } from '../../src/db/migrate.js';
 import { FootballDataProvider, toMatch } from '../../src/matches/providers/footballData.js';
 import { ProviderError, type FetchRequest, type FetchResult, type MatchProvider } from '../../src/matches/providers/types.js';
 import { FAST_MS, fetchRange, FIRST_MS, MatchScheduler, NORMAL_MS, pollFast } from '../../src/matches/scheduler.js';
-import { matchesToday, providerState, saveFetched } from '../../src/matches/store.js';
+import { lastFetch, matchesToday, NOTES_MAX, providerState, saveFetched } from '../../src/matches/store.js';
 
 const s = (iso: string): number => Date.parse(iso) / 1000;
 const NOW = s('2026-12-03T12:00:00Z'); // 15:00 in Yemen
@@ -75,10 +75,17 @@ describe('toMatch: one entry of football-data.org', () => {
     expect(toMatch(fd({ status: 'FINISHED', score: old }))).toMatchObject({ homeScore: 1, awayScore: 1 });
   });
   it('leaves out, with a reason: a time without a zone (t1), an unknown state, a broken entry', () => {
-    expect(toMatch(fd({ utcDate: '2026-12-03T20:00:00' }))).toMatch(/537001: time without a zone/);
-    expect(toMatch(fd({ status: 'ABANDONED' }))).toBe('match 537001: unknown status ABANDONED');
-    expect(toMatch({ id: 'x' })).toBe('unexpected shape');
-    expect(toMatch(fd({ competition: {} }))).toBe('unexpected shape');
+    expect(toMatch(fd({ utcDate: '2026-12-03T20:00:00' }))).toBe('match 537001 (CL, Real Madrid - Man City, 2026-12-03T20:00:00): time without a zone or not a date');
+    // ق-16.7: the match can be found by its line, and the state is as it came (a date has been seen there)
+    expect(toMatch(fd({ status: '2026-12-09 19:00:00Z' }))).toBe('match 537001 (CL, Real Madrid - Man City, 2026-12-03T20:00:00Z): unknown status "2026-12-09 19:00:00Z"');
+    expect(toMatch(fd({ status: 'X'.repeat(60), homeTeam: null }))).toBe(`match 537001 (CL, ? - Man City, 2026-12-03T20:00:00Z): unknown status "${'X'.repeat(40)}"`);
+    expect(toMatch({ id: 'x' })).toBe('match ?: unexpected shape (id)');
+    expect(toMatch(null)).toBe('match ?: unexpected shape (not an object)');
+    expect(toMatch(fd({ competition: {} }))).toBe('match 537001: unexpected shape (competition.code)');
+  });
+  it("the source's lastUpdated, in seconds, where it gives a good one (ق-16.8)", () => {
+    expect(toMatch(fd({ lastUpdated: '2026-12-03T00:21:02Z' }))).toMatchObject({ updatedAt: s('2026-12-03T00:21:02Z') });
+    for (const lastUpdated of [null, undefined, '', '2026-12-03T00:21:02']) expect(toMatch(fd({ lastUpdated }))).not.toHaveProperty('updatedAt');
   });
 });
 
@@ -99,7 +106,7 @@ describe('FootballDataProvider: the request and its failures', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe('https://api.football-data.org/v4/matches?competitions=CL%2CPL&dateFrom=2026-12-02&dateTo=2026-12-03');
     expect(calls[0]?.headers['X-Auth-Token']).toBe('abcdef1234567890');
-    expect(r).toMatchObject({ skipped: 1, reasons: ['match 2: unknown status ABANDONED'] });
+    expect(r).toMatchObject({ skipped: 1, reasons: ['match 2 (CL, Real Madrid - Man City, 2026-12-03T20:00:00Z): unknown status "ABANDONED"'], skippedIds: ['2'] });
     expect(r.matches.map((m) => m.providerMatchId)).toEqual(['537001']);
   });
 
@@ -180,7 +187,7 @@ describe('MatchScheduler', () => {
     db.prepare("UPDATE competitions SET enabled = 0 WHERE provider_code = 'PD'").run();
     const r = await make().refresh();
     expect(calls).toEqual([{ codes: ['CL', 'PL', 'SA'], dateFrom: '2026-12-01', dateTo: '2026-12-10' }]);
-    expect(r).toEqual({ asked: true, ok: true, saved: 1, removed: 0, skipped: 0, error: null });
+    expect(r).toEqual({ asked: true, ok: true, saved: 1, kept: 0, removed: 0, skipped: 0, error: null });
     expect(providerState(db, 'football-data', NOW)).toEqual({ lastOkAt: NOW, lastError: null, lastErrorAt: null, requestsToday: 1 });
   });
 
@@ -211,7 +218,7 @@ describe('MatchScheduler', () => {
 
   it('asks nothing when no competition of the provider is enabled (manual ones do not count)', async () => {
     db.prepare("UPDATE competitions SET enabled = 0 WHERE provider = 'football-data'").run();
-    expect(await make().refresh()).toEqual({ asked: false, ok: true, saved: 0, removed: 0, skipped: 0, error: null });
+    expect(await make().refresh()).toEqual({ asked: false, ok: true, saved: 0, kept: 0, removed: 0, skipped: 0, error: null });
     expect(calls).toEqual([]);
     expect(providerState(db, 'football-data', NOW).requestsToday).toBe(0);
   });
@@ -228,14 +235,55 @@ describe('MatchScheduler', () => {
     await sch.refresh();
     expect(db.prepare('SELECT provider_match_id FROM matches').all()).toEqual([{ provider_match_id: '1' }]);
     expect(providerState(db, 'football-data', clock / 1000)).toEqual({ lastOkAt: NOW, lastError: 'no connection to football-data.org', lastErrorAt: clock / 1000, requestsToday: 3 });
-    next = async () => ({ matches: [], skipped: 2, reasons: ['match 9: unknown status X'] });
+    next = async () => ({ matches: [], skipped: 2, reasons: ['match 8: unknown status "X"', 'match 9: unknown status "X"'] });
     clock += 15 * 60_000;
     expect(await sch.refresh()).toMatchObject({ ok: true, skipped: 2 });
     expect(lines).toEqual([
       'warn matches: football-data failed (no connection to football-data.org); the last matches stay on the card',
       'info matches: football-data answers again',
-      'warn matches: 2 from football-data left out (match 9: unknown status X)',
+      'warn matches: left out, not deleted: match 8: unknown status "X"',
+      'warn matches: left out, not deleted: match 9: unknown status "X"',
     ]);
+  });
+
+  it('an entry left out is said once while it lasts, and again when it comes back; so is the list of older copies (ق-16.13)', async () => {
+    const sch = make();
+    const run = async (r: FetchResult) => {
+      next = async () => r;
+      clock += 5 * 60_000;
+      lines.length = 0;
+      await sch.refresh();
+      return [...lines];
+    };
+    const bad = { matches: [], skipped: 1, reasons: ['match 9: unknown status "X"'] };
+    const none = { matches: [], skipped: 0, reasons: [] };
+    const said = 'warn matches: left out, not deleted: match 9: unknown status "X"';
+    expect(await run(bad)).toEqual([said]);
+    expect(await run(bad)).toEqual([]);
+    expect(await run({ ...bad, skipped: 2, reasons: [...bad.reasons, 'match 7: unknown status "Y"'] })).toEqual(['warn matches: left out, not deleted: match 7: unknown status "Y"']);
+    expect(await run(none)).toEqual([]);
+    expect(await run(bad)).toEqual([said]);
+    const over = { ...one('5', '2026-12-03T09:00:00Z'), status: 'finished' as const, homeScore: 1, awayScore: 0 };
+    const old = { matches: [one('5', '2026-12-03T09:00:00Z')], skipped: 0, reasons: [] };
+    const keptLine = 'warn matches: football-data gave an older copy of 1, ours stays (5 Real Madrid - Man City)';
+    expect(await run({ matches: [over], skipped: 0, reasons: [] })).toEqual([]);
+    expect(await run(old)).toEqual([keptLine]);
+    expect(await run(old)).toEqual([]);
+    expect(await run({ matches: [over], skipped: 0, reasons: [] })).toEqual([]);
+    expect(await run(old)).toEqual([keptLine]);
+  });
+
+  it('what is deleted is named in the log (ق-16.12)', async () => {
+    const sch = make();
+    next = async () => ({ matches: [one('1', '2026-12-03T20:00:00Z'), one('2', '2026-12-05T20:00:00Z')], skipped: 0, reasons: [] });
+    await sch.refresh();
+    next = async () => ({ matches: [one('1', '2026-12-03T20:00:00Z')], skipped: 0, reasons: [] });
+    clock += 60_000;
+    await sch.refresh();
+    expect(lines).toEqual([]);
+    clock += 3600_000;
+    expect(await sch.refresh()).toMatchObject({ removed: 1 });
+    expect(lines).toEqual(['info matches: 1 not given by football-data any more, deleted (2 Real Madrid - Man City)']);
   });
 
   it('anything else that breaks is recorded too, never thrown', async () => {
@@ -325,20 +373,104 @@ describe('saveFetched', () => {
     expect(rows()).toEqual([{ id: '1', status: 'live', home_score: 1, kickoff_at: s('2026-12-03T20:00:00Z'), channel_override_id: 4, hidden: 1 }]);
   });
 
-  it('a match of the asked competitions that the source no longer gives today (Yemen) is deleted (moved, x5); others are not', () => {
-    saveFetched(db, 'football-data', req, res(m('1'), m('2'), m('3', { competitionCode: 'PL', kickoffAt: s('2026-12-02T21:30:00Z') }), m('7', { kickoffAt: s('2026-12-02T10:00:00Z') }), m('8', { kickoffAt: s('2026-12-03T21:00:00Z') })), NOW);
-    db.prepare("INSERT INTO matches (provider, provider_match_id, competition_id, home, away, kickoff_at, status) SELECT 'football-data', '4', id, 'C', 'D', ?, 'scheduled' FROM competitions WHERE provider_code = 'SA'").run(s('2026-12-03T18:00:00Z'));
-    db.prepare("INSERT INTO matches (provider, provider_match_id, competition_id, home, away, kickoff_at, status) SELECT 'football-data', '5', id, 'C', 'D', ?, 'scheduled' FROM competitions WHERE provider_code = 'CL'").run(s('2026-12-05T18:00:00Z'));
-    db.prepare("INSERT INTO matches (provider, provider_match_id, competition_id, home, away, kickoff_at, status, manual) SELECT 'manual', '6', id, 'E', 'F', ?, 'scheduled', 1 FROM competitions WHERE provider_code = 'CL'").run(s('2026-12-03T17:00:00Z'));
-    const r = saveFetched(db, 'football-data', req, res(m('1')), NOW + 300);
-    expect(r).toEqual({ saved: 1, removed: 2, skipped: 0 });
-    // 4: a competition not asked for; 5: another day; 6: manual, in an asked competition;
-    // 7 and 8: asked days, but yesterday and tomorrow in Yemen
-    expect((rows() as { id: string }[]).map((x) => x.id)).toEqual(['1', '4', '5', '6', '7', '8']);
+  describe('what the source gives no more (x5 as changed by ق-16.6, ق-16.12)', () => {
+    const put = (id: string, kickoff: string, o: { code?: string; provider?: string; status?: string; own?: boolean } = {}) =>
+      db.prepare(`INSERT INTO matches (provider, provider_match_id, competition_id, home, away, kickoff_at, status, manual, result_by_admin) SELECT ?, ?, id, 'C', 'D', ?, ?, ?, ? FROM competitions WHERE provider_code = ?`)
+        .run(o.provider ?? 'football-data', id, s(kickoff), o.status ?? 'scheduled', o.provider ? 1 : 0, o.own ? 1 : 0, o.code ?? 'CL');
+    const ids = () => (rows() as { id: string }[]).map((x) => x.id).sort();
+    const fetchAt = (after: number, r: FetchResult) => saveFetched(db, 'football-data', req, r, NOW + after);
+    const given = res(m('1'));
+
+    it('not started, its time to come, in the asked competitions and days: deleted after an hour of answers without it, not at the first', () => {
+      put('today', '2026-12-03T18:00:00Z');
+      put('tomorrow', '2026-12-03T23:59:00Z'); // the last asked minute
+      put('past the days', '2026-12-04T00:00:00Z');
+      put('not asked', '2026-12-03T18:00:00Z', { code: 'SA' });
+      put('its time came', '2026-12-03T11:00:00Z');
+      put('playing', '2026-12-03T18:00:00Z', { status: 'live' });
+      put('postponed', '2026-12-03T18:00:00Z', { status: 'postponed' });
+      put('his result', '2026-12-03T18:00:00Z', { own: true });
+      put('manual', '2026-12-03T18:00:00Z', { provider: 'manual' });
+      expect(fetchAt(0, given)).toMatchObject({ saved: 1, removed: 0 });
+      expect(fetchAt(3599, given)).toMatchObject({ removed: 0 });
+      expect(ids()).toHaveLength(10);
+      expect(fetchAt(3600, given)).toMatchObject({ removed: 2, removedList: ['today C - D', 'tomorrow C - D'] });
+      expect(ids()).toEqual(['1', 'his result', 'its time came', 'manual', 'not asked', 'past the days', 'playing', 'postponed']);
+    });
+
+    it('given again in between (an old copy had left it out): the hour starts over', () => {
+      put('2', '2026-12-03T20:00:00Z');
+      fetchAt(0, given);
+      fetchAt(1800, res(m('1'), m('2')));
+      expect(fetchAt(3600, given)).toMatchObject({ removed: 0 });
+      expect(fetchAt(7199, given)).toMatchObject({ removed: 0 });
+      expect(fetchAt(7200, given)).toMatchObject({ removed: 1 });
+    });
+
+    it('an empty answer deletes nothing, however long', () => {
+      put('2', '2026-12-03T20:00:00Z');
+      fetchAt(0, given);
+      for (const t of [3600, 7200]) expect(fetchAt(t, res())).toMatchObject({ saved: 0, removed: 0 });
+      expect(ids()).toEqual(['1', '2']);
+    });
+
+    it('a match that came but could not be read is not gone; with an entry without an id nothing is', () => {
+      put('2', '2026-12-03T20:00:00Z');
+      const left = (skippedIds?: (string | null)[]): FetchResult => ({ ...given, skipped: 1, reasons: ['x'], ...(skippedIds ? { skippedIds } : {}) });
+      for (const t of [0, 3600]) expect(fetchAt(t, left(['2']))).toMatchObject({ removed: 0 });
+      for (const t of [7200, 10800]) expect(fetchAt(t, left([null]))).toMatchObject({ removed: 0 });
+      for (const t of [14400, 18000]) expect(fetchAt(t, left())).toMatchObject({ removed: 0 });
+      expect(ids()).toEqual(['1', '2']);
+      // another one unread: this one is counted
+      fetchAt(18300, left(['9']));
+      expect(fetchAt(21900, left(['9']))).toMatchObject({ removed: 1 });
+    });
+  });
+
+  describe('an older copy of the source (ق-16.2, ق-16.8)', () => {
+    const K = '2026-12-03T09:00:00Z';
+    const at = (iso: string) => ({ kickoffAt: s(K), updatedAt: s(iso) });
+    const look = () => db.prepare('SELECT status, home_score AS h, away_score AS a, source_updated_at AS u, updated_at AS w, fetched_at AS f FROM matches').get();
+
+    it('the five matches of 14 December: over with their scores, then "TIMED" with the lastUpdated of the night before: ours stays', () => {
+      saveFetched(db, 'football-data', req, res(m('1', { ...at('2026-12-03T00:21:02Z') })), NOW);
+      saveFetched(db, 'football-data', req, res(m('1', { ...at('2026-12-03T11:10:00Z'), status: 'finished', homeScore: 3, awayScore: 0 })), NOW + 900);
+      const held = { status: 'finished', h: 3, a: 0, u: s('2026-12-03T11:10:00Z'), w: NOW + 900 };
+      expect(look()).toEqual({ ...held, f: NOW + 900 });
+      expect(saveFetched(db, 'football-data', req, res(m('1', { ...at('2026-12-03T00:21:02Z'), home: 'Old' })), NOW + 1800)).toMatchObject({ saved: 0, kept: 1, keptList: ['1 Old - B'] });
+      expect(look()).toEqual({ ...held, f: NOW + 1800 });
+      expect(db.prepare('SELECT home FROM matches').get()).toEqual({ home: 'A' });
+      // a newer copy again: written
+      expect(saveFetched(db, 'football-data', req, res(m('1', { ...at('2026-12-03T11:30:00Z'), status: 'finished', homeScore: 3, awayScore: 1 })), NOW + 2700)).toMatchObject({ saved: 1, kept: 0 });
+      expect(look()).toMatchObject({ a: 1, u: s('2026-12-03T11:30:00Z') });
+    });
+
+    it('a match over since before the migration (no lastUpdated held) does not go back either', () => {
+      db.prepare("INSERT INTO matches (provider, provider_match_id, competition_id, home, away, kickoff_at, status, home_score, away_score) VALUES ('football-data', '1', 1, 'A', 'B', ?, 'finished', 2, 0)").run(s(K));
+      expect(saveFetched(db, 'football-data', req, res(m('1', at('2026-12-03T00:21:02Z'))), NOW)).toMatchObject({ kept: 1 });
+      expect(look()).toMatchObject({ status: 'finished', h: 2, a: 0, u: null });
+    });
+
+    it('a copy without lastUpdated does not take away the one we hold: the next old copy is still seen as old', () => {
+      const u = '2026-12-03T10:00:00Z';
+      saveFetched(db, 'football-data', req, res(m('1', { ...at(u), status: 'live', homeScore: 0, awayScore: 0 })), NOW);
+      saveFetched(db, 'football-data', req, res(m('1', { kickoffAt: s(K), status: 'finished', homeScore: 1, awayScore: 0 })), NOW + 300);
+      expect(look()).toMatchObject({ status: 'finished', u: s(u) });
+      expect(saveFetched(db, 'football-data', req, res(m('1', { ...at('2026-12-03T00:21:02Z'), status: 'postponed' })), NOW + 600)).toMatchObject({ kept: 1 });
+    });
+
+    it('the last fetch is counted: written, kept, left out and why (ق-16.5)', () => {
+      expect(lastFetch(db, 'football-data')).toBeNull();
+      saveFetched(db, 'football-data', req, res(m('1', { kickoffAt: s(K), status: 'finished', homeScore: 1, awayScore: 1 })), NOW);
+      expect(lastFetch(db, 'football-data')).toEqual({ saved: 1, kept: 0, skipped: 0, notes: [] });
+      const reasons = Array.from({ length: NOTES_MAX + 2 }, (_, i) => `match ${i}`);
+      saveFetched(db, 'football-data', req, { matches: [m('1', { kickoffAt: s(K) }), m('2'), m('3', { competitionCode: 'BL1' })], skipped: 12, reasons }, NOW + 900);
+      expect(lastFetch(db, 'football-data')).toEqual({ saved: 1, kept: 1, skipped: 13, notes: reasons.slice(0, NOTES_MAX) });
+    });
   });
 
   it('a match of a competition that was not asked for is left out', () => {
-    expect(saveFetched(db, 'football-data', req, res(m('1', { competitionCode: 'BL1' })), NOW)).toEqual({ saved: 0, removed: 0, skipped: 1 });
+    expect(saveFetched(db, 'football-data', req, res(m('1', { competitionCode: 'BL1' })), NOW)).toMatchObject({ saved: 0, removed: 0, skipped: 1 });
   });
 
   it('counts the requests of the Yemen day', () => {
