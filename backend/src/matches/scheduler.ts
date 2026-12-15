@@ -1,7 +1,7 @@
 // T100 — When the server fetches the matches (FR-402, R10): every 15 minutes, every 5 while a
 // match of an enabled competition may be playing (from 5 minutes before its kickoff while the
 // source still says "scheduled", and while it says "live"). One request gives all the enabled
-// competitions and the days around today. A failed fetch changes nothing on the card: the last
+// competitions, from yesterday to the seventh day (ق-16.1). A failed fetch changes nothing on the card: the last
 // matches stay, with their time (stale after 45 minutes). The next try comes at the usual time.
 //
 // Fetching does not wait for the admin's switch (matches.enabled): he can set the competitions,
@@ -28,12 +28,17 @@ export function pollFast(rows: readonly { kickoffAt: number; status: MatchStatus
   });
 }
 
-/** The UTC days to ask for: the Yemen day runs from 21:00 UTC yesterday to 21:00 UTC today, so
- *  yesterday and today, and tomorrow too in case the source leaves dateTo out. */
+/** Days asked for from today on, today included: what "التوقعات" offers (ق-16.1). */
+export const DAYS_AHEAD = 7;
+
+/** The days to ask for (ق-16.1): all of yesterday in Yemen, so a result the source gives late is
+ *  still taken, to the end of the seventh day. The dates are UTC and a Yemen day starts at 21:00
+ *  UTC the day before, so the first is two UTC dates back. The source leaves dateTo itself out
+ *  (v4 release notes): it is the date after the last one wanted. Nine days apart, one request. */
 export function fetchRange(nowS: number): { dateFrom: string; dateTo: string } {
-  const { from, to } = yemenDayRange(nowS);
+  const { from } = yemenDayRange(nowS);
   const day = (s: number) => new Date(s * 1000).toISOString().slice(0, 10);
-  return { dateFrom: day(from), dateTo: day(to + 86_400 - 1) };
+  return { dateFrom: day(from - 86_400), dateTo: day(from + (DAYS_AHEAD + 1) * 86_400) };
 }
 
 export interface RunResult {

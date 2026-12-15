@@ -3,12 +3,13 @@
 // No network: football-data is a fake fetch here; the real one waits for the owner's token (T014).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { roundsAdmin } from '../../src/cards/predict.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
 import { FootballDataProvider, toMatch } from '../../src/matches/providers/footballData.js';
 import { ProviderError, type FetchRequest, type FetchResult, type MatchProvider } from '../../src/matches/providers/types.js';
 import { FAST_MS, fetchRange, FIRST_MS, MatchScheduler, NORMAL_MS, pollFast } from '../../src/matches/scheduler.js';
-import { providerState, saveFetched } from '../../src/matches/store.js';
+import { matchesToday, providerState, saveFetched } from '../../src/matches/store.js';
 
 const s = (iso: string): number => Date.parse(iso) / 1000;
 const NOW = s('2026-12-03T12:00:00Z'); // 15:00 in Yemen
@@ -134,10 +135,12 @@ describe('pollFast and fetchRange', () => {
     expect(pollFast([at('2026-12-03T11:00:00Z', 'finished')], NOW)).toBe(false);
     expect(pollFast([at('2026-12-03T08:00:00Z', 'live')], NOW)).toBe(false); // 4 hours: the source forgot it
   });
-  it('asks for the UTC days the Yemen day touches, and the next one', () => {
-    expect(fetchRange(NOW)).toEqual({ dateFrom: '2026-12-02', dateTo: '2026-12-04' });
-    expect(fetchRange(s('2026-12-02T21:00:00Z'))).toEqual({ dateFrom: '2026-12-02', dateTo: '2026-12-04' }); // 00:00 on the 3rd in Yemen
-    expect(fetchRange(s('2026-12-03T21:30:00Z'))).toEqual({ dateFrom: '2026-12-03', dateTo: '2026-12-05' }); // 00:30 on the 4th in Yemen
+  it('asks from yesterday to the seventh day, in Yemen days; dateTo is the date after the last (ق-16.1)', () => {
+    expect(fetchRange(NOW)).toEqual({ dateFrom: '2026-12-01', dateTo: '2026-12-10' });
+    expect(fetchRange(s('2026-12-02T21:00:00Z'))).toEqual({ dateFrom: '2026-12-01', dateTo: '2026-12-10' }); // 00:00 on the 3rd in Yemen
+    expect(fetchRange(s('2026-12-03T20:59:59Z'))).toEqual({ dateFrom: '2026-12-01', dateTo: '2026-12-10' }); // its last second
+    expect(fetchRange(s('2026-12-03T21:00:00Z'))).toEqual({ dateFrom: '2026-12-02', dateTo: '2026-12-11' }); // 00:00 on the 4th
+    expect(fetchRange(s('2026-12-29T12:00:00Z'))).toEqual({ dateFrom: '2026-12-27', dateTo: '2027-01-05' }); // over the new year
   });
 });
 
@@ -173,12 +176,37 @@ describe('MatchScheduler', () => {
   });
   const make = () => new MatchScheduler({ db, provider, now: () => clock, log });
 
-  it('asks for the enabled competitions in the owner\'s order and the days around today, and saves', async () => {
+  it('asks for the enabled competitions in the owner\'s order, from yesterday to the seventh day, and saves', async () => {
     db.prepare("UPDATE competitions SET enabled = 0 WHERE provider_code = 'PD'").run();
     const r = await make().refresh();
-    expect(calls).toEqual([{ codes: ['CL', 'PL', 'SA'], dateFrom: '2026-12-02', dateTo: '2026-12-04' }]);
+    expect(calls).toEqual([{ codes: ['CL', 'PL', 'SA'], dateFrom: '2026-12-01', dateTo: '2026-12-10' }]);
     expect(r).toEqual({ asked: true, ok: true, saved: 1, removed: 0, skipped: 0, error: null });
     expect(providerState(db, 'football-data', NOW)).toEqual({ lastOkAt: NOW, lastError: null, lastErrorAt: null, requestsToday: 1 });
+  });
+
+  it('the week reaches "التوقعات", and yesterday\'s late result is taken: the source leaves dateTo out (ق-16.1)', async () => {
+    const at = (iso: string) => s(iso);
+    const all = [
+      { ...one('yesterday', '2026-12-01T21:00:00Z'), status: 'finished' as const, homeScore: 2, awayScore: 0 }, // 00:00 on the 2nd in Yemen
+      one('today', '2026-12-03T20:00:00Z'),
+      one('fifth', '2026-12-07T12:30:00Z'),
+      one('last', '2026-12-09T20:59:00Z'), // 23:59 on the seventh day
+      one('after', '2026-12-10T17:00:00Z'),
+    ];
+    next = async () => {
+      const r = calls.at(-1) as FetchRequest;
+      const from = at(`${r.dateFrom}T00:00:00Z`);
+      const to = at(`${r.dateTo}T00:00:00Z`);
+      return { matches: all.filter((m) => m.kickoffAt >= from && m.kickoffAt < to), skipped: 0, reasons: [] };
+    };
+    db.prepare("INSERT INTO matches (provider, provider_match_id, competition_id, home, away, kickoff_at, status) SELECT 'football-data', 'yesterday', id, 'Real Madrid', 'Man City', ?, 'scheduled' FROM competitions WHERE provider_code = 'CL'").run(at('2026-12-01T21:00:00Z'));
+    expect((await make().refresh()).saved).toBe(4);
+    expect(calls).toHaveLength(1);
+    expect(db.prepare("SELECT status, home_score FROM matches WHERE provider_match_id = 'yesterday'").get()).toEqual({ status: 'finished', home_score: 2 });
+    expect(roundsAdmin(db, NOW).upcoming.map((m) => m.kickoff)).toEqual(['2026-12-03T20:00:00Z', '2026-12-07T12:30:00Z', '2026-12-09T20:59:00Z']);
+    // the subscribers' card is still today's alone
+    db.prepare("INSERT INTO settings (key, value) VALUES ('matches.enabled', 'true') ON CONFLICT (key) DO UPDATE SET value = excluded.value").run();
+    expect(matchesToday(db, NOW, ['football-data']).matches.map((m) => m.kickoff)).toEqual(['2026-12-03T20:00:00Z']);
   });
 
   it('asks nothing when no competition of the provider is enabled (manual ones do not count)', async () => {
@@ -305,7 +333,7 @@ describe('saveFetched', () => {
     const r = saveFetched(db, 'football-data', req, res(m('1')), NOW + 300);
     expect(r).toEqual({ saved: 1, removed: 2, skipped: 0 });
     // 4: a competition not asked for; 5: another day; 6: manual, in an asked competition;
-    // 7 and 8: asked days, but yesterday and tomorrow in Yemen (dateTo may not have been included)
+    // 7 and 8: asked days, but yesterday and tomorrow in Yemen
     expect((rows() as { id: string }[]).map((x) => x.id)).toEqual(['1', '4', '5', '6', '7', '8']);
   });
 

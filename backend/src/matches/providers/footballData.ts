@@ -3,8 +3,8 @@
 //   GET https://api.football-data.org/v4/matches?competitions=CL,PL&dateFrom=…&dateTo=…
 //   header X-Auth-Token: FOOTBALL_DATA_TOKEN from .env
 // Docs: https://docs.football-data.org/general/v4/ (match resource, "Dealing with scores").
-// Whether dateTo is included is not written there, so the scheduler asks for a day more than it
-// needs and keeps what is on the Yemen day.
+// dateTo itself is left out of the answer (the v4 release notes, "General": dateTo=2022-02-02 gives
+// the matches until the 1st): the scheduler's fetchRange counts on it (ق-16.1).
 
 import { z } from 'zod';
 import { parseUtc } from '../time.js';

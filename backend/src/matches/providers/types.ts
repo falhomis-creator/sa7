@@ -26,7 +26,7 @@ export interface ProviderMatch {
 export interface FetchRequest {
   /** provider_code of each enabled competition. */
   codes: string[];
-  /** UTC dates (YYYY-MM-DD), both included. */
+  /** UTC dates (YYYY-MM-DD): from the first, up to the second and without it. */
   dateFrom: string;
   dateTo: string;
 }

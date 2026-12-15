@@ -118,8 +118,8 @@ export interface SaveResult {
 /**
  * One good fetch, in one transaction: every match is written (the admin's channel and hidden
  * columns are left as they are), and a match of the asked competitions on today's Yemen day that
- * the source no longer gives is deleted (moved to another day, x5). Only today: it lies inside the
- * asked days whether the source includes dateTo or not. Then provider_state.last_ok_at.
+ * the source no longer gives is deleted (moved to another day, x5). Only today: a match moved inside
+ * the asked days is written again on its new day, under the same id. Then provider_state.last_ok_at.
  */
 export function saveFetched(db: Db, provider: string, req: FetchRequest, r: FetchResult, nowS: number): SaveResult {
   const out: SaveResult = { saved: 0, removed: 0, skipped: 0 };
