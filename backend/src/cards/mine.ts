@@ -12,6 +12,8 @@
 // The numbers go to their owner only; the callers log counts.
 // T132: a prediction's winner may take more than one card (ق-11.100): each is an item, and `prize`
 // names the first of them, so the phone shows them in one congratulations panel (ق-11.104).
+// T141.1: a raffle's cards the same way (ق-11.123): seen once their winner has had the panel, the
+// cards of one winner under one `prize`, and `raffle` the name the owner gave it.
 
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
@@ -34,9 +36,11 @@ export interface MyCard {
   method: WinMethod;
   /** The match of a prediction's card, «الهلال × النصر». */
   match: string | null;
+  /** The name of a raffle's card, as the owner wrote it (T141.1); null for the other ways. */
+  raffle: string | null;
   /** The prize of a prediction's card: the exact score, or who wins (ق-11.92); null for the other ways. */
   tier: 'score' | 'outcome' | null;
-  /** The first card of its winner's prize, the same for all of them (ق-11.104): the phone shows them together. Null for the other ways. */
+  /** The first card of its winner's prize (a prediction's, a raffle's), the same for all of them (ق-11.104): the phone shows them together. Null for the draws. */
   prize: number | null;
   wonAt: string;
   seen: boolean;
@@ -56,6 +60,7 @@ interface Row {
   code: string;
   method: WinMethod;
   match: string | null;
+  raffle: string | null;
   tier: 'score' | 'outcome' | null;
   prize: number | null;
   won_at: number;
@@ -68,12 +73,13 @@ export function myCards(db: Db, who: Person, nowS: number): MyCards {
   if (who.deviceId === null) return { keepDays: days, items: [] };
   const rows = db
     .prepare(
-      `SELECT w.id, c.code, w.method, r.home || ' × ' || r.away AS match, r.kind AS tier, CASE w.method WHEN 'prediction' THEN coalesce(w.lead_id, w.id) END AS prize, w.won_at, w.seen_at
+      `SELECT w.id, c.code, w.method, r.home || ' × ' || r.away AS match, f.title AS raffle, r.kind AS tier, CASE WHEN w.method IN ('prediction', 'raffle') THEN coalesce(w.lead_id, w.id) END AS prize, w.won_at, w.seen_at
          FROM card_wins w JOIN cards c ON c.id = w.card_id LEFT JOIN prediction_rounds r ON r.id = w.round_id
+         LEFT JOIN raffle_rounds rr ON rr.id = w.raffle_round_id LEFT JOIN raffles f ON f.id = rr.raffle_id
         WHERE w.device_id = ? AND w.won_at > ? ORDER BY w.won_at DESC, w.id DESC LIMIT ?`,
     )
     .all(who.deviceId, nowS - days * DAY_S, MINE_MAX) as unknown as Row[];
-  return { keepDays: days, items: rows.map((r) => ({ id: r.id, code: r.code, method: r.method, match: r.match, tier: r.tier, prize: r.prize, wonAt: iso(r.won_at), seen: r.seen_at !== null })) };
+  return { keepDays: days, items: rows.map((r) => ({ id: r.id, code: r.code, method: r.method, match: r.match, raffle: r.raffle, tier: r.tier, prize: r.prize, wonAt: iso(r.won_at), seen: r.seen_at !== null })) };
 }
 
 const seenBody = z.object({ ids: z.array(z.number().int().positive()).min(1).max(MINE_MAX) }).strict();

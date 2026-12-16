@@ -16,6 +16,11 @@
 //                                 the match, the score optional (ق-11.90)
 //                                 -> 201 { ok: true, created: true, round } (200 for a change),
 //                                 or 200 { ok: false, reason: closed | locked | gone, round }
+//   GET  /api/cards/raffle        T141.1: hidden, or the raffles: open, about to open, waiting for
+//                                 their draw, drawn; this person's entry, their verdict and cards
+//   POST /api/cards/raffle/enter  { deviceId, roundId, name } -> 201 { ok: true, created: true, raffle }
+//                                 (200 for a name changed), or 200 { ok: false, reason: gone |
+//                                 not_open | closed | repeat, raffle }
 //   GET  /api/cards/mine          T129.6: «كروتي»: this phone's cards and how long they stay
 //   POST /api/cards/seen          { deviceId, ids } -> { marked }: the congratulations panel was shown
 //
@@ -25,7 +30,7 @@
 // log (ق-11.24). The card's number is in the answer to its owner only, and is never logged.
 // A draw is limited to 30 a minute per address (as a play or a download), the look to 300; the
 // treasure's roll and open to 30 each (the server paces the rolls itself, cards/treasure.ts), a
-// prediction to 30.
+// prediction to 30, an entry into a raffle to 30.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -39,6 +44,7 @@ import type { Person } from './claim.js';
 import { luckyDraw, luckyState } from './lucky.js';
 import { markSeen, myCards } from './mine.js';
 import { predict, predictLook } from './predict.js';
+import { enter, raffleLook } from './raffle.js';
 import { TreasureDesk } from './treasure.js';
 
 export const DEVICE_HEADER = 'x-sa7-device';
@@ -142,6 +148,27 @@ export function cardRoutes(app: FastifyInstance, d: CardRouteDeps): void {
     const who = person(req, deviceId);
     const r = predict(d.db, who, pick, nowS());
     if (r.ok) req.log.info({ round: r.match.id, created: r.created, device: who.device }, 'prediction sent');
+    return reply.code(r.ok && r.created ? 201 : 200).send(r);
+  });
+
+  // ---------------------------------------------------------------- the raffle (T141.1)
+  const entries = new RateLimiter(30, { now });
+
+  app.get('/api/cards/raffle', async (req, reply) => {
+    guard(reads, req, reply);
+    return raffleLook(d.db, nowS(), person(req, headerId(req)));
+  });
+
+  app.post('/api/cards/raffle/enter', async (req, reply) => {
+    guard(entries, req, reply);
+    const raw = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw new AppError('VALIDATION', { details: { body: '{ deviceId, roundId, name }' } });
+    const { deviceId = null, ...entry } = raw;
+    if (deviceId !== null && (typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId))) throw new AppError('VALIDATION', { details: { deviceId: 'the id this browser keeps, or null' } });
+    const who = person(req, deviceId);
+    const r = enter(d.db, who, entry, nowS());
+    // the name is the person's own word: never logged (ق-11.108)
+    if (r.ok) req.log.info({ round: r.raffle.roundId, created: r.created, device: who.device }, 'raffle entered');
     return reply.code(r.ok && r.created ? 201 : 200).send(r);
   });
 

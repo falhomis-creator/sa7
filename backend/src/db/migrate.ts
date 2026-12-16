@@ -8,6 +8,8 @@
 //
 // Before applying anything to a database that already holds data, a full copy is written to
 // data\backups\ (VACUUM INTO), so a bad migration can be undone by putting the file back.
+// Each file's foreign keys are checked inside its own transaction: a file that leaves a row
+// pointing at nothing is undone like one that fails.
 
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -156,6 +158,10 @@ export function migrate(db: Db, opts: MigrateOptions = {}): MigrateResult {
         db.raw.exec(m.sql);
         // A COMMIT hidden in the file would have ended our transaction early.
         if (!db.raw.isTransaction) throw new MigrationError('the file ended the transaction itself');
+        // T141.1 (023 builds three tables again): every reference is looked at while the file can
+        // still be undone, so a row lost or left pointing at nothing never reaches the disk.
+        const broken = brokenReferences(db);
+        if (broken) throw new MigrationError(`foreign key check failed: ${broken}`);
         record.run(m.version, m.name, m.checksum);
       });
     } catch (err) {
@@ -166,7 +172,15 @@ export function migrate(db: Db, opts: MigrateOptions = {}): MigrateResult {
     result.current = m.version;
   }
 
-  const fk = db.raw.prepare('PRAGMA foreign_key_check').all();
-  if (fk.length) throw new MigrationError(`foreign key check failed after migrating (${fk.length} rows)`);
+  const broken = brokenReferences(db);
+  if (broken) throw new MigrationError(`foreign key check failed after migrating: ${broken}`);
   return result;
+}
+
+/** The rows that point at a row that is not there (PRAGMA foreign_key_check), as a line for the error; null when there are none. */
+export function brokenReferences(db: Db): string | null {
+  const rows = db.raw.prepare('PRAGMA foreign_key_check').all() as { table: string; rowid: number | null; parent: string }[];
+  if (!rows.length) return null;
+  const first = rows.slice(0, 5).map((r) => `${r.table} row ${String(r.rowid)} -> ${r.parent}`);
+  return `${rows.length} rows (${first.join('; ')}${rows.length > first.length ? '; ...' : ''})`;
 }

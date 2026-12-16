@@ -130,6 +130,8 @@ export async function main(): Promise<FastifyInstance> {
       live: { dataDir: config.paths.data, liveDirInitial: config.paths.liveDirInitial },
       // T135.1 (ق-12): the file the MikroTik hotspot pages read through nginx
       hotspot: { file: path.join(config.paths.data, PROMO_FILE) },
+      // T141.1: the raffles' clock: daily rounds open and closed ones draw every 20 seconds
+      cards: { raffleEveryMs: 20_000 },
       // T101: "تحديث الآن" on the matches page is the scheduler's own fetch
       matches: { providers: matchProvider ? [matchProvider.id] : [], ...(matches ? { refresh: () => matches.refresh() } : {}) },
       // T114 (ل8): the alert of /admin when no backup succeeded for two days (data\upkeep-status.json)

@@ -23,6 +23,19 @@
 //   POST   /api/admin/cards/rounds/{id}/leftover     { action: move, poolId } or { action: delete }
 //   GET    /api/admin/cards/rounds/{id}/predictions  T134: a prize's predictions with their names
 //   PUT    /api/admin/cards/predictions/{id}         T134: { shownName?, hidden? }: a name corrected or hidden
+// T141.1, the raffle (cards/raffle.ts):
+//   GET    /api/admin/cards/raffles                    the raffles, their rounds, what needs the owner
+//   POST   /api/admin/cards/raffles                    { title, note?, repeat, draw, perWinner?, hotspot?, commit } with
+//                                                      { poolId, winners } or { cards }, and { openAt?, closeAt } (once) or
+//                                                      { openTime, closeTime } (daily): 201 when saved
+//   PUT    /api/admin/cards/raffles/{id}               { title?, note?, draw?, hotspot? }; a daily one also
+//                                                      { status?, winners?, perWinner?, poolId?, openTime?, closeTime? }
+//   POST   /api/admin/cards/raffle-rounds/{id}/draw    «اسحب الآن»: at once, among those who entered so far
+//   POST   /api/admin/cards/raffle-rounds/{id}/cancel  before the draw
+//   PUT    /api/admin/cards/raffle-rounds/{id}         { winnersHours } or { hideWinners: true }, after the draw
+//   POST   /api/admin/cards/raffle-rounds/{id}/leftover { action: move, poolId } or { action: delete }
+//   GET    /api/admin/cards/raffle-rounds/{id}/entries who entered, with their names
+//   PUT    /api/admin/cards/raffle-entries/{id}        { shownName?, hidden? }: a name corrected or hidden
 // The switches (cards.enabled, cards.daily_cap, cards.repeat_block, cards.repeat_days,
 // cards.repeat_by) are settings: PUT /api/admin/settings, written in settings_audit.
 // The guard of /api/admin/* (admin/auth.ts) holds for all of them: from the server only, a session,
@@ -33,6 +46,7 @@ import type { Db } from '../db/db.js';
 import { AppError } from '../lib/errors.js';
 import type { Running } from './downloaders.js';
 import { addRoundCards, cancelRound, changePredictionName, changeRound, createRound, leftover, previewResult, roundPredictions, roundsAdmin, settleRound, type Lottery } from './predict.js';
+import { cancelRaffleRound, changeEntryName, changeRaffle, changeRaffleRound, createRaffle, drawRound, raffleEntries, raffleLeftover, rafflesAdmin } from './raffle.js';
 import { createPool, deletePool, findCard, listBatches, listPools, listWins, orderPools, overview, removeAvailable, TEXT_MAX, updatePool, upload, type WinsQuery } from './store.js';
 
 export interface CardAdminDeps {
@@ -146,6 +160,49 @@ export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
   app.put<{ Params: { id: string } }>('/api/admin/cards/predictions/:id', async (req) => {
     const r = changePredictionName(db, idParam(req.params.id, 'هذا التوقع'), req.body);
     req.log.info({ admin: who(req), prediction: r.predictionId, corrected: r.shownName !== null, hidden: r.hidden }, 'prediction name changed');
+    return r;
+  });
+
+  // ---------------------------------------------------------------- the raffle (T141.1)
+  const raffle = (v: string) => idParam(v, 'هذه القرعة');
+  const raffleRound = (v: string) => idParam(v, 'هذه الجولة');
+  app.get('/api/admin/cards/raffles', async () => rafflesAdmin(db, nowS()));
+  app.post('/api/admin/cards/raffles', { bodyLimit: UPLOAD_BODY_MAX }, async (req, reply) => {
+    const r = createRaffle(db, req.body, nowS(), who(req));
+    // a look has no raffle; a save always has one
+    if (!r.raffle) return r;
+    req.log.info({ admin: who(req), raffle: r.raffle.id, repeat: r.raffle.repeat, draw: r.raffle.draw, pool: r.raffle.pool?.id ?? null, winners: r.raffle.winners, per: r.raffle.perWinner }, 'raffle opened');
+    return reply.code(201).send(r);
+  });
+  app.put<{ Params: { id: string } }>('/api/admin/cards/raffles/:id', async (req) => {
+    const r = changeRaffle(db, raffle(req.params.id), req.body, nowS());
+    req.log.info({ admin: who(req), raffle: r.id, status: r.status, draw: r.draw, winners: r.winners, per: r.perWinner, pool: r.pool?.id ?? null }, 'raffle changed');
+    return r;
+  });
+  app.post<{ Params: { id: string } }>('/api/admin/cards/raffle-rounds/:id/draw', async (req) => {
+    const r = drawRound(db, raffleRound(req.params.id), nowS(), who(req), d.lottery);
+    req.log.info({ admin: who(req), round: r.result.roundId, entrants: r.result.entrants, eligible: r.result.eligible, winners: r.result.winners, given: r.result.given, returned: r.result.returned, leftover: r.result.leftover }, 'raffle drawn');
+    return r;
+  });
+  app.post<{ Params: { id: string } }>('/api/admin/cards/raffle-rounds/:id/cancel', async (req) => {
+    const r = cancelRaffleRound(db, raffleRound(req.params.id), nowS(), who(req));
+    req.log.info({ admin: who(req), round: r.round.id, returned: r.returned }, 'raffle cancelled');
+    return r;
+  });
+  app.put<{ Params: { id: string } }>('/api/admin/cards/raffle-rounds/:id', async (req) => {
+    const r = changeRaffleRound(db, raffleRound(req.params.id), req.body, nowS());
+    req.log.info({ admin: who(req), round: r.id, winnersUntil: r.winnersUntil }, 'raffle winners shown until');
+    return r;
+  });
+  app.post<{ Params: { id: string } }>('/api/admin/cards/raffle-rounds/:id/leftover', async (req) => {
+    const r = raffleLeftover(db, raffleRound(req.params.id), req.body, nowS());
+    req.log.info({ admin: who(req), round: r.round.id, moved: r.moved, deleted: r.deleted }, 'raffle leftover cards');
+    return r;
+  });
+  app.get<{ Params: { id: string } }>('/api/admin/cards/raffle-rounds/:id/entries', async (req) => raffleEntries(db, raffleRound(req.params.id)));
+  app.put<{ Params: { id: string } }>('/api/admin/cards/raffle-entries/:id', async (req) => {
+    const r = changeEntryName(db, idParam(req.params.id, 'هذا التسجيل'), req.body);
+    req.log.info({ admin: who(req), entry: r.entryId, corrected: r.shownName !== null, hidden: r.hidden }, 'raffle name changed');
     return r;
   });
 }

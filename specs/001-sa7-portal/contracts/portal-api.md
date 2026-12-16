@@ -726,15 +726,39 @@ http://192.168.76.66/s/AWYL…/المسلسل-ح5.mkv
 - **الأخطاء:** `422 VALIDATION` لجسم لا يناسب جوائز المباراة (نتيجة ولا جائزة لها، أو فائز وحده ولا جائزة له، أو نتيجة وفائز لا يتفقان)، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 إرسالاً في الدقيقة للعنوان. ردود هذه المسارات `no-store`، ولا يُكتب التوقع ولا الكرت في سجل.
 - *(T129.6)* كل كرت في `cards` فيه `id` (رقم الفوز): الجوال يرسل أرقامها إلى `POST /api/cards/seen` حين يُظهرها.
 
+#### الكروت المجانية: القرعة — T141.1 · FR-1621 (القرار ق-11، من ق-11.112)
+
+| المسار | الطلب | الرد |
+|---|---|---|
+| `GET /api/cards/raffle` | الرأس `X-Sa7-Device` | `{ "status": "hidden" }` أو `{ "status": "active", "now": "…", "raffles": [SubRaffle…] }` |
+| `POST /api/cards/raffle/enter` | `{ "deviceId", "roundId", "name" }` | `201 { "ok": true, "created": true, "raffle" }` لأول تسجيل، و`200` لتغيير الاسم؛ أو `200 { "ok": false, "reason", "raffle" }` |
+
+```json
+{ "roundId": 7, "key": "r7", "title": "قرعة الخميس", "note": "سحب على كروت 500\nبالتوفيق",
+  "state": "open", "openAt": "2026-12-16T05:00:00Z", "closeAt": "2026-12-16T18:00:00Z",
+  "winners": 5, "perWinner": 2,
+  "entry": { "name": "أبو خالد", "enteredAt": "2026-12-16T09:00:00Z" },
+  "blocked": null, "verdict": null, "cards": [], "winnerNames": [] }
+```
+
+- `hidden`: الزر العام أو زر القرعة (`cards.raffle.enabled`) موقوف. `now` ساعة السيرفر: الجوال يعدّ تنازلياً منها لا من ساعته.
+- `raffles` *(ق-11.121)*: الجولات المفتوحة أولاً (الأقرب إغلاقاً)، ثم المنتظرة للسحب، ثم التي تبدأ خلال 7 أيام، ثم المسحوبة والملغاة. المسحوبة للجميع ما دامت أسماء فائزيها معروضة، ولمن سجّل فيها يومين؛ والملغاة لمن سجّل فيها يوماً. قرعة يومية بين جولتين تأتي بـ`roundId: null` و`key: "f<رقمها>"` و`state: "soon"` وموعد تسجيلها التالي، ما دامت فئتها تكفي الجائزة.
+- `state`: `soon` (لم يبدأ التسجيل)، `open`، `waiting` (أُغلق التسجيل وتنتظر السحب)، `drawn`، `cancelled`. `winners` و`perWinner` الجائزة: كروتها `winners × perWinner`. **لا يرسل الرد عدد المسجّلين أبداً** (قرار المالك).
+- `entry` تسجيل هذا الشخص (بقاعدة `cards.repeat_by`): الاسم الذي كتبه ومتى. `blocked` لمن يمنعه منع التكرار إلى ما بعد الإغلاق (ق-11.118): `{ "earlier": { "code" \| null, "method", "wonAt" }, "againAt" }`، و`code` بقاعدة ق-11.12.
+- بعد السحب: `verdict` لمن سجّل (`won` أو `lost`)، و`cards` كروت الفائز كلها `[{ "id", "code", "wonAt" }]` بقاعدة ق-11.12 كما في التوقع (للجهاز الذي سجّل، ولمتصفح لم يُرَ من قبل على عنوانه؛ جهاز له كروته على العنوان نفسه يرى أن العنوان فاز بلا أرقام، فتأتي `[]`)، و`id` رقم الفوز يُرسل إلى `POST /api/cards/seen` حين تُعرض؛ و`winnerNames` أسماء الفائزين كما تُعرض (تصحيح المالك أو اسم صاحبه، بلا المخفية) بترتيب سحبهم حتى `winners_visible_until` (ق-11.119).
+- **التسجيل** *(ق-11.118، ق-11.119)*: واحد للشخص في الجولة ما دام تسجيلها مفتوحاً بساعة السيرفر. `name` إجباري، من 2 إلى 40 حرفاً بعد تنظيفه (كاسم المتوقّع)، وإلا `422`؛ ولا يُكتب في السجل. إرساله ثانية يغيّر الاسم وحده. `reason`: `gone` (القرعة موقوفة، أو لا جولة بهذا الرقم)، `not_open` (لم يبدأ التسجيل)، `closed` (أُغلق، أو سُحبت، أو أُلغيت)، `repeat` (يمنعه منع التكرار، و`raffle.blocked` فيه كرته ومتى يحق له).
+- **الأخطاء:** `422 VALIDATION` لجسم خاطئ، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 تسجيلاً في الدقيقة للعنوان. الردّان `no-store`، ولا اسم ولا كرت في سجل.
+
 #### الكروت المجانية: «كروتي» ولوحة التهنئة — T129.6 · FR-1612 (القرار ق-11)
 
 | المسار | الطلب | الرد |
 |---|---|---|
-| `GET /api/cards/mine` | الرأس `X-Sa7-Device` | `{ "keepDays": 30, "items": [{ "id", "code", "method", "match", "tier", "prize", "wonAt", "seen" }] }` |
+| `GET /api/cards/mine` | الرأس `X-Sa7-Device` | `{ "keepDays": 30, "items": [{ "id", "code", "method", "match", "raffle", "tier", "prize", "wonAt", "seen" }] }` |
 | `POST /api/cards/seen` | `{ "deviceId", "ids": [1…50 رقماً] }` | `200 { "marked" }` |
 
 - `items`: كروت **هذا المعرّف وحده** (لا عنوانه، ق-11.57)، الأحدث أولاً، 50 على الأكثر، ما رُبح في آخر `keepDays` يوماً (مدة منع التكرار أو 30، أيهما أطول). متصفح بلا معرّف: لا كروت. تُرد **ولو كان الزر العام موقوفاً** (ق-11.1). `match` «الهلال × النصر» لكرت توقع، وإلا `null`. `seen`: كرت السحب يُعدّ مرئياً فوراً، وكرت التوقع حين يُعرض لصاحبه (ق-11.60).
 - *(T131.3)* `tier` جائزة كرت التوقع (`score` أو `outcome`)، وإلا `null`. *(T132)* `prize` رقم أول كروت الفائز في جائزته، نفسه لكروته كلها: به يجمعها الجوال في لوحة تهنئة واحدة (ق-11.104)؛ `null` لغير التوقع.
+- *(T141.1، ق-11.123)* `method` قد يكون `raffle`: `raffle` اسم القرعة (وإلا `null`)، و`prize` أول كروت الفائز فيها كما في التوقع، وكرتها غير مرئي حتى تُعرض لوحة التهنئة.
 - `seen` يعلّم ما يراه هذا الجوال في `items` وحده، ويتجاهل غيره؛ `marked` عدد ما عُلّم الآن.
 - **الأخطاء:** `422 VALIDATION` لجسم خاطئ، `503 MAINTENANCE`، و`429` فوق 300 قراءة أو 30 «seen» في الدقيقة للعنوان. `no-store`، ولا رقم كرت في سجل.
 
@@ -1704,6 +1728,33 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 - **`cancel`:** قبل التوزيع؛ كروت الفئة تعود. **`leftover`:** بعد التوزيع أو الإلغاء، للكروت الخاصة الباقية: إلى فئة غير مؤرشفة، أو تُحذف (فيُرفع رقمها من جديد إن شاء).
 - `match` في سجل الفائزين و«أين هذا الكرت؟»: «الهلال × النصر» لكرت مباراة، وإلا `null`. لا رقم كرت في سجل الخلفية: الجولة وعدد الكروت فقط.
 
+#### القرعة — T141.1 (ق-11.112 إلى ق-11.124)
+
+| المسار | الجسم | الرد |
+|---|---|---|
+| `GET /api/admin/cards/raffles` | — | `{ "settings": { "enabled", "winnersHours" }, "problem", "cap": { "limit", "room" } \| null, "raffles": [RaffleAdmin…], "rounds": [RaffleRound…], "alerts": { "waiting", "skipped": [{ "raffleId", "title", "day", "reason" }] } }` |
+| `POST /api/admin/cards/raffles` | `{ title, note?, repeat, draw, perWinner?, hotspot?, commit }` مع `{ poolId, winners }` أو `{ cards }`، ومع `{ openAt?, closeAt }` (مرة واحدة) أو `{ openTime, closeTime }` (يومية) | `commit: false`: `200 { "committed": false, "look", "raffle": null }`؛ `commit: true`: `201 { "committed": true, "look", "raffle" }` |
+| `PUT /api/admin/cards/raffles/{id}` | `{ title?, note?, draw?, hotspot? }`، ولليومية أيضاً `{ status?, winners?, perWinner?, poolId?, openTime?, closeTime? }` | `200` القرعة |
+| `POST /api/admin/cards/raffle-rounds/{id}/draw` | — | `200 { "result": { "roundId", "entrants", "eligible", "winners", "given", "returned", "leftover" }, "round" }` |
+| `POST /api/admin/cards/raffle-rounds/{id}/cancel` | — | `200 { "returned", "round" }` |
+| `PUT /api/admin/cards/raffle-rounds/{id}` | `{ winnersHours }` أو `{ hideWinners: true }` لجولة مسحوبة | `200` الجولة |
+| `POST /api/admin/cards/raffle-rounds/{id}/leftover` | `{ action: "move", poolId }` أو `{ action: "delete" }` | `200 { "moved", "deleted", "round" }` |
+| `GET /api/admin/cards/raffle-rounds/{id}/entries` | — | `200 { "total", "items": [{ "entryId", "name", "shownName", "hidden", "ip", "device", "deviceTag", "enteredAt", "won" }] }` (أول 2,000 بترتيب الوقت) |
+| `PUT /api/admin/cards/raffle-entries/{id}` | `{ shownName?: string \| null, hidden?: boolean }` | `200` عنصر القائمة؛ اسم خارج 2–40 ← `422`، لا تسجيل ← `404` |
+
+`RaffleAdmin`: `{ id, title, note, repeat: "once" | "daily", openTime, closeTime, draw: "auto" | "manual", winners, perWinner, pool: { id, name, available, archived } | null, hotspot, status: "active" | "stopped" | "done", skipped: { day, reason } | null, daysOfStock, next: { openAt, closeAt } | null, current: RaffleRound | null, createdAt, createdBy }`.
+
+`RaffleRound`: `{ id, raffleId, title, day, state, openAt, closeAt, winners, perWinner, pool: { id, name } | null, cards: { held, given, leftover }, entrants, eligible, closedAt, closedBy, winnersUntil, winnersList: [{ entryId, name, shownName, hidden, codes, ip, device, enteredAt }] }`.
+
+- **الفتح** *(ق-11.113، ق-11.115)*: `repeat: "once"` بـ`closeAt` (و`openAt` إن لم يكن الآن) بصيغة `"2026-12-20T21:00"` **بتوقيت اليمن**؛ الإغلاق بعد الآن وبعد البدء وخلال 60 يوماً. تُحفظ مع جولتها، وتُحجز جائزتها (`winners × perWinner`) من أقدم كروت الفئة **عند الحفظ**؛ فئة لا تكفي ← `409`. أو `cards` نص كالرفع (للمرة الواحدة فقط): عدد الجديد منها يجب أن ينقسم على `perWinner` (وإلا `422` بالعددين الأقرب)، وعدد الفائزين ناتج القسمة. `repeat: "daily"` بـ`openTime` و`closeTime` (`HH:MM` بساعة اليمن، مختلفان؛ إغلاق قبل البدء = اليوم التالي) ومن فئة دائماً: تُحفظ وحدها، وجولة اليوم تُفتح فوراً إن كان وقتها جارياً، وإلا مع الساعة.
+- **`look`:** `{ need, winners, available, pasted, cap, openAt, closeAt }`: كروت الجائزة، والمتاح في الفئة (أو `null`)، وما في الكروت الملصقة كما في الرفع (أو `null`)، وسقف يوم الإغلاق وما بقي منه (أو `null` بلا سقف)، والموعدان كما قرأهما السيرفر.
+- **السقف اليومي** *(ق-11.117)*: قرعة مرة واحدة لا يتسع لها باقي سقف يوم إغلاقها ← `409` برسالة فيها الرقمان؛ وجائزة يومية أكبر من السقف نفسه ← `409`. `cap` في الرد سقف اليوم وما بقي منه بعد المصروف والمحجوز للقرعات.
+- **التعديل** *(ق-11.122)*: الاسم والنص وطريقة السحب والهوتسبوت ما دامت القرعة لم تنتهِ (`done` ← `409`). لليومية: `status` (`stopped` لا تفتح جولة جديدة والمفتوحة تكمل، و`active` تعود)، والجائزة والفئة والوقتان **من الجولة التالية**. لقرعة المرة الواحدة هذه الحقول ← `422`.
+- **`draw`** *(ق-11.114)*: «اسحب الآن» لجولة منتظرة أو مفتوحة (ينتهي تسجيلها عنده). قبل بدء التسجيل، أو سُحبت أو أُلغيت، أو الزر العام أو زر القرعة موقوف ← `409` برسالته. `result`: كم سجّل، وكم دخل القرعة (غير الممنوعين بمنع التكرار)، وكم فاز، والكروت المصروفة، والعائدة إلى الفئة، والباقية من الكروت الخاصة.
+- **`cancel`:** قبل السحب؛ كروت الفئة تعود وحصتها من السقف تتحرر. قرعة المرة الواحدة تنتهي، واليومية تكمل في الغد. **`leftover`:** بعد السحب أو الإلغاء، للكروت الخاصة الباقية.
+- **`alerts`:** `waiting` عدد الجولات المنتظرة لسحب المالك، و`skipped` القرعات اليومية التي لم تُفتح جولتها في آخر يوم لها وسببه: `stock`، `cap`، `pool`، `waiting` (ق-11.120).
+- `raffle` و`raffleRoundId` في سجل الفائزين و«أين هذا الكرت؟»: اسم القرعة لكرتها، وإلا `null`؛ و`method=raffle` من فلاتر السجل. `raffleRoundId` في الدفعات لكروت خاصة بقرعة. لا رقم كرت ولا اسم في سجل الخلفية: أرقام الصفوف والأعداد فقط.
+
 ### 6.12 نافذة الهوتسبوت — القرار ق-12 · FR-1617 · T135.1
 
 | المسار | الجسم | الرد |
@@ -1816,3 +1867,4 @@ Nginx وحده يرفض ما عدا ذلك بـ `404`، فلا يمكن ملء �
 | `GET /api/cards/predict` و`POST /api/cards/predict` بالمباريات وجوائزها، و`draw` و`note` و`pairId` في `/api/admin/cards/rounds` وما تحتها، و`note` في `predict` | T131.2 (القرار ق-11) | FR-1614 |
 | مسار واحد و`name` في `POST /api/cards/predict`، و`mine.kind` و`mine.name` و`winnerNames`؛ و`…/rounds/{id}/predictions` و`/api/admin/cards/predictions/{id}` و`winnersHours`/`hideWinners`/`winnersUntil` | T134 (القرار ق-11) | FR-1616 |
 | `GET /api/public/hotspot-promo` (Nginx من ملف)، و`GET /api/admin/hotspot` | T135.1 (القرار ق-12) | FR-1617 |
+| `GET /api/cards/raffle`، `POST /api/cards/raffle/enter`، `/api/admin/cards/raffles` و`/api/admin/cards/raffle-rounds` و`/api/admin/cards/raffle-entries` وما تحتها، و`raffle` في `GET /api/cards/mine` وسجل الفائزين | T141.1 (القرار ق-11) | FR-1621 |

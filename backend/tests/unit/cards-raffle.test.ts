@@ -1,0 +1,1027 @@
+// T141.1 — cards/raffle.ts: the raffle, the fourth way of giving the free cards (decisions ق-11.112
+// to ق-11.124): opening one (once or daily, from a pool or with its own cards), entering, the draw
+// (by itself at the close, by the owner's button, early), cancelling, the daily rounds and the days
+// passed over, the day's cap held from the opening and freed again, the repeat rule, the names.
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { capUsed, claimCard, type Person } from '../../src/cards/claim.js';
+import { luckyState } from '../../src/cards/lucky.js';
+import { markSeen, myCards } from '../../src/cards/mine.js';
+import { shuffled } from '../../src/cards/predict.js';
+import {
+  cancelRaffleRound,
+  capRoom,
+  changeEntryName,
+  changeRaffle,
+  changeRaffleRound,
+  createRaffle,
+  dailyWindow,
+  deleteOldRaffleEntries,
+  drawRound,
+  enter,
+  raffleEntries,
+  raffleLeftover,
+  raffleLook,
+  raffleProblem,
+  rafflesAdmin,
+  raffleTick,
+  RaffleClock,
+  type EnterAnswer,
+  type RaffleAdmin,
+  type SubRaffle,
+  type TickResult,
+} from '../../src/cards/raffle.js';
+import { findCard, listBatches, listWins, overview, removeAvailable } from '../../src/cards/store.js';
+import { noBoxReason, readTreasureSettings } from '../../src/cards/treasure.js';
+import { openDatabase, type Db } from '../../src/db/db.js';
+import { nightlyCleanup } from '../../src/db/housekeeping.js';
+import { migrate } from '../../src/db/migrate.js';
+import { AppError } from '../../src/lib/errors.js';
+
+// 16 December 2026, 12:00 in Yemen
+const T = Math.floor(Date.parse('2026-12-16T09:00:00Z') / 1000);
+const HOUR = 3600;
+const DAY = 86_400;
+/** A moment of the Yemen clock on a day of December 2026. */
+const at = (day: number, hhmm: string): number => Math.floor(Date.parse(`2026-12-${String(day).padStart(2, '0')}T${hhmm}:00+03:00`) / 1000);
+const iso = (s: number) => new Date(s * 1000).toISOString().replace('.000Z', 'Z');
+const dev = (i: number) => `device${String(i).padStart(16, '0')}`;
+const who = (i: number, o: Partial<Person> = {}): Person => ({ ip: `10.9.${i}.3`, deviceId: dev(i), device: 'android', ...o });
+/** The lottery that leaves the order as it is: the earliest entry first. */
+const keep = (k: number) => k - 1;
+
+let db: Db;
+beforeEach(() => {
+  db = openDatabase(':memory:');
+  migrate(db);
+  db.raw.exec(`INSERT INTO card_pools (id, name, created_at) VALUES (1, 'عادي 200', 1), (2, 'مميز 500', 1), (3, 'قديمة', 1);
+    UPDATE card_pools SET archived = 1 WHERE id = 3;
+    INSERT INTO card_batches (id, pool_id, lines, added, duplicates, invalid, created_at) VALUES (1, 1, 10, 10, 0, 0, 1), (2, 2, 2, 2, 0, 0, 1);
+    INSERT INTO cards (code, pool_id, batch_id) VALUES ('K-01', 1, 1), ('K-02', 1, 1), ('K-03', 1, 1), ('K-04', 1, 1), ('K-05', 1, 1), ('K-06', 1, 1), ('K-07', 1, 1), ('K-08', 1, 1), ('K-09', 1, 1), ('K-10', 1, 1);
+    INSERT INTO cards (code, pool_id, batch_id) VALUES ('M-01', 2, 2), ('M-02', 2, 2);`);
+  for (const [k, v] of [['cards.enabled', true], ['cards.raffle.enabled', true], ['cards.lucky.enabled', true]] as const) set(k, v);
+});
+afterEach(() => db.close());
+
+function set(key: string, value: unknown): void {
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
+}
+const fails = (f: () => unknown): AppError => {
+  try {
+    f();
+  } catch (e) {
+    if (e instanceof AppError) return e;
+    throw e;
+  }
+  throw new Error('did not fail');
+};
+const one = <R>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as R;
+const count = (sql: string, ...args: (string | number | null)[]) => one<{ n: number }>(sql, ...args).n;
+const free = (poolId = 1) => count("SELECT COUNT(*) AS n FROM cards WHERE pool_id = ? AND status = 'available'", poolId);
+const held = (roundId: number) => count("SELECT COUNT(*) AS n FROM cards WHERE raffle_round_id = ? AND status = 'reserved'", roundId);
+const card = (code: string) => one<{ status: string; rr: number | null; pool: number | null }>('SELECT status, raffle_round_id AS rr, pool_id AS pool FROM cards WHERE code = ?', code);
+
+/** A raffle opened once from pool 1, closing today at 21:00 unless the body says otherwise. */
+const once = (body: Record<string, unknown> = {}, now = T): RaffleAdmin =>
+  createRaffle(db, { title: 'قرعة الخميس', repeat: 'once', draw: 'auto', poolId: 1, winners: 2, closeAt: '2026-12-16T21:00', commit: true, ...body }, now, 'fares').raffle as RaffleAdmin;
+/** A daily raffle from pool 1, 08:00 to 21:00. */
+const daily = (body: Record<string, unknown> = {}, now = T): RaffleAdmin =>
+  createRaffle(db, { title: 'قرعة اليوم', repeat: 'daily', draw: 'auto', poolId: 1, winners: 2, openTime: '08:00', closeTime: '21:00', commit: true, ...body }, now, 'fares').raffle as RaffleAdmin;
+const roundOf = (f: RaffleAdmin): number => (f.current as NonNullable<RaffleAdmin['current']>).id;
+const join = (p: Person, roundId: number, name = 'مشترك', now = T): EnterAnswer => enter(db, p, { roundId, name }, now);
+const seen = (p: Person, now = T): SubRaffle[] => {
+  const l = raffleLook(db, now, p);
+  if (l.status !== 'active') throw new Error('hidden');
+  return l.raffles;
+};
+const CLOSE = at(16, '21:00');
+const lucky = (p: Person, now: number) => claimCard(db, { method: 'lucky', poolId: 2, who: p, nowS: now });
+
+describe('the daily hours (ق-11.113)', () => {
+  it('from the opening to the close on the Yemen clock, every day', () => {
+    expect(dailyWindow('08:00', '21:00', at(16, '12:00'))).toEqual({ startAt: at(16, '08:00'), endAt: at(16, '21:00'), open: true });
+    expect(dailyWindow('08:00', '21:00', at(16, '08:00'))).toEqual({ startAt: at(16, '08:00'), endAt: at(16, '21:00'), open: true });
+    expect(dailyWindow('08:00', '21:00', at(16, '07:59'))).toEqual({ startAt: at(16, '08:00'), endAt: at(16, '21:00'), open: false });
+    // the close itself is closed, and the next one is tomorrow's
+    expect(dailyWindow('08:00', '21:00', at(16, '21:00'))).toEqual({ startAt: at(17, '08:00'), endAt: at(17, '21:00'), open: false });
+    expect(dailyWindow('08:00', '21:00', at(16, '23:30'))).toEqual({ startAt: at(17, '08:00'), endAt: at(17, '21:00'), open: false });
+  });
+
+  it('a close before the opening is the next day\'s: the hours run past midnight', () => {
+    expect(dailyWindow('20:00', '02:00', at(16, '21:00'))).toEqual({ startAt: at(16, '20:00'), endAt: at(17, '02:00'), open: true });
+    expect(dailyWindow('20:00', '02:00', at(17, '01:59'))).toEqual({ startAt: at(16, '20:00'), endAt: at(17, '02:00'), open: true });
+    expect(dailyWindow('20:00', '02:00', at(17, '02:00'))).toEqual({ startAt: at(17, '20:00'), endAt: at(18, '02:00'), open: false });
+    expect(dailyWindow('20:00', '02:00', at(17, '12:00'))).toEqual({ startAt: at(17, '20:00'), endAt: at(18, '02:00'), open: false });
+    // midnight is the Yemen calendar's, not UTC's
+    expect(dailyWindow('00:00', '00:30', at(17, '00:10'))).toEqual({ startAt: at(17, '00:00'), endAt: at(17, '00:30'), open: true });
+    expect(dailyWindow('23:30', '00:00', at(16, '23:45'))).toEqual({ startAt: at(16, '23:30'), endAt: at(17, '00:00'), open: true });
+  });
+});
+
+describe('opening a raffle (ق-11.113, ق-11.115)', () => {
+  it('once, from a pool: saved with its round, its prize held at once from the pool\'s oldest cards', () => {
+    const f = once({ winners: 2, perWinner: 2, note: '  سحب على كروت ٥٠٠\nبالتوفيق  ' });
+    expect(f).toMatchObject({
+      title: 'قرعة الخميس', note: 'سحب على كروت ٥٠٠\nبالتوفيق', repeat: 'once', draw: 'auto', winners: 2, perWinner: 2, hotspot: true, status: 'active',
+      openTime: null, closeTime: null, pool: { id: 1, name: 'عادي 200', available: 6, archived: false }, skipped: null, daysOfStock: null, next: null, createdBy: 'fares',
+    });
+    expect(f.current).toMatchObject({ day: '2026-12-16', state: 'open', openAt: iso(T), closeAt: iso(CLOSE), winners: 2, perWinner: 2, pool: { id: 1, name: 'عادي 200' }, cards: { held: 4, given: 0, leftover: 0 }, entrants: 0, eligible: null, closedAt: null });
+    for (const c of ['K-01', 'K-02', 'K-03', 'K-04']) expect(card(c), c).toEqual({ status: 'reserved', rr: roundOf(f), pool: 1 });
+    expect(card('K-05')).toEqual({ status: 'available', rr: null, pool: 1 });
+    expect(overview(db, T).totals).toMatchObject({ available: 8, reserved: 4 });
+  });
+
+  it('once, its registration opening later: held from the save, "soon" until its time', () => {
+    const f = once({ openAt: '2026-12-17T08:00', closeAt: '2026-12-17T21:00' });
+    expect(f.current).toMatchObject({ day: '2026-12-17', state: 'soon', openAt: iso(at(17, '08:00')), closeAt: iso(at(17, '21:00')), cards: { held: 2, given: 0, leftover: 0 } });
+    expect(free()).toBe(8);
+    expect(rafflesAdmin(db, at(17, '08:00')).rounds[0]).toMatchObject({ state: 'open' });
+  });
+
+  it('a look saves nothing and tells what the save would need', () => {
+    const r = createRaffle(db, { title: 'قرعة', repeat: 'once', draw: 'manual', poolId: 1, winners: 3, perWinner: 2, closeAt: '2026-12-16T21:00', commit: false }, T, 'fares');
+    expect(r).toEqual({ committed: false, raffle: null, look: { need: 6, winners: 3, available: 10, pasted: null, cap: null, openAt: iso(T), closeAt: iso(CLOSE) } });
+    expect(count('SELECT COUNT(*) AS n FROM raffles')).toBe(0);
+    expect(free()).toBe(10);
+    set('cards.daily_cap', 8);
+    expect(createRaffle(db, { title: 'قرعة', repeat: 'once', draw: 'auto', poolId: 1, winners: 12, closeAt: '2026-12-16T21:00', commit: false }, T, 'fares').look).toMatchObject({ need: 12, available: 10, cap: { limit: 8, room: 8 } });
+  });
+
+  it('a pool that cannot give the prize: refused, nothing saved', () => {
+    const e = fails(() => once({ winners: 6, perWinner: 2 }));
+    expect(e.code).toBe('CONFLICT');
+    expect(e.publicMessage).toBe('في «عادي 200» 10 كرت متاح فقط، والمطلوب 12.');
+    expect(count('SELECT COUNT(*) AS n FROM raffles')).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM raffle_rounds')).toBe(0);
+    expect(free()).toBe(10);
+    expect(fails(() => once({ poolId: 99 })).details).toEqual({ poolId: 'no such pool' });
+    expect(fails(() => once({ poolId: 3 })).details).toEqual({ poolId: 'archived' });
+  });
+
+  it('with its own cards: pasted for it alone, never in a pool; one winner for each perWinner cards', () => {
+    const f = createRaffle(db, { title: 'قرعة العيد', repeat: 'once', draw: 'manual', cards: 'R-1\nR-2\n\nR-3\nR-4\nK-01\nR-1', perWinner: 2, closeAt: '2026-12-16T21:00', commit: true }, T, 'fares');
+    expect(f.look).toMatchObject({ need: 4, winners: 2, available: null, pasted: { lines: 6, fresh: 4, duplicates: { inFile: 1, existing: 1, samples: ['K-01'] }, invalid: { count: 0 } } });
+    const r = (f.raffle as RaffleAdmin).current as NonNullable<RaffleAdmin['current']>;
+    expect(f.raffle).toMatchObject({ winners: 2, perWinner: 2, pool: null });
+    expect(r).toMatchObject({ pool: null, cards: { held: 4, given: 0, leftover: 0 } });
+    expect(card('R-1')).toEqual({ status: 'available', rr: r.id, pool: null });
+    expect(free()).toBe(10);
+    const batch = listBatches(db, null)[0];
+    expect(batch).toMatchObject({ pool: null, roundId: null, raffleRoundId: r.id, label: 'كروت خاصة: قرعة قرعة العيد', added: 4, duplicates: 2, createdBy: 'fares' });
+    // looked after with the raffle, not from the uploads
+    expect(fails(() => removeAvailable(db, batch?.id ?? 0)).publicMessage).toBe('هذه كروت خاصة بقرعة: تُدار من القرعة نفسها.');
+    expect(findCard(db, { code: 'R-2' })).toMatchObject({ status: 'available', pool: null, raffle: 'قرعة العيد', raffleRoundId: r.id, match: null });
+  });
+
+  it('pasted cards make whole winners: a remainder is refused at the save, counted down in a look; no new card is refused', () => {
+    const body = { title: 'قرعة', repeat: 'once', draw: 'auto', cards: 'R-1\nR-2\nR-3', perWinner: 2, closeAt: '2026-12-16T21:00' };
+    expect(createRaffle(db, { ...body, commit: false }, T, null).look).toMatchObject({ need: 3, winners: 1 });
+    const e = fails(() => createRaffle(db, { ...body, commit: true }, T, null));
+    expect(e.publicMessage).toBe('عدد الكروت الجديدة 3 لا ينقسم على 2 (الكروت لكل فائز): يلزم 2 أو 4.');
+    expect(fails(() => createRaffle(db, { ...body, cards: 'K-01\nK-02', commit: true }, T, null)).details).toEqual({ cards: 'no new card' });
+    expect(createRaffle(db, { ...body, cards: 'K-01\nK-02', commit: false }, T, null).look).toMatchObject({ need: 0, winners: 0 });
+    expect(count('SELECT COUNT(*) AS n FROM raffles')).toBe(0);
+    expect(count("SELECT COUNT(*) AS n FROM cards WHERE code LIKE 'R-%'")).toBe(0);
+  });
+
+  it('what a raffle must say', () => {
+    const body = { title: 'قرعة', repeat: 'once', draw: 'auto', poolId: 1, winners: 2, closeAt: '2026-12-16T21:00', commit: true };
+    const bad = (o: Record<string, unknown>) => fails(() => createRaffle(db, { ...body, ...o }, T, null));
+    expect(bad({ cards: 'R-1' }).details).toEqual({ body: 'the cards come from a pool (poolId, winners) or are pasted (cards)' });
+    expect(bad({ poolId: undefined, winners: undefined }).details).toEqual({ body: 'the cards come from a pool (poolId, winners) or are pasted (cards)' });
+    expect(bad({ winners: undefined }).details).toEqual({ winners: 'how many winners' });
+    expect(bad({ poolId: undefined, cards: 'R-1' }).details).toEqual({ winners: 'pasted cards: one winner for each perWinner new cards' });
+    expect(bad({ closeAt: undefined }).details).toEqual({ closeAt: 'when the registration closes' });
+    expect(bad({ closeAt: '2026-12-16 21:00' }).details).toEqual({ closeAt: 'YYYY-MM-DDTHH:MM (Yemen time)' });
+    expect(bad({ closeAt: '2026-02-30T21:00' }).details).toEqual({ closeAt: 'YYYY-MM-DDTHH:MM (Yemen time)' });
+    expect(bad({ openAt: 'now' }).details).toEqual({ openAt: 'YYYY-MM-DDTHH:MM (Yemen time)' });
+    expect(bad({ closeAt: '2026-12-16T12:00' }).publicMessage).toBe('وقت إغلاق التسجيل مضى.');
+    expect(bad({ openAt: '2026-12-16T22:00' }).publicMessage).toBe('وقت الإغلاق يجب أن يكون بعد وقت بدء التسجيل.');
+    expect(bad({ openAt: '2026-12-16T21:00' }).publicMessage).toBe('وقت الإغلاق يجب أن يكون بعد وقت بدء التسجيل.');
+    expect(bad({ closeAt: '2027-02-14T12:01' }).publicMessage).toBe('وقت الإغلاق بعيد: 60 يوماً على الأكثر من الآن.');
+    expect(createRaffle(db, { ...body, closeAt: '2027-02-14T12:00', commit: false }, T, null).committed).toBe(false);
+    expect(bad({ openTime: '08:00', closeTime: '21:00' }).details).toEqual({ openTime: 'a raffle opened once has dates (openAt, closeAt)' });
+    expect(bad({ title: '   ' }).details).toEqual({ title: '1 to 60 characters' });
+    expect(bad({ title: 'ق'.repeat(61) }).details).toEqual({ title: '1 to 60 characters' });
+    expect(bad({ note: 'ن'.repeat(301) }).details).toEqual({ note: '300 characters at most' });
+    expect(bad({ winners: 0 }).code).toBe('VALIDATION');
+    expect(bad({ perWinner: 11 }).code).toBe('VALIDATION');
+    expect(bad({ draw: 'later' }).code).toBe('VALIDATION');
+    expect(bad({ extra: 1 }).code).toBe('VALIDATION');
+    const d = { title: 'قرعة', repeat: 'daily', draw: 'auto', poolId: 1, winners: 2, openTime: '08:00', closeTime: '21:00', commit: true };
+    const badDaily = (o: Record<string, unknown>) => fails(() => createRaffle(db, { ...d, ...o }, T, null));
+    expect(badDaily({ poolId: undefined, winners: undefined, cards: 'R-1' }).details).toEqual({ cards: 'a daily raffle takes its cards from a pool' });
+    expect(badDaily({ closeTime: undefined }).details).toEqual({ openTime: 'openTime and closeTime (HH:MM, Yemen time)' });
+    expect(badDaily({ closeTime: '08:00' }).details).toEqual({ closeTime: 'not the opening time' });
+    expect(badDaily({ closeAt: '2026-12-16T21:00' }).details).toEqual({ openAt: 'a daily raffle has times (openTime, closeTime), not dates' });
+    expect(badDaily({ poolId: 3 }).details).toEqual({ poolId: 'archived' });
+    expect(badDaily({ poolId: 99 }).details).toEqual({ poolId: 'no such pool' });
+    expect(badDaily({ openTime: '8:00' }).code).toBe('VALIDATION');
+    expect(badDaily({ closeTime: '24:00' }).code).toBe('VALIDATION');
+    expect(count('SELECT COUNT(*) AS n FROM raffles')).toBe(0);
+    // a name is tidied, an empty announcement is none
+    expect(once({ title: '  قرعة   الجمعة ', note: '   ' })).toMatchObject({ title: 'قرعة الجمعة', note: null });
+  });
+
+  it('daily: saved alone; its round of today opens at once when its hours already run, otherwise with the clock', () => {
+    const f = daily();
+    expect(f).toMatchObject({ repeat: 'daily', openTime: '08:00', closeTime: '21:00', status: 'active', daysOfStock: 4, next: null, pool: { available: 8 } });
+    expect(f.current).toMatchObject({ day: '2026-12-16', state: 'open', openAt: iso(at(16, '08:00')), closeAt: iso(at(16, '21:00')), cards: { held: 2, given: 0, leftover: 0 } });
+    const g = daily({ title: 'قرعة المساء', openTime: '18:00', closeTime: '20:00' });
+    expect(g).toMatchObject({ current: null, next: { openAt: iso(at(16, '18:00')), closeAt: iso(at(16, '20:00')) }, daysOfStock: 4 });
+    expect(free()).toBe(8);
+    expect(raffleTick(db, at(16, '17:59'))).toEqual({ opened: 0, drawn: [], skipped: [] });
+    expect(raffleTick(db, at(16, '18:00'))).toEqual({ opened: 1, drawn: [], skipped: [] });
+    expect(free()).toBe(6);
+    // the second tick has nothing to do
+    expect(raffleTick(db, at(16, '18:00'))).toEqual({ opened: 0, drawn: [], skipped: [] });
+  });
+});
+
+describe('entering (ق-11.118, ق-11.119)', () => {
+  it('one entry a person a round, with a name; sent again, the name alone changes', () => {
+    const r = roundOf(once());
+    const a = join(who(1), r, '  أبو   خالد ');
+    expect(a).toMatchObject({ ok: true, created: true, raffle: { roundId: r, state: 'open', entry: { name: 'أبو خالد', enteredAt: iso(T) }, blocked: null, verdict: null, cards: [], winnerNames: [] } });
+    expect(join(who(1), r, 'خالد', T + 60)).toMatchObject({ ok: true, created: false, raffle: { entry: { name: 'خالد', enteredAt: iso(T) } } });
+    expect(count('SELECT COUNT(*) AS n FROM raffle_entries')).toBe(1);
+    expect(seen(who(1))[0]).toMatchObject({ key: `r${r}`, title: 'قرعة الخميس', winners: 2, perWinner: 1, entry: { name: 'خالد' } });
+    expect(seen(who(2))[0]).toMatchObject({ entry: null });
+    // never how many entered
+    expect(Object.keys(seen(who(1))[0] ?? {}).sort()).toEqual(['blocked', 'cards', 'closeAt', 'entry', 'key', 'note', 'openAt', 'perWinner', 'roundId', 'state', 'title', 'verdict', 'winnerNames', 'winners']);
+  });
+
+  it('the same device or the same address is one person; with "the device alone", two phones on an address are two', () => {
+    const r = roundOf(once());
+    join(who(1), r, 'الأول');
+    // another phone on the first one's address
+    expect(join(who(2, { ip: who(1).ip }), r, 'الثاني')).toMatchObject({ ok: true, created: false });
+    // the same phone on another address
+    expect(join(who(1, { ip: '10.9.77.3' }), r, 'الأول')).toMatchObject({ ok: true, created: false });
+    expect(count('SELECT COUNT(*) AS n FROM raffle_entries')).toBe(1);
+    set('cards.repeat_by', 'device');
+    expect(join(who(2, { ip: who(1).ip }), r, 'الثاني')).toMatchObject({ ok: true, created: true });
+    expect(count('SELECT COUNT(*) AS n FROM raffle_entries')).toBe(2);
+  });
+
+  it('with two entries on one address, a phone is shown its own; "held back" is said only while one can still enter', () => {
+    set('cards.repeat_by', 'device');
+    const f = once({ draw: 'manual' });
+    const r = roundOf(f);
+    join(who(1), r, 'الأول');
+    join(who(2, { ip: who(1).ip }), r, 'الثاني', T + 1);
+    set('cards.repeat_by', 'either');
+    expect(seen(who(1))[0]).toMatchObject({ entry: { name: 'الأول' } });
+    expect(seen(who(2, { ip: who(1).ip }))[0]).toMatchObject({ entry: { name: 'الثاني' } });
+    // a third phone there, with no entry of its own, is the address's first
+    expect(seen(who(3, { ip: who(1).ip }))[0]).toMatchObject({ entry: { name: 'الأول' } });
+    // somebody the rule holds back, who did not enter: told so while the registration is open, not after
+    lucky(who(5), T + 2);
+    expect(seen(who(5), T + 3)[0]).toMatchObject({ state: 'open', blocked: { earlier: { method: 'lucky' } } });
+    expect(seen(who(5), CLOSE)[0]).toMatchObject({ state: 'waiting', blocked: null });
+    drawRound(db, r, CLOSE + 1, 'fares', keep);
+    expect(seen(who(5), CLOSE + 2)[0]).toMatchObject({ state: 'drawn', blocked: null });
+  });
+
+  it('a browser that keeps no id is its address; it takes its id when it has one', () => {
+    const r = roundOf(once());
+    expect(join(who(1, { deviceId: null }), r)).toMatchObject({ ok: true, created: true });
+    expect(join(who(1, { deviceId: null }), r)).toMatchObject({ ok: true, created: false });
+    expect(join(who(1), r)).toMatchObject({ ok: true, created: false });
+    expect(one<{ device_id: string }>('SELECT device_id FROM raffle_entries').device_id).toBe(dev(1));
+  });
+
+  it('only while the registration is open by the server\'s clock, and while the raffles run', () => {
+    const f = once({ openAt: '2026-12-16T14:00' });
+    const r = roundOf(f);
+    expect(join(who(1), r, 'مشترك', at(16, '13:59'))).toMatchObject({ ok: false, reason: 'not_open', raffle: { state: 'soon', entry: null } });
+    expect(join(who(1), r, 'مشترك', at(16, '14:00'))).toMatchObject({ ok: true, created: true });
+    changeRaffle(db, f.id, { draw: 'manual' }, T);
+    expect(join(who(2), r, 'مشترك', CLOSE)).toMatchObject({ ok: false, reason: 'closed', raffle: { state: 'waiting', entry: null } });
+    expect(join(who(2), 999, 'مشترك')).toEqual({ ok: false, reason: 'gone', raffle: null });
+    set('cards.raffle.enabled', false);
+    expect(join(who(2), r, 'مشترك', at(16, '15:00'))).toEqual({ ok: false, reason: 'gone', raffle: null });
+    set('cards.raffle.enabled', true);
+    set('cards.enabled', false);
+    expect(join(who(2), r, 'مشترك', at(16, '15:00'))).toEqual({ ok: false, reason: 'gone', raffle: null });
+    expect(count('SELECT COUNT(*) AS n FROM raffle_entries')).toBe(1);
+  });
+
+  it('a name of 2 to 40 letters, cleaned', () => {
+    const r = roundOf(once());
+    expect(fails(() => join(who(1), r, 'x')).code).toBe('VALIDATION');
+    expect(fails(() => join(who(1), r, 'ا'.repeat(41))).code).toBe('VALIDATION');
+    expect(fails(() => enter(db, who(1), { roundId: r }, T)).code).toBe('VALIDATION');
+    expect(fails(() => enter(db, who(1), { roundId: r, name: 'مشترك', extra: 1 }, T)).code).toBe('VALIDATION');
+    expect(join(who(1), r, 'أبو\u202Eخالد\u200F')).toMatchObject({ ok: true, raffle: { entry: { name: 'أبو خالد' } } });
+  });
+
+  it('somebody the repeat rule holds back past the close is refused and shown their card; one it lets go before the close enters', () => {
+    set('cards.repeat_days', 3);
+    const r = roundOf(once({ closeAt: '2026-12-18T21:00' }));
+    // won the lucky hour two days ago: free again on the 17th, before the close
+    lucky(who(1), at(14, '12:00'));
+    // won an hour ago: held until the 19th, past the close
+    lucky(who(2), T - HOUR);
+    expect(join(who(1), r)).toMatchObject({ ok: true, created: true });
+    expect(seen(who(2))[0]).toMatchObject({ entry: null, blocked: { earlier: { code: 'M-02', method: 'lucky', wonAt: iso(T - HOUR) }, againAt: iso(T - HOUR + 3 * DAY) } });
+    expect(join(who(2), r)).toMatchObject({ ok: false, reason: 'repeat', raffle: { entry: null, blocked: { againAt: iso(T - HOUR + 3 * DAY) } } });
+    // another phone on the winner's address, with cards of its own, is told a card went there, not its number (ق-11.12)
+    db.raw.exec("INSERT INTO cards (code, pool_id, batch_id, status) VALUES ('M-09', 2, 2, 'won')");
+    db.prepare("INSERT INTO card_wins (card_id, method, ip, device_id, device, day, won_at) SELECT id, 'treasure', '10.9.50.3', ?, 'ios', '2026-11-01', 5 FROM cards WHERE code = 'M-09'").run(dev(3));
+    expect(seen(who(3, { ip: who(2).ip }))[0]).toMatchObject({ blocked: { earlier: { code: null, method: 'lucky' } } });
+    expect(count('SELECT COUNT(*) AS n FROM raffle_entries')).toBe(1);
+    // the rule switched off holds nobody
+    set('cards.repeat_block', false);
+    expect(join(who(2), r)).toMatchObject({ ok: true, created: true });
+  });
+
+  it('exactly at the close the rule still holds; a second later it does not', () => {
+    set('cards.repeat_days', 1);
+    const r = roundOf(once());
+    lucky(who(1), CLOSE - DAY);
+    lucky(who(2), CLOSE - DAY + 1);
+    expect(join(who(1), r)).toMatchObject({ ok: true });
+    expect(join(who(2), r)).toMatchObject({ ok: false, reason: 'repeat' });
+    // at the draw the same: the first one's day is over exactly then; a third who entered free and won a second after that is still held
+    join(who(3), r);
+    db.raw.exec("INSERT INTO cards (code, pool_id, batch_id) VALUES ('M-03', 2, 2)");
+    expect(lucky(who(3), CLOSE - DAY + 1).ok).toBe(true);
+    expect(raffleTick(db, CLOSE, keep).drawn[0]).toMatchObject({ entrants: 2, eligible: 1, winners: 1 });
+    expect(db.prepare('SELECT device_id FROM raffle_entries WHERE win_id IS NOT NULL').all()).toEqual([{ device_id: dev(1) }]);
+  });
+});
+
+describe('the draw (ق-11.114)', () => {
+  it('by itself at the close: the winners take their cards, each a row of the log; what nobody won goes back', () => {
+    const f = once({ winners: 2, perWinner: 2 });
+    const r = roundOf(f);
+    for (const i of [1, 2, 3]) join(who(i), r, `مشترك ${i}`, T + i);
+    expect(raffleTick(db, CLOSE - 1, keep)).toEqual({ opened: 0, drawn: [], skipped: [] });
+    expect(raffleTick(db, CLOSE, keep)).toEqual({ opened: 0, skipped: [], drawn: [{ roundId: r, entrants: 3, eligible: 3, winners: 2, given: 4, returned: 0, leftover: 0 }] });
+    expect(db.prepare('SELECT c.code, w.method, w.raffle_round_id AS rr, w.round_id, w.ip, w.device_id, w.day, w.won_at, w.seen_at, w.lead_id IS NOT NULL AS second FROM card_wins w JOIN cards c ON c.id = w.card_id ORDER BY w.id').all()).toEqual([
+      { code: 'K-01', method: 'raffle', rr: r, round_id: null, ip: '10.9.1.3', device_id: dev(1), day: '2026-12-16', won_at: CLOSE, seen_at: null, second: 0 },
+      { code: 'K-02', method: 'raffle', rr: r, round_id: null, ip: '10.9.1.3', device_id: dev(1), day: '2026-12-16', won_at: CLOSE, seen_at: null, second: 1 },
+      { code: 'K-03', method: 'raffle', rr: r, round_id: null, ip: '10.9.2.3', device_id: dev(2), day: '2026-12-16', won_at: CLOSE, seen_at: null, second: 0 },
+      { code: 'K-04', method: 'raffle', rr: r, round_id: null, ip: '10.9.2.3', device_id: dev(2), day: '2026-12-16', won_at: CLOSE, seen_at: null, second: 1 },
+    ]);
+    expect(one<{ a: number; b: number }>('SELECT (SELECT lead_id FROM card_wins WHERE id = 2) AS a, (SELECT lead_id FROM card_wins WHERE id = 4) AS b')).toEqual({ a: 1, b: 3 });
+    expect(db.prepare('SELECT name, win_id FROM raffle_entries ORDER BY id').all()).toEqual([{ name: 'مشترك 1', win_id: 1 }, { name: 'مشترك 2', win_id: 3 }, { name: 'مشترك 3', win_id: null }]);
+    const a = rafflesAdmin(db, CLOSE);
+    expect(a.raffles[0]).toMatchObject({ id: f.id, status: 'done', current: null });
+    expect(a.rounds[0]).toMatchObject({ id: r, state: 'drawn', cards: { held: 0, given: 4, leftover: 0 }, entrants: 3, eligible: 3, closedAt: iso(CLOSE), closedBy: null, winnersUntil: iso(CLOSE + 24 * HOUR) });
+    expect(a.rounds[0]?.winnersList).toEqual([
+      { entryId: 1, name: 'مشترك 1', shownName: null, hidden: false, codes: ['K-01', 'K-02'], ip: '10.9.1.3', device: 'android', enteredAt: iso(T + 1) },
+      { entryId: 2, name: 'مشترك 2', shownName: null, hidden: false, codes: ['K-03', 'K-04'], ip: '10.9.2.3', device: 'android', enteredAt: iso(T + 2) },
+    ]);
+    expect(free()).toBe(6);
+    // what each sees
+    expect(seen(who(1), CLOSE)[0]).toMatchObject({ state: 'drawn', verdict: 'won', cards: [{ id: 1, code: 'K-01', wonAt: iso(CLOSE) }, { id: 2, code: 'K-02', wonAt: iso(CLOSE) }], winnerNames: ['مشترك 1', 'مشترك 2'] });
+    expect(seen(who(3), CLOSE)[0]).toMatchObject({ state: 'drawn', verdict: 'lost', cards: [], winnerNames: ['مشترك 1', 'مشترك 2'] });
+    expect(seen(who(9), CLOSE)[0]).toMatchObject({ state: 'drawn', entry: null, verdict: null, cards: [], winnerNames: ['مشترك 1', 'مشترك 2'] });
+    // the rule of every card (ق-11.12): the winner's phone on another address, and a browser not seen before on its address
+    // (its data was cleared), see the cards; a phone with cards of its own on that address is told it won, not the numbers
+    expect(seen(who(1, { ip: '10.9.60.3' }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-01' }, { code: 'K-02' }] });
+    expect(seen(who(8, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-01' }, { code: 'K-02' }] });
+    expect(seen(who(1, { deviceId: null }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-01' }, { code: 'K-02' }] });
+    expect(seen(who(2, { ip: who(1).ip, deviceId: null }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-01' }, { code: 'K-02' }] });
+    expect(seen(who(2, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-03' }, { code: 'K-04' }] });
+    db.raw.exec("INSERT INTO cards (code, pool_id, batch_id, status) VALUES ('M-09', 2, 2, 'won')");
+    db.prepare("INSERT INTO card_wins (card_id, method, ip, device_id, device, day, won_at) SELECT id, 'treasure', '10.9.50.3', ?, 'ios', '2026-11-01', 5 FROM cards WHERE code = 'M-09'").run(dev(8));
+    expect(seen(who(8, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [] });
+    // the owner's page counts who entered and who the lottery took in
+    expect(rafflesAdmin(db, CLOSE).rounds[0]).toMatchObject({ entrants: 3, eligible: 3 });
+  });
+
+  it('the lottery decides, one chance a person: the order is the shuffle\'s', () => {
+    const r = roundOf(once({ winners: 2 }));
+    for (const i of [1, 2, 3, 4, 5]) join(who(i), r, `مشترك ${i}`, T + i);
+    // a fixed lottery: the same shuffle here and there
+    const fixed = (k: number) => (k * 7 + 3) % k;
+    const order = shuffled([1, 2, 3, 4, 5], fixed);
+    raffleTick(db, CLOSE, fixed);
+    const winners = (db.prepare('SELECT id FROM raffle_entries WHERE win_id IS NOT NULL ORDER BY win_id').all() as { id: number }[]).map((x) => x.id);
+    expect(winners).toEqual(order.slice(0, 2));
+    expect(order.slice(0, 2)).not.toEqual([1, 2]);
+    expect([...order].sort()).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('fewer entrants than winners: all of them win, and the rest of the prize goes back to the pool', () => {
+    const r = roundOf(once({ winners: 4, perWinner: 2 }));
+    expect(free()).toBe(2);
+    join(who(1), r);
+    expect(raffleTick(db, CLOSE, keep).drawn).toEqual([{ roundId: r, entrants: 1, eligible: 1, winners: 1, given: 2, returned: 6, leftover: 0 }]);
+    expect(free()).toBe(8);
+    expect(card('K-03')).toEqual({ status: 'available', rr: null, pool: 1 });
+    expect(card('K-01')).toEqual({ status: 'won', rr: r, pool: 1 });
+  });
+
+  it('never more winners than were announced, whatever the round holds', () => {
+    const r = roundOf(once({ winners: 2 }));
+    // a card more than the prize, held for the round by hand
+    db.prepare("UPDATE cards SET status = 'reserved', raffle_round_id = ? WHERE code = 'K-03'").run(r);
+    for (const i of [1, 2, 3]) join(who(i), r, 'مشترك', T + i);
+    expect(raffleTick(db, CLOSE, keep).drawn).toEqual([{ roundId: r, entrants: 3, eligible: 3, winners: 2, given: 2, returned: 1, leftover: 0 }]);
+    expect(card('K-03')).toEqual({ status: 'available', rr: null, pool: 1 });
+  });
+
+  it('nobody entered: drawn with no winner, everything back', () => {
+    const r = roundOf(once());
+    expect(raffleTick(db, CLOSE).drawn).toEqual([{ roundId: r, entrants: 0, eligible: 0, winners: 0, given: 0, returned: 2, leftover: 0 }]);
+    expect(free()).toBe(10);
+    expect(rafflesAdmin(db, CLOSE).rounds[0]).toMatchObject({ state: 'drawn', entrants: 0, eligible: 0, winnersList: [] });
+    // nothing to tell anybody: no winner is named
+    expect(seen(who(1), CLOSE)[0]).toMatchObject({ state: 'drawn', winnerNames: [], verdict: null });
+  });
+
+  it('by the owner\'s button: the round waits at its close, and he draws; early too, among those who entered so far', () => {
+    const f = once({ draw: 'manual' });
+    const r = roundOf(f);
+    join(who(1), r);
+    expect(raffleTick(db, CLOSE + 5, keep)).toEqual({ opened: 0, drawn: [], skipped: [] });
+    const a = rafflesAdmin(db, CLOSE + 5);
+    expect(a.rounds[0]).toMatchObject({ state: 'waiting' });
+    expect(a.alerts).toEqual({ waiting: 1, skipped: [] });
+    expect(seen(who(1), CLOSE + 5)[0]).toMatchObject({ state: 'waiting', verdict: null });
+    const d = drawRound(db, r, CLOSE + 600, 'fares', keep);
+    expect(d.result).toEqual({ roundId: r, entrants: 1, eligible: 1, winners: 1, given: 1, returned: 1, leftover: 0 });
+    expect(d.round).toMatchObject({ state: 'drawn', closedAt: iso(CLOSE + 600), closedBy: 'fares' });
+    expect(rafflesAdmin(db, CLOSE + 600).alerts.waiting).toBe(0);
+    expect(fails(() => drawRound(db, r, CLOSE + 700, 'fares')).publicMessage).toBe('سُحبت هذه القرعة من قبل.');
+    expect(fails(() => drawRound(db, 999, T, 'fares')).code).toBe('NOT_FOUND');
+
+    // early, while its registration is still open: it ends there
+    const g = roundOf(once({ title: 'قرعة ثانية' }, T + 10));
+    join(who(2), g, 'مشترك', T + 20);
+    expect(drawRound(db, g, T + 30, 'fares', keep).result).toMatchObject({ entrants: 1, winners: 1 });
+    expect(join(who(3), g, 'مشترك', T + 40)).toMatchObject({ ok: false, reason: 'closed' });
+    expect(one<{ day: string }>('SELECT day FROM card_wins WHERE raffle_round_id = ?', g).day).toBe('2026-12-16');
+  });
+
+  it('not before its registration opened, and not while the cards or the raffles are switched off', () => {
+    const r = roundOf(once({ openAt: '2026-12-16T14:00', draw: 'manual' }));
+    expect(fails(() => drawRound(db, r, at(16, '13:00'), 'fares')).publicMessage).toBe('لم يبدأ التسجيل في هذه القرعة بعد.');
+    set('cards.raffle.enabled', false);
+    expect(fails(() => drawRound(db, r, at(16, '15:00'), 'fares')).publicMessage).toBe('القرعة موقوفة من طرق التوزيع: شغّلها ثم اسحب.');
+    set('cards.raffle.enabled', true);
+    set('cards.enabled', false);
+    expect(fails(() => drawRound(db, r, at(16, '15:00'), 'fares')).publicMessage).toBe('الكروت المجانية موقوفة من الزر العام: شغّلها ثم اسحب.');
+    expect(held(r)).toBe(2);
+  });
+
+  it('switched off at the close, a round that draws by itself waits; it draws when the cards are back', () => {
+    const r = roundOf(once());
+    join(who(1), r);
+    set('cards.enabled', false);
+    expect(raffleProblem(db)).toBe('system_off');
+    expect(raffleTick(db, CLOSE + 60, keep)).toEqual({ opened: 0, drawn: [], skipped: [] });
+    expect(raffleLook(db, CLOSE + 60, who(1))).toEqual({ status: 'hidden' });
+    expect(held(r)).toBe(2);
+    set('cards.enabled', true);
+    set('cards.raffle.enabled', false);
+    expect(raffleProblem(db)).toBe('off');
+    expect(raffleTick(db, CLOSE + 90, keep).drawn).toEqual([]);
+    set('cards.raffle.enabled', true);
+    expect(raffleProblem(db)).toBeNull();
+    // a server that was down at the close: the draw when it comes back, the win on the day it happens
+    expect(raffleTick(db, at(17, '03:00'), keep).drawn).toEqual([{ roundId: r, entrants: 1, eligible: 1, winners: 1, given: 1, returned: 1, leftover: 0 }]);
+    expect(one<{ day: string; won_at: number }>('SELECT day, won_at FROM card_wins')).toEqual({ day: '2026-12-17', won_at: at(17, '03:00') });
+  });
+
+  it('a winner of another way since they entered is left out at the draw; so is a second entry of one person', () => {
+    const r = roundOf(once({ winners: 3 }));
+    for (const i of [1, 2, 3]) join(who(i), r, `مشترك ${i}`, T + i);
+    // the first wins the lucky hour before the close
+    expect(lucky(who(1), T + 100).ok).toBe(true);
+    // the second and the third became one person: two phones on one address, and the rule turned to "the device or the address"
+    set('cards.repeat_by', 'device');
+    db.prepare('UPDATE raffle_entries SET ip = ? WHERE id = 3').run(who(2).ip);
+    set('cards.repeat_by', 'either');
+    expect(raffleTick(db, CLOSE, keep).drawn).toEqual([{ roundId: r, entrants: 3, eligible: 2, winners: 1, given: 1, returned: 2, leftover: 0 }]);
+    expect(db.prepare('SELECT id FROM raffle_entries WHERE win_id IS NOT NULL').all()).toEqual([{ id: 2 }]);
+    expect(seen(who(1), CLOSE)[0]).toMatchObject({ verdict: 'lost' });
+    expect(rafflesAdmin(db, CLOSE).rounds[0]).toMatchObject({ entrants: 3, eligible: 2 });
+  });
+
+  it('two raffles drawn in one tick: who won the first is not drawn in the second', () => {
+    const a = roundOf(once({ winners: 1 }));
+    const b = roundOf(once({ title: 'قرعة ثانية', winners: 1, closeAt: '2026-12-16T21:30' }));
+    join(who(1), a);
+    join(who(1), b);
+    join(who(2), b, 'مشترك', T + 5);
+    expect(raffleTick(db, at(16, '22:00'), keep).drawn).toEqual([
+      { roundId: a, entrants: 1, eligible: 1, winners: 1, given: 1, returned: 0, leftover: 0 },
+      { roundId: b, entrants: 2, eligible: 1, winners: 1, given: 1, returned: 0, leftover: 0 },
+    ]);
+    expect(db.prepare('SELECT device_id FROM card_wins ORDER BY id').all()).toEqual([{ device_id: dev(1) }, { device_id: dev(2) }]);
+    // with the repeat rule off, the same person may win both
+    set('cards.repeat_block', false);
+    const c = roundOf(once({ title: 'قرعة ثالثة', winners: 1, closeAt: '2026-12-17T21:00' }, at(17, '09:00')));
+    join(who(1), c, 'مشترك', at(17, '10:00'));
+    expect(raffleTick(db, at(17, '21:00'), keep).drawn[0]).toMatchObject({ eligible: 1, winners: 1 });
+  });
+
+  it('its own cards nobody won wait for the owner: into a pool, or out of the database', () => {
+    const f = createRaffle(db, { title: 'قرعة العيد', repeat: 'once', draw: 'auto', cards: 'R-1\nR-2\nR-3\nR-4', perWinner: 2, closeAt: '2026-12-16T21:00', commit: true }, T, 'fares').raffle as RaffleAdmin;
+    const r = roundOf(f);
+    join(who(1), r);
+    expect(fails(() => raffleLeftover(db, r, { action: 'delete' }, T)).publicMessage).toBe('القرعة ما زالت مفتوحة: الكروت الباقية تُدار بعد السحب أو الإلغاء.');
+    expect(raffleTick(db, CLOSE, keep).drawn).toEqual([{ roundId: r, entrants: 1, eligible: 1, winners: 1, given: 2, returned: 0, leftover: 2 }]);
+    expect(rafflesAdmin(db, CLOSE).rounds[0]).toMatchObject({ cards: { held: 0, given: 2, leftover: 2 } });
+    expect(card('R-3')).toEqual({ status: 'available', rr: r, pool: null });
+    expect(fails(() => raffleLeftover(db, r, { action: 'move', poolId: 3 }, CLOSE)).details).toEqual({ poolId: 'archived' });
+    expect(fails(() => raffleLeftover(db, r, { action: 'move', poolId: 99 }, CLOSE)).details).toEqual({ poolId: 'no such pool' });
+    expect(fails(() => raffleLeftover(db, r, { action: 'burn' }, CLOSE)).code).toBe('VALIDATION');
+    const moved = raffleLeftover(db, r, { action: 'move', poolId: 2 }, CLOSE);
+    expect(moved).toMatchObject({ moved: 2, deleted: 0, round: { cards: { leftover: 0 } } });
+    expect(card('R-3')).toEqual({ status: 'available', rr: null, pool: 2 });
+    expect(card('R-1')).toEqual({ status: 'won', rr: r, pool: null });
+
+    const g = roundOf(createRaffle(db, { title: 'قرعة أخرى', repeat: 'once', draw: 'auto', cards: 'S-1\nS-2', closeAt: '2026-12-17T21:00', commit: true }, CLOSE, 'fares').raffle as RaffleAdmin);
+    cancelRaffleRound(db, g, CLOSE + 5, 'fares');
+    expect(raffleLeftover(db, g, { action: 'delete' }, CLOSE + 10)).toMatchObject({ moved: 0, deleted: 2 });
+    expect(count("SELECT COUNT(*) AS n FROM cards WHERE code LIKE 'S-%'")).toBe(0);
+  });
+});
+
+describe('cancelling (ق-11.114)', () => {
+  it('before the draw: the pool\'s cards go back, those who entered are told for a day, a raffle opened once is done', () => {
+    const f = once();
+    const r = roundOf(f);
+    join(who(1), r);
+    const c = cancelRaffleRound(db, r, T + 100, 'fares');
+    expect(c).toMatchObject({ returned: 2, round: { state: 'cancelled', closedAt: iso(T + 100), closedBy: 'fares', cards: { held: 0, given: 0, leftover: 0 }, entrants: 1, eligible: null } });
+    expect(free()).toBe(10);
+    expect(rafflesAdmin(db, T + 100).raffles[0]).toMatchObject({ id: f.id, status: 'done', current: null });
+    expect(seen(who(1), T + 200)).toMatchObject([{ state: 'cancelled', entry: { name: 'مشترك' }, verdict: null }]);
+    expect(seen(who(2), T + 200)).toEqual([]);
+    expect(seen(who(1), T + 100 + DAY)).toEqual([]);
+    expect(join(who(2), r, 'مشترك', T + 200)).toMatchObject({ ok: false, reason: 'closed' });
+    expect(raffleTick(db, CLOSE)).toEqual({ opened: 0, drawn: [], skipped: [] });
+    expect(fails(() => cancelRaffleRound(db, r, T + 300, 'fares')).publicMessage).toBe('أُلغيت هذه القرعة من قبل.');
+    expect(fails(() => drawRound(db, r, T + 300, 'fares')).publicMessage).toBe('أُلغيت هذه القرعة.');
+    expect(fails(() => changeRaffle(db, f.id, { title: 'اسم' }, T + 300)).publicMessage).toBe('انتهت هذه القرعة: لا يتغيّر فيها شيء.');
+  });
+
+  it('not after the draw; while it waits for the owner or before it opens, yes', () => {
+    const r = roundOf(once());
+    raffleTick(db, CLOSE);
+    expect(fails(() => cancelRaffleRound(db, r, CLOSE + 5, 'fares')).publicMessage).toBe('سُحبت هذه القرعة: لا تُلغى.');
+    const w = roundOf(once({ title: 'يدوية', draw: 'manual', closeAt: '2026-12-17T21:00' }, CLOSE));
+    expect(cancelRaffleRound(db, w, at(17, '22:00'), 'fares').round.state).toBe('cancelled');
+    const s = roundOf(once({ title: 'لاحقة', openAt: '2026-12-19T08:00', closeAt: '2026-12-19T21:00' }, CLOSE));
+    expect(cancelRaffleRound(db, s, CLOSE + 9, 'fares').round.state).toBe('cancelled');
+    expect(free()).toBe(10);
+  });
+
+  it('a daily raffle goes on: today\'s round cancelled does not open again today, tomorrow\'s does', () => {
+    const f = daily();
+    cancelRaffleRound(db, roundOf(f), T + 100, 'fares');
+    expect(free()).toBe(10);
+    expect(raffleTick(db, T + 200)).toEqual({ opened: 0, drawn: [], skipped: [] });
+    expect(rafflesAdmin(db, T + 200).raffles[0]).toMatchObject({ status: 'active', current: null });
+    expect(raffleTick(db, at(17, '08:00'))).toEqual({ opened: 1, drawn: [], skipped: [] });
+    expect(rafflesAdmin(db, at(17, '08:00')).raffles[0]?.current).toMatchObject({ day: '2026-12-17', state: 'open' });
+  });
+});
+
+describe('the daily raffle (ق-11.113, ق-11.120)', () => {
+  it('a round a day, at its hours: drawn at its close, the next opened the next day with its own prize', () => {
+    const f = daily();
+    const first = roundOf(f);
+    join(who(1), first);
+    expect(raffleTick(db, at(16, '21:00'), keep)).toEqual({ opened: 0, skipped: [], drawn: [{ roundId: first, entrants: 1, eligible: 1, winners: 1, given: 1, returned: 1, leftover: 0 }] });
+    expect(rafflesAdmin(db, at(16, '22:00')).raffles[0]).toMatchObject({ status: 'active', current: null, next: { openAt: iso(at(17, '08:00')), closeAt: iso(at(17, '21:00')) }, daysOfStock: 4, pool: { available: 9 } });
+    expect(raffleTick(db, at(17, '08:00'))).toEqual({ opened: 1, drawn: [], skipped: [] });
+    const second = rafflesAdmin(db, at(17, '08:00')).raffles[0]?.current;
+    expect(second).toMatchObject({ day: '2026-12-17', state: 'open', openAt: iso(at(17, '08:00')), closeAt: iso(at(17, '21:00')), cards: { held: 2, given: 0, leftover: 0 }, entrants: 0 });
+    expect(second?.id).not.toBe(first);
+    // yesterday's entry is not today's
+    expect(seen(who(1), at(17, '09:00')).find((x) => x.roundId === second?.id)).toMatchObject({ entry: null });
+  });
+
+  it('a day whose whole hours passed while nothing ran is not made up for', () => {
+    daily({ openTime: '18:00', closeTime: '20:00' });
+    expect(raffleTick(db, at(16, '20:00'))).toEqual({ opened: 0, drawn: [], skipped: [] });
+    expect(raffleTick(db, at(17, '10:00'))).toEqual({ opened: 0, drawn: [], skipped: [] });
+    expect(count('SELECT COUNT(*) AS n FROM raffle_rounds')).toBe(0);
+    expect(raffleTick(db, at(17, '19:59'))).toEqual({ opened: 1, drawn: [], skipped: [] });
+    expect(one<{ day: string; open_at: number; close_at: number }>('SELECT day, open_at, close_at FROM raffle_rounds')).toEqual({ day: '2026-12-17', open_at: at(17, '18:00'), close_at: at(17, '20:00') });
+  });
+
+  it('the hours past midnight: one round, named by the day it opens, drawn the next day', () => {
+    const f = daily({ openTime: '22:00', closeTime: '01:00' }, at(16, '23:00'));
+    expect(f.current).toMatchObject({ day: '2026-12-16', openAt: iso(at(16, '22:00')), closeAt: iso(at(17, '01:00')) });
+    join(who(1), roundOf(f), 'مشترك', at(17, '00:30'));
+    expect(raffleTick(db, at(17, '00:59'), keep).drawn).toEqual([]);
+    expect(raffleTick(db, at(17, '01:00'), keep).drawn).toHaveLength(1);
+    expect(one<{ day: string }>('SELECT day FROM card_wins').day).toBe('2026-12-17');
+    expect(raffleTick(db, at(17, '22:00')).opened).toBe(1);
+  });
+
+  it('no cards enough for the whole prize: the day is passed over and told to the owner; cards uploaded in time open it', () => {
+    const f = daily({ winners: 4, perWinner: 2, openTime: '18:00', closeTime: '21:00' });
+    db.raw.exec("UPDATE cards SET status = 'won' WHERE code IN ('K-01', 'K-02', 'K-03')");
+    expect(raffleTick(db, at(16, '18:00'))).toEqual({ opened: 0, drawn: [], skipped: [{ raffleId: f.id, day: '2026-12-16', reason: 'stock' }] });
+    // told once, not at every tick
+    expect(raffleTick(db, at(16, '18:01'))).toEqual({ opened: 0, drawn: [], skipped: [] });
+    const a = rafflesAdmin(db, at(16, '18:02'));
+    expect(a.raffles[0]).toMatchObject({ status: 'active', current: null, skipped: { day: '2026-12-16', reason: 'stock' }, daysOfStock: 0, next: null });
+    expect(a.alerts).toEqual({ waiting: 0, skipped: [{ raffleId: f.id, title: 'قرعة اليوم', day: '2026-12-16', reason: 'stock' }] });
+    expect(count('SELECT COUNT(*) AS n FROM raffle_rounds')).toBe(0);
+    expect(free()).toBe(7);
+    // nothing is promised to subscribers
+    expect(seen(who(1), at(16, '18:02'))).toEqual([]);
+    expect(seen(who(1), at(16, '22:00'))).toEqual([]);
+    db.raw.exec("INSERT INTO cards (code, pool_id, batch_id) VALUES ('K-11', 1, 1)");
+    expect(raffleTick(db, at(16, '19:00'))).toEqual({ opened: 1, drawn: [], skipped: [] });
+    const b = rafflesAdmin(db, at(16, '19:00'));
+    expect(b.raffles[0]).toMatchObject({ skipped: null, current: { day: '2026-12-16', openAt: iso(at(16, '18:00')), closeAt: iso(at(16, '21:00')), cards: { held: 8 } } });
+    expect(b.alerts.skipped).toEqual([]);
+    // nobody entered: the whole prize is back, and the next day opens with it
+    expect(raffleTick(db, at(16, '21:00')).drawn[0]).toMatchObject({ returned: 8 });
+    db.raw.exec("UPDATE cards SET status = 'won' WHERE code = 'K-11'");
+    // no cards enough again: a new day told
+    expect(raffleTick(db, at(17, '18:00')).skipped).toEqual([{ raffleId: f.id, day: '2026-12-17', reason: 'stock' }]);
+    expect(rafflesAdmin(db, at(17, '18:00')).raffles[0]).toMatchObject({ skipped: { day: '2026-12-17', reason: 'stock' } });
+  });
+
+  it('two daily raffles passed over: each is told once, whatever the other does', () => {
+    const a = daily({ title: 'الأولى', winners: 20, openTime: '18:00', closeTime: '21:00' });
+    expect(raffleTick(db, at(16, '18:00')).skipped).toEqual([{ raffleId: a.id, day: '2026-12-16', reason: 'stock' }]);
+    const b = daily({ title: 'الثانية', winners: 30, openTime: '18:00', closeTime: '21:00' }, at(16, '17:59'));
+    // the second is new, the first was told
+    expect(raffleTick(db, at(16, '18:01')).skipped).toEqual([{ raffleId: b.id, day: '2026-12-16', reason: 'stock' }]);
+    expect(raffleTick(db, at(16, '18:02')).skipped).toEqual([]);
+  });
+
+  it('its pool archived: passed over; yesterday\'s round still waiting for the owner: passed over until he draws', () => {
+    const f = daily({ draw: 'manual' });
+    const first = roundOf(f);
+    expect(raffleTick(db, at(17, '08:00')).skipped).toEqual([{ raffleId: f.id, day: '2026-12-17', reason: 'waiting' }]);
+    expect(rafflesAdmin(db, at(17, '08:01')).alerts).toEqual({ waiting: 1, skipped: [{ raffleId: f.id, title: 'قرعة اليوم', day: '2026-12-17', reason: 'waiting' }] });
+    drawRound(db, first, at(17, '09:00'), 'fares');
+    expect(raffleTick(db, at(17, '09:01'))).toEqual({ opened: 1, drawn: [], skipped: [] });
+    expect(rafflesAdmin(db, at(17, '09:01')).alerts).toEqual({ waiting: 0, skipped: [] });
+    drawRound(db, rafflesAdmin(db, at(17, '09:01')).raffles[0]?.current?.id ?? 0, at(17, '10:00'), 'fares');
+    db.raw.exec('UPDATE card_pools SET archived = 1 WHERE id = 1');
+    expect(raffleTick(db, at(18, '08:00')).skipped).toEqual([{ raffleId: f.id, day: '2026-12-18', reason: 'pool' }]);
+    db.raw.exec('UPDATE card_pools SET archived = 0 WHERE id = 1');
+    expect(raffleTick(db, at(18, '08:30')).opened).toBe(1);
+  });
+
+  it('stopped: no new round, the open one goes on to its draw; going on again, the next hours open', () => {
+    const f = daily();
+    const r = roundOf(f);
+    join(who(1), r);
+    expect(changeRaffle(db, f.id, { status: 'stopped' }, T + 10)).toMatchObject({ status: 'stopped', next: null, current: { id: r, state: 'open' } });
+    expect(raffleTick(db, at(16, '21:00'), keep).drawn).toHaveLength(1);
+    expect(raffleTick(db, at(17, '08:00'))).toEqual({ opened: 0, drawn: [], skipped: [] });
+    expect(seen(who(2), at(17, '09:00')).filter((x) => x.state !== 'drawn')).toEqual([]);
+    expect(changeRaffle(db, f.id, { status: 'active' }, at(17, '09:00'))).toMatchObject({ status: 'active' });
+    expect(raffleTick(db, at(17, '09:01')).opened).toBe(1);
+  });
+
+  it('a raffle stopped is not told as passed over; going on again, or a new prize, looks at its day afresh', () => {
+    const f = daily({ winners: 6, perWinner: 2, openTime: '18:00', closeTime: '21:00' });
+    raffleTick(db, at(16, '18:00'));
+    expect(rafflesAdmin(db, at(16, '18:01')).alerts.skipped).toHaveLength(1);
+    expect(changeRaffle(db, f.id, { status: 'stopped' }, at(16, '18:02'))).toMatchObject({ status: 'stopped', skipped: { day: '2026-12-16', reason: 'stock' } });
+    expect(rafflesAdmin(db, at(16, '18:03')).alerts.skipped).toEqual([]);
+    expect(changeRaffle(db, f.id, { title: 'اسم آخر' }, at(16, '18:04'))).toMatchObject({ skipped: { day: '2026-12-16', reason: 'stock' } });
+    expect(changeRaffle(db, f.id, { status: 'active' }, at(16, '18:05'))).toMatchObject({ status: 'active', skipped: null });
+    // still no cards enough: told again; a prize the pool can give opens it
+    expect(raffleTick(db, at(16, '18:06')).skipped).toHaveLength(1);
+    expect(changeRaffle(db, f.id, { winners: 2 }, at(16, '18:07'))).toMatchObject({ skipped: null, winners: 2 });
+    expect(raffleTick(db, at(16, '18:08')).opened).toBe(1);
+  });
+
+  it('its prize, pool and hours change from the next round; the open round keeps what it opened with', () => {
+    const f = daily();
+    const r = roundOf(f);
+    const g = changeRaffle(db, f.id, { winners: 1, perWinner: 2, poolId: 2, openTime: '10:00', closeTime: '11:00', draw: 'manual', hotspot: false, title: 'قرعة الصباح', note: 'نص جديد' }, T + 10);
+    expect(g).toMatchObject({ title: 'قرعة الصباح', note: 'نص جديد', draw: 'manual', hotspot: false, winners: 1, perWinner: 2, openTime: '10:00', closeTime: '11:00', pool: { id: 2, available: 2 }, daysOfStock: 1 });
+    expect(g.current).toMatchObject({ id: r, winners: 2, perWinner: 1, pool: { id: 1 }, closeAt: iso(at(16, '21:00')), cards: { held: 2 } });
+    // its draw is the raffle's as it is now: by the owner's button
+    expect(raffleTick(db, at(16, '21:00')).drawn).toEqual([]);
+    drawRound(db, r, at(16, '21:05'), 'fares');
+    expect(raffleTick(db, at(17, '10:00')).opened).toBe(1);
+    expect(rafflesAdmin(db, at(17, '10:00')).raffles[0]?.current).toMatchObject({ winners: 1, perWinner: 2, pool: { id: 2 }, openAt: iso(at(17, '10:00')), closeAt: iso(at(17, '11:00')), cards: { held: 2 } });
+    expect(free(2)).toBe(0);
+    expect(changeRaffle(db, f.id, { note: null }, at(17, '10:01')).note).toBeNull();
+  });
+
+  it('what may change, and what may not', () => {
+    const d = daily();
+    expect(fails(() => changeRaffle(db, d.id, { closeTime: '08:00' }, T)).details).toEqual({ closeTime: 'not the opening time' });
+    expect(fails(() => changeRaffle(db, d.id, { poolId: 3 }, T)).details).toEqual({ poolId: 'archived' });
+    expect(fails(() => changeRaffle(db, d.id, { poolId: 99 }, T)).details).toEqual({ poolId: 'no such pool' });
+    expect(fails(() => changeRaffle(db, d.id, {}, T)).code).toBe('VALIDATION');
+    expect(fails(() => changeRaffle(db, d.id, { status: 'done' }, T)).code).toBe('VALIDATION');
+    expect(fails(() => changeRaffle(db, d.id, { title: '' }, T)).details).toEqual({ title: '1 to 60 characters' });
+    expect(fails(() => changeRaffle(db, 999, { title: 'اسم' }, T)).code).toBe('NOT_FOUND');
+    set('cards.daily_cap', 5);
+    expect(fails(() => changeRaffle(db, d.id, { winners: 3, perWinner: 2 }, T)).publicMessage).toBe('جائزة القرعة 6 كرتاً، والسقف اليومي 5: صغّر الجائزة أو ارفع السقف.');
+    expect(changeRaffle(db, d.id, { winners: 5 }, T).winners).toBe(5);
+    // a raffle opened once: its name, its text, its draw, the hotspot; never its prize or its dates
+    const o = once({ title: 'مرة' });
+    expect(changeRaffle(db, o.id, { title: 'مرة واحدة', note: 'نص', draw: 'manual', hotspot: false }, T)).toMatchObject({ title: 'مرة واحدة', note: 'نص', draw: 'manual', hotspot: false });
+    const e = fails(() => changeRaffle(db, o.id, { winners: 3, status: 'stopped' }, T));
+    expect(e.publicMessage).toBe('جائزة القرعة ومواعيدها لا تتغيّر بعد فتحها: ألغها وافتح غيرها.');
+    expect(e.details).toEqual({ status: 'a daily raffle only', winners: 'a daily raffle only' });
+    expect(rafflesAdmin(db, T).raffles.find((x) => x.id === o.id)).toMatchObject({ winners: 2 });
+  });
+});
+
+describe('the day\'s cap (ق-11.117)', () => {
+  it('a raffle\'s prize is held from the cap of the day it closes, from its opening: the lucky hour cannot eat it', () => {
+    set('cards.daily_cap', 5);
+    expect(capRoom(db, T)).toEqual({ limit: 5, room: 5 });
+    const r = roundOf(once({ winners: 3 }));
+    expect(capUsed(db, T)).toBe(3);
+    expect(capRoom(db, T)).toEqual({ limit: 5, room: 2 });
+    expect(lucky(who(11), T + 1).ok).toBe(true);
+    expect(lucky(who(12), T + 2).ok).toBe(true);
+    expect(lucky(who(13), T + 3)).toMatchObject({ ok: false, reason: 'daily_cap' });
+    // the draw gives what was held, whatever the lucky hour took
+    for (const i of [1, 2, 3]) join(who(i), r, 'مشترك', T + 10 + i);
+    expect(raffleTick(db, CLOSE, keep).drawn[0]).toMatchObject({ winners: 3, given: 3 });
+    expect(capUsed(db, CLOSE)).toBe(5);
+    // the next day starts empty
+    expect(capUsed(db, at(17, '00:00'))).toBe(0);
+  });
+
+  it('cancelled, its share is free again; drawn with fewer entrants, only what it gave counts', () => {
+    set('cards.daily_cap', 4);
+    const a = roundOf(once({ winners: 4 }));
+    expect(lucky(who(11), T + 1)).toMatchObject({ ok: false, reason: 'daily_cap' });
+    cancelRaffleRound(db, a, T + 2, 'fares');
+    expect(capUsed(db, T)).toBe(0);
+    expect(lucky(who(11), T + 3).ok).toBe(true);
+    const b = roundOf(once({ title: 'ثانية', winners: 3 }, T + 4));
+    expect(capUsed(db, T)).toBe(4);
+    join(who(1), b, 'مشترك', T + 5);
+    expect(raffleTick(db, CLOSE, keep).drawn[0]).toMatchObject({ winners: 1, given: 1, returned: 2 });
+    // one of the lucky hour, one of the raffle: two of its three are free again
+    expect(capUsed(db, CLOSE)).toBe(2);
+    expect(capRoom(db, CLOSE)).toEqual({ limit: 4, room: 2 });
+  });
+
+  it('a prize is counted on the day its registration closes, not on the day it was opened', () => {
+    set('cards.daily_cap', 3);
+    once({ winners: 3, closeAt: '2026-12-17T21:00' });
+    expect(capUsed(db, T)).toBe(0);
+    expect(capUsed(db, at(17, '10:00'))).toBe(3);
+    expect(lucky(who(11), T + 1).ok).toBe(true);
+    expect(lucky(who(12), at(17, '10:00'))).toMatchObject({ ok: false, reason: 'daily_cap' });
+    // the close at midnight is the next day's
+    once({ title: 'منتصف الليل', winners: 1, closeAt: '2026-12-19T00:00' });
+    expect(capUsed(db, at(18, '23:59'))).toBe(0);
+    expect(capUsed(db, at(19, '00:00'))).toBe(1);
+  });
+
+  it('a raffle that does not fit the cap of its day is refused; a daily one that never could, too', () => {
+    set('cards.daily_cap', 5);
+    lucky(who(11), T - HOUR);
+    expect(fails(() => once({ winners: 5 })).publicMessage).toBe('الباقي من السقف اليومي ليوم السحب 4 كرتاً، وجائزة القرعة 5: صغّر الجائزة أو ارفع السقف.');
+    expect(fails(() => once({ winners: 3, perWinner: 2 })).publicMessage).toBe('جائزة القرعة 6 كرتاً، والسقف اليومي 5: صغّر الجائزة أو ارفع السقف.');
+    // tomorrow's cap is whole
+    expect(once({ winners: 5, closeAt: '2026-12-17T21:00' }).winners).toBe(5);
+    expect(fails(() => once({ title: 'ثانية', winners: 1, closeAt: '2026-12-17T20:00' })).code).toBe('CONFLICT');
+    expect(fails(() => daily({ winners: 6 })).publicMessage).toBe('جائزة القرعة 6 كرتاً، والسقف اليومي 5: صغّر الجائزة أو ارفع السقف.');
+    expect(count('SELECT COUNT(*) AS n FROM raffles')).toBe(1);
+    expect(free()).toBe(5);
+  });
+
+  it('a daily round the day\'s cap has no room for is passed over, and opens when there is room', () => {
+    set('cards.daily_cap', 3);
+    const f = daily({ winners: 3, openTime: '18:00', closeTime: '21:00' });
+    lucky(who(11), T);
+    expect(raffleTick(db, at(16, '18:00')).skipped).toEqual([{ raffleId: f.id, day: '2026-12-16', reason: 'cap' }]);
+    set('cards.daily_cap', 4);
+    expect(raffleTick(db, at(16, '18:05'))).toEqual({ opened: 1, drawn: [], skipped: [] });
+    expect(capRoom(db, at(16, '18:05'))).toEqual({ limit: 4, room: 0 });
+  });
+
+  it('the lucky hour and the watching gift see the same cap: what a raffle holds is not theirs to give', () => {
+    db.raw.exec("INSERT INTO cards (code, pool_id, batch_id) VALUES ('M-03', 2, 2), ('M-04', 2, 2), ('M-05', 2, 2), ('M-06', 2, 2)");
+    for (const [k, v] of [['cards.daily_cap', 5], ['cards.lucky.pool', 2], ['cards.lucky.start', '11:00'], ['cards.lucky.minutes', 120], ['cards.lucky.count', 6], ['cards.treasure.enabled', true], ['cards.treasure.pool', 2]] as const) set(k, v);
+    expect(luckyState(db, T, null)).toMatchObject({ status: 'open', remaining: 5 });
+    expect(noBoxReason(db, readTreasureSettings(db), who(20), T)).toBeNull();
+    const r = roundOf(once({ winners: 3 }));
+    // three of the five are the raffle's from its opening
+    expect(luckyState(db, T, null)).toMatchObject({ status: 'open', remaining: 2, endedBy: null });
+    lucky(who(11), T + 1);
+    lucky(who(12), T + 2);
+    expect(luckyState(db, T + 3, null)).toMatchObject({ status: 'ended', remaining: 0, endedBy: 'daily_cap' });
+    expect(noBoxReason(db, readTreasureSettings(db), who(20), T + 3)).toBe('daily_cap');
+    // the raffle cancelled: its three are free again for both
+    cancelRaffleRound(db, r, T + 4, 'fares');
+    expect(luckyState(db, T + 5, null)).toMatchObject({ status: 'open', remaining: 3 });
+    expect(noBoxReason(db, readTreasureSettings(db), who(20), T + 5)).toBeNull();
+  });
+
+  it('a daily round past midnight is counted on the day it closes; a cap lowered under what is held leaves no room, never less', () => {
+    set('cards.daily_cap', 2);
+    const f = daily({ openTime: '22:00', closeTime: '01:00' });
+    // the 16th is full with the lucky hour's cards; the round closes on the 17th, whose cap is whole
+    lucky(who(11), T);
+    lucky(who(12), T + 1);
+    expect(capRoom(db, at(16, '21:00'))).toEqual({ limit: 2, room: 0 });
+    expect(raffleTick(db, at(16, '22:00'))).toEqual({ opened: 1, drawn: [], skipped: [] });
+    expect(capRoom(db, at(17, '00:30'))).toEqual({ limit: 2, room: 0 });
+    set('cards.daily_cap', 1);
+    expect(capRoom(db, at(17, '00:30'))).toEqual({ limit: 1, room: 0 });
+    // held from before the cap was lowered: the draw still gives it
+    join(who(1), rafflesAdmin(db, at(16, '23:00')).raffles[0]?.current?.id ?? 0, 'مشترك', at(16, '23:00'));
+    join(who(2), rafflesAdmin(db, at(16, '23:00')).raffles[0]?.current?.id ?? 0, 'مشترك', at(16, '23:01'));
+    expect(raffleTick(db, at(17, '01:00'), keep).drawn[0]).toMatchObject({ winners: 2, given: 2 });
+    expect(f.id).toBe(1);
+  });
+
+  it('the cap counts cards: a prize of two winners with three cards each holds six', () => {
+    set('cards.daily_cap', 8);
+    once({ winners: 2, perWinner: 3 });
+    expect(capUsed(db, T)).toBe(6);
+    expect(capRoom(db, T)).toEqual({ limit: 8, room: 2 });
+    expect(fails(() => once({ title: 'ثانية', winners: 1, perWinner: 3 })).publicMessage).toBe('الباقي من السقف اليومي ليوم السحب 2 كرتاً، وجائزة القرعة 3: صغّر الجائزة أو ارفع السقف.');
+  });
+
+  it('with no cap nothing is counted against a raffle', () => {
+    expect(capRoom(db, T)).toBeNull();
+    expect(once({ winners: 10 }).winners).toBe(10);
+  });
+});
+
+describe('the repeat rule across the ways (ق-11.118)', () => {
+  it('a raffle\'s winner is refused by the lucky hour for the rule\'s days, and shown the card they have', () => {
+    const r = roundOf(once({ winners: 1 }));
+    join(who(1), r);
+    raffleTick(db, CLOSE, keep);
+    const again = lucky(who(1), CLOSE + HOUR);
+    expect(again).toMatchObject({ ok: false, reason: 'repeat', earlier: { method: 'raffle', code: 'K-01', wonAt: CLOSE }, againAt: CLOSE + 7 * DAY });
+    // and by the next raffle
+    const next = roundOf(once({ title: 'التالية', closeAt: '2026-12-18T21:00' }, CLOSE + HOUR));
+    expect(join(who(1), next, 'مشترك', CLOSE + 2 * HOUR)).toMatchObject({ ok: false, reason: 'repeat', raffle: { blocked: { earlier: { method: 'raffle', code: 'K-01' } } } });
+    expect(lucky(who(1), CLOSE + 7 * DAY - 1)).toMatchObject({ ok: false, reason: 'repeat' });
+    expect(lucky(who(1), CLOSE + 7 * DAY).ok).toBe(true);
+  });
+});
+
+describe('«كروتي», the winners\' log and "where is this card" (ق-11.123)', () => {
+  it('a raffle\'s cards wait for the congratulations panel, together under one prize, with the raffle\'s name', () => {
+    const r = roundOf(once({ winners: 1, perWinner: 2 }));
+    join(who(1), r);
+    raffleTick(db, CLOSE, keep);
+    const mine = myCards(db, who(1), CLOSE + 60);
+    expect(mine.items).toEqual([
+      { id: 2, code: 'K-02', method: 'raffle', match: null, raffle: 'قرعة الخميس', tier: null, prize: 1, wonAt: iso(CLOSE), seen: false },
+      { id: 1, code: 'K-01', method: 'raffle', match: null, raffle: 'قرعة الخميس', tier: null, prize: 1, wonAt: iso(CLOSE), seen: false },
+    ]);
+    expect(myCards(db, who(2), CLOSE + 60).items).toEqual([]);
+    expect(markSeen(db, who(1), { ids: [1, 2] }, CLOSE + 70)).toEqual({ marked: 2 });
+    expect(myCards(db, who(1), CLOSE + 80).items.map((c) => c.seen)).toEqual([true, true]);
+    // a draw's card has no prize and no raffle
+    lucky(who(5), T);
+    expect(myCards(db, who(5), T + 1).items[0]).toMatchObject({ method: 'lucky', raffle: null, prize: null, seen: true });
+  });
+
+  it('the log names the raffle, filters by it, and a card held for a raffle says so', () => {
+    const r = roundOf(once({ winners: 1 }));
+    lucky(who(5), T);
+    join(who(1), r);
+    expect(findCard(db, { code: 'K-01' })).toMatchObject({ status: 'reserved', pool: { id: 1 }, raffle: 'قرعة الخميس', raffleRoundId: r, roundId: null, match: null, win: null });
+    raffleTick(db, CLOSE, keep);
+    const wins = listWins(db, { method: 'raffle' });
+    expect(wins.total).toBe(1);
+    expect(wins.items[0]).toMatchObject({ code: 'K-01', method: 'raffle', raffle: 'قرعة الخميس', raffleRoundId: r, roundId: null, match: null, pool: { id: 1, name: 'عادي 200' }, ip: '10.9.1.3', deviceTag: dev(1).slice(0, 6) });
+    expect(listWins(db, { method: 'lucky' }).items[0]).toMatchObject({ raffle: null, raffleRoundId: null });
+    expect(listWins(db, {}).total).toBe(2);
+    expect(findCard(db, { code: 'K-01' })).toMatchObject({ status: 'won', raffle: 'قرعة الخميس', win: { method: 'raffle', raffle: 'قرعة الخميس' } });
+    expect(overview(db, CLOSE).totals).toMatchObject({ wonToday: 2, wonTotal: 2, reserved: 0 });
+  });
+});
+
+describe('the names (ق-11.119)', () => {
+  it('the owner sees who entered, corrects a name or hides it; the home page shows the winners as he left them, for his hours', () => {
+    const r = roundOf(once({ winners: 3 }));
+    for (const i of [1, 2, 3]) join(who(i), r, `مشترك ${i}`, T + i);
+    expect(raffleEntries(db, r)).toEqual({
+      total: 3,
+      items: [1, 2, 3].map((i) => ({ entryId: i, name: `مشترك ${i}`, shownName: null, hidden: false, ip: `10.9.${i}.3`, device: 'android', deviceTag: dev(i).slice(0, 6), enteredAt: iso(T + i), won: false })),
+    });
+    expect(changeEntryName(db, 1, { shownName: '  أبو   خالد ' })).toMatchObject({ entryId: 1, name: 'مشترك 1', shownName: 'أبو خالد', hidden: false });
+    expect(changeEntryName(db, 2, { hidden: true })).toMatchObject({ entryId: 2, hidden: true });
+    expect(fails(() => changeEntryName(db, 3, {})).code).toBe('VALIDATION');
+    expect(fails(() => changeEntryName(db, 3, { shownName: 'x' })).code).toBe('VALIDATION');
+    expect(fails(() => changeEntryName(db, 99, { hidden: true })).code).toBe('NOT_FOUND');
+    expect(fails(() => raffleEntries(db, 99)).code).toBe('NOT_FOUND');
+    raffleTick(db, CLOSE, keep);
+    expect(seen(who(9), CLOSE)[0]?.winnerNames).toEqual(['أبو خالد', 'مشترك 3']);
+    expect(raffleEntries(db, r).items.map((e) => e.won)).toEqual([true, true, true]);
+    // back to the person's own word, and shown again
+    changeEntryName(db, 1, { shownName: null });
+    changeEntryName(db, 2, { hidden: false });
+    expect(seen(who(9), CLOSE)[0]?.winnerNames).toEqual(['مشترك 1', 'مشترك 2', 'مشترك 3']);
+    // for the hours of the setting, from the draw
+    expect(seen(who(9), CLOSE + 24 * HOUR - 1)[0]?.winnerNames).toHaveLength(3);
+    expect(seen(who(9), CLOSE + 24 * HOUR)).toEqual([]);
+    // those who entered keep their verdict for two days, without the names
+    expect(seen(who(1), CLOSE + 24 * HOUR)[0]).toMatchObject({ verdict: 'won', winnerNames: [] });
+    expect(seen(who(1), CLOSE + 2 * DAY)).toEqual([]);
+  });
+
+  it('the owner sets a drawn round\'s hours, or hides its names now', () => {
+    set('cards.raffle.winners_hours', 2);
+    const r = roundOf(once({ winners: 1 }));
+    join(who(1), r);
+    expect(fails(() => changeRaffleRound(db, r, { winnersHours: 5 }, T)).publicMessage).toBe('أسماء الفائزين تُضبط بعد السحب.');
+    raffleTick(db, CLOSE, keep);
+    expect(rafflesAdmin(db, CLOSE).rounds[0]?.winnersUntil).toBe(iso(CLOSE + 2 * HOUR));
+    expect(changeRaffleRound(db, r, { winnersHours: 48 }, CLOSE + 60).winnersUntil).toBe(iso(CLOSE + 48 * HOUR));
+    expect(seen(who(9), CLOSE + 47 * HOUR)[0]?.winnerNames).toEqual(['مشترك']);
+    expect(changeRaffleRound(db, r, { hideWinners: true }, CLOSE + 3 * HOUR).winnersUntil).toBe(iso(CLOSE + 3 * HOUR));
+    expect(seen(who(9), CLOSE + 3 * HOUR)).toEqual([]);
+    expect(changeRaffleRound(db, r, { winnersHours: 0 }, CLOSE + 4 * HOUR).winnersUntil).toBe(iso(CLOSE));
+    expect(fails(() => changeRaffleRound(db, r, {}, CLOSE)).code).toBe('VALIDATION');
+    const gone = roundOf(once({ title: 'ملغاة', closeAt: '2026-12-17T21:00' }, CLOSE + 5 * HOUR));
+    cancelRaffleRound(db, gone, CLOSE + 5 * HOUR + 1, 'fares');
+    expect(fails(() => changeRaffleRound(db, gone, { winnersHours: 5 }, CLOSE + 6 * HOUR)).publicMessage).toBe('أسماء الفائزين تُضبط بعد السحب.');
+    expect(fails(() => changeRaffleRound(db, r, { winnersHours: 5, hideWinners: true }, CLOSE)).code).toBe('VALIDATION');
+    expect(fails(() => changeRaffleRound(db, r, { winnersHours: 721 }, CLOSE)).code).toBe('VALIDATION');
+    set('cards.raffle.winners_hours', 0);
+    const g = roundOf(once({ title: 'بلا أسماء', winners: 1, closeAt: '2026-12-18T21:00' }, at(18, '10:00')));
+    join(who(2), g, 'مشترك', at(18, '11:00'));
+    raffleTick(db, at(18, '21:00'), keep);
+    expect(seen(who(9), at(18, '21:00'))).toEqual([]);
+  });
+});
+
+describe('what a subscriber is shown (ق-11.121)', () => {
+  it('nothing while the cards or the raffles are switched off', () => {
+    once();
+    set('cards.raffle.enabled', false);
+    expect(raffleLook(db, T, who(1))).toEqual({ status: 'hidden' });
+    set('cards.raffle.enabled', true);
+    expect(raffleLook(db, T, who(1))).toMatchObject({ status: 'active', now: iso(T) });
+    expect(raffleLook(db, T, who(1))).toMatchObject({ raffles: [{ state: 'open' }] });
+  });
+
+  it('open first, then waiting, then about to open; a daily raffle between two rounds with its next hours', () => {
+    once({ title: 'مفتوحة' });
+    once({ title: 'تنتظر', draw: 'manual', closeAt: '2026-12-16T13:00' });
+    once({ title: 'قريبة', openAt: '2026-12-18T08:00', closeAt: '2026-12-18T21:00' });
+    once({ title: 'بعيدة', openAt: '2026-12-25T08:00', closeAt: '2026-12-25T21:00' });
+    daily({ title: 'يومية', openTime: '18:00', closeTime: '20:00', note: 'كل مساء' });
+    const l = seen(who(1), at(16, '14:00'));
+    expect(l.map((x) => [x.title, x.state])).toEqual([['مفتوحة', 'open'], ['تنتظر', 'waiting'], ['يومية', 'soon'], ['قريبة', 'soon']]);
+    expect(l[2]).toEqual({ roundId: null, key: expect.stringMatching(/^f\d+$/), title: 'يومية', note: 'كل مساء', state: 'soon', openAt: iso(at(16, '18:00')), closeAt: iso(at(16, '20:00')), winners: 2, perWinner: 1, entry: null, blocked: null, verdict: null, cards: [], winnerNames: [] });
+    // a week before it opens, the far one shows
+    expect(seen(who(1), at(18, '08:01')).some((x) => x.title === 'بعيدة')).toBe(true);
+    // while its hours run the daily raffle is its round
+    const open = seen(who(1), at(16, '18:30')).find((x) => x.title === 'يومية');
+    expect(open).toMatchObject({ state: 'open', roundId: expect.any(Number), key: expect.stringMatching(/^r\d+$/) });
+  });
+});
+
+describe('the clock and the nightly clean-up', () => {
+  it('RaffleClock ticks at its start and tells only when something happened; an error is told, not thrown', () => {
+    const r = roundOf(once());
+    let now = CLOSE - 5;
+    const told: TickResult[] = [];
+    const errors: unknown[] = [];
+    const clock = new RaffleClock({ db, now: () => now * 1000, everyMs: 3_600_000, lottery: keep, onTick: (t) => told.push(t), onError: (e) => errors.push(e) });
+    clock.start();
+    clock.start();
+    expect(told).toEqual([]);
+    now = CLOSE;
+    clock.tick();
+    expect(told).toEqual([{ opened: 0, skipped: [], drawn: [{ roundId: r, entrants: 0, eligible: 0, winners: 0, given: 0, returned: 2, leftover: 0 }] }]);
+    clock.tick();
+    expect(told).toHaveLength(1);
+    clock.stop();
+    clock.stop();
+    const closed = openDatabase(':memory:');
+    closed.close();
+    new RaffleClock({ db: closed, onError: (e) => errors.push(e) }).tick();
+    expect(errors).toHaveLength(1);
+    expect(() => new RaffleClock({ db: closed }).tick()).not.toThrow();
+  });
+
+  it('the entries of rounds closed 90 days ago go; the rounds and the winners\' log stay', () => {
+    const r = roundOf(once({ winners: 1 }));
+    join(who(1), r);
+    join(who(2), r, 'مشترك', T + 1);
+    raffleTick(db, CLOSE, keep);
+    const open = roundOf(once({ title: 'مفتوحة', closeAt: '2027-02-01T21:00' }, CLOSE + 1));
+    join(who(3), open, 'مشترك', CLOSE + 2);
+    expect(deleteOldRaffleEntries(db, CLOSE + 90 * DAY)).toBe(0);
+    const out = nightlyCleanup(db, (CLOSE + 90 * DAY + 1) * 1000);
+    expect(out.error).toBeNull();
+    expect(out.raffleEntries).toBe(2);
+    expect(db.prepare('SELECT round_id FROM raffle_entries').all()).toEqual([{ round_id: open }]);
+    expect(count('SELECT COUNT(*) AS n FROM raffle_rounds')).toBe(2);
+    expect(listWins(db, { method: 'raffle' }).total).toBe(1);
+    expect(rafflesAdmin(db, CLOSE + 91 * DAY).rounds.find((x) => x.id === r)).toMatchObject({ entrants: 2, eligible: 2, winnersList: [] });
+  });
+});

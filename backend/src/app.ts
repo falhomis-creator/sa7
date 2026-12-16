@@ -51,6 +51,7 @@ import { matchRoutes } from './matches/routes.js';
 import { matchAdminRoutes } from './matches/admin.js';
 import type { RunResult } from './matches/scheduler.js';
 import { cardAdminRoutes } from './cards/admin.js';
+import { RaffleClock } from './cards/raffle.js';
 import { cardRoutes } from './cards/routes.js';
 import { TreasureDesk } from './cards/treasure.js';
 import type { Running } from './cards/downloaders.js';
@@ -115,7 +116,12 @@ export interface AppDeps {
   /** T100: the match providers that fetch on this server (['football-data'] with FOOTBALL_DATA_TOKEN). Without it, manual matches only. */
   matches?: { providers: readonly string[]; refresh?: () => Promise<RunResult> };
   /** T129.4: the treasure's roll (0 <= x < 1); tests fix it. */
-  cards?: { random?: () => number; lottery?: (n: number) => number };
+  cards?: {
+    random?: () => number;
+    lottery?: (n: number) => number;
+    /** T141.1: the raffles' clock: the daily rounds open and the closed ones draw by themselves, every so many milliseconds. Without it nothing runs alone (tests of other routes); every read still does the same first. */
+    raffleEveryMs?: number;
+  };
   /**
    * T135.1 (ق-12): the file nginx serves at /api/public/hotspot-promo (<root>\data\public\hotspot-promo.json),
    * written when the app is ready, every 30 seconds and after every change under /api/admin/.
@@ -236,6 +242,20 @@ export function buildApp(d: AppDeps): FastifyInstance {
       running,
     }),
   });
+  // T141.1: the raffles open and draw with the time, whoever is or is not looking
+  if (d.cards?.raffleEveryMs !== undefined) {
+    const clock = new RaffleClock({
+      db: d.db,
+      now: d.admin?.now ?? d.stream?.now,
+      everyMs: d.cards.raffleEveryMs,
+      ...(d.cards.lottery ? { lottery: d.cards.lottery } : {}),
+      // counts and row ids only: never a card's number, never a name (ق-11.24)
+      onTick: (t) => app.log.info({ opened: t.opened, drawn: t.drawn.map((x) => ({ round: x.roundId, entrants: x.entrants, eligible: x.eligible, winners: x.winners, given: x.given, returned: x.returned })), skipped: t.skipped }, 'raffle clock'),
+      onError: (e) => app.log.warn({ err: e instanceof Error ? e.message : String(e) }, 'raffle clock failed'),
+    });
+    app.addHook('onReady', async () => clock.start());
+    app.addHook('onClose', async () => clock.stop());
+  }
   // T135.1 (ق-12): «نافذة الهوتسبوت»: the public file, rewritten after any change the owner saves
   const promo = d.hotspot ? new HotspotPromo({ db: d.db, file: d.hotspot.file, now: d.admin?.now ?? d.stream?.now, everyMs: d.hotspot.everyMs, log: (m) => app.log.warn(m) }) : undefined;
   if (promo) {

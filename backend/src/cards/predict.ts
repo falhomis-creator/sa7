@@ -105,7 +105,7 @@ export function cleanName(raw: string): string {
     .trim();
 }
 const nameOk = (name: string): boolean => [...name].length >= NAME_MIN && [...name].length <= NAME_MAX;
-const nameSchema = z
+export const nameSchema = z
   .string()
   .max(NAME_MAX * 8)
   .transform(cleanName)
@@ -708,7 +708,7 @@ export interface PastedLook {
   invalid: { count: number; samples: { line: number; text: string }[] };
 }
 
-function looked(db: Db, text: string): { look: PastedLook; fresh: string[] } {
+export function looked(db: Db, text: string): { look: PastedLook; fresh: string[] } {
   const p = parseCodes(text);
   if (p.lines === 0) throw new AppError('VALIDATION', { details: { cards: 'no card: one card on each line' } });
   if (p.codes.length > UPLOAD_MAX_CARDS) throw new AppError('VALIDATION', { details: { cards: `${UPLOAD_MAX_CARDS} cards at most` } });
@@ -736,7 +736,7 @@ function addOwn(db: Db, r: Pick<RoundRow, 'id' | 'home' | 'away'>, fresh: string
  * `pasted`: new cards being pasted (the owner may paste another count); otherwise the match's own
  * cards, when the cards each winner takes change.
  */
-function wholeWinners(cards: number, per: number, pasted = true): number {
+export function wholeWinners(cards: number, per: number, pasted = true): number {
   if (cards % per === 0) return cards / per;
   const below = cards - (cards % per);
   const fits = below > 0 ? `${below} أو ${below + per}` : `${per}`;
@@ -755,7 +755,7 @@ const reserve = (db: Db, roundId: number, poolId: number, count: number): number
       .run(roundId, poolId, count).changes,
   );
 
-function usablePool(db: Db, poolId: number, need: number): { name: string } {
+export function usablePool(db: Db, poolId: number, need: number): { name: string } {
   const p = db.prepare("SELECT name, archived, (SELECT COUNT(*) FROM cards c WHERE c.pool_id = p.id AND c.status = 'available') AS available FROM card_pools p WHERE id = ?").get(poolId) as
     | { name: string; archived: number; available: number }
     | undefined;

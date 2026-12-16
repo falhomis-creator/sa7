@@ -43,7 +43,7 @@ beforeEach(() => {
   for (const [k, v] of [['cards.enabled', true], ['cards.lucky.enabled', true], ['cards.lucky.pool', 1], ['cards.lucky.count', 3]] as const) set(k, v);
   const stream = new Writable({ write: (chunk: Buffer, _enc, done) => ((logged += chunk.toString()), done()) });
   activity = new Activity({ now: () => clock });
-  app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock }, stream: { now: () => clock, policy: () => policy }, cards: { random: () => dice }, activity, logger: { level: 'debug', stream } });
+  app = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock }, stream: { now: () => clock, policy: () => policy }, cards: { random: () => dice, lottery: (k) => k - 1 }, activity, logger: { level: 'debug', stream } });
 });
 afterEach(async () => {
   await app.close();
@@ -340,7 +340,7 @@ describe('«كروتي» and seen', () => {
     const r = await mine('10.9.77.3', dev(1));
     expect(r.statusCode).toBe(200);
     expect(r.headers['cache-control']).toBe('no-store');
-    expect(r.json()).toEqual({ keepDays: 30, items: [{ id: 1, code: 'SECRET-01', method: 'lucky', match: null, tier: null, prize: null, wonAt: '2026-12-07T18:00:30Z', seen: true }] });
+    expect(r.json()).toEqual({ keepDays: 30, items: [{ id: 1, code: 'SECRET-01', method: 'lucky', match: null, raffle: null, tier: null, prize: null, wonAt: '2026-12-07T18:00:30Z', seen: true }] });
     expect((await mine('10.9.78.3', dev(2))).json().items).toEqual([]);
     // an id in another shape is no id: no cards, not the address's (ق-11.57)
     expect((await mine('10.9.1.3', 'not an id')).json().items).toEqual([]);
@@ -363,5 +363,148 @@ describe('«كروتي» and seen', () => {
     for (let i = 0; i < 28; i++) expect((await seen('10.9.1.3', { deviceId: dev(1), ids: [1] })).statusCode).toBe(200);
     const over = await seen('10.9.1.3', { deviceId: dev(1), ids: [1] });
     expect([over.statusCode, over.headers['retry-after']]).toEqual([429, '60']);
+  });
+});
+
+describe('the raffle (T141.1): the subscriber\'s routes and the owner\'s, through the app', () => {
+  // the clock of these tests: 7 December, 21:00:30 in Yemen
+  const lookR = (ip: string, device?: string) => app.inject({ method: 'GET', url: '/api/cards/raffle', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ANDROID, ...(device === undefined ? {} : { 'x-sa7-device': device }) } });
+  const enterR = (ip: string, body: unknown) => app.inject({ method: 'POST', url: '/api/cards/raffle/enter', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': ip, 'user-agent': ANDROID }, payload: body as object });
+  let cookie = '';
+  const owner = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) =>
+    app.inject({ method, url, remoteAddress: '127.0.0.1', headers: { cookie, 'x-sa7-admin': '1' }, ...(payload === undefined ? {} : { payload: payload as object }) });
+  const open = { title: 'قرعة الخميس', note: 'بالتوفيق', repeat: 'once', draw: 'manual', poolId: 1, winners: 1, perWinner: 2, closeAt: '2026-12-08T21:00' };
+  beforeEach(async () => {
+    set('cards.raffle.enabled', true);
+    const login = await app.inject({ method: 'POST', url: '/api/admin/login', remoteAddress: '127.0.0.1', headers: { 'x-sa7-admin': '1' }, payload: { username: 'fares', password: PW } });
+    cookie = String(login.headers['set-cookie']).split(';')[0] as string;
+  });
+
+  it('opened by the owner, entered by a phone, drawn by his button: the cards to their winner alone; no card number and no name in the log', async () => {
+    const empty = await lookR('10.9.1.3', dev(1));
+    expect([empty.statusCode, empty.headers['cache-control'], empty.json()]).toEqual([200, 'no-store', { status: 'active', now: '2026-12-07T18:00:30Z', raffles: [] }]);
+
+    const looked = await owner('POST', '/api/admin/cards/raffles', { ...open, commit: false });
+    expect([looked.statusCode, looked.json()]).toMatchObject([200, { committed: false, raffle: null, look: { need: 2, winners: 1, available: 5, cap: null, closeAt: '2026-12-08T18:00:00Z' } }]);
+    const saved = await owner('POST', '/api/admin/cards/raffles', { ...open, commit: true });
+    expect(saved.statusCode).toBe(201);
+    expect(saved.json()).toMatchObject({ committed: true, raffle: { id: 1, title: 'قرعة الخميس', repeat: 'once', draw: 'manual', createdBy: 'fares', current: { id: 1, state: 'open', cards: { held: 2 } } } });
+
+    expect((await lookR('10.9.1.3', dev(1))).json().raffles).toMatchObject([{ roundId: 1, title: 'قرعة الخميس', note: 'بالتوفيق', state: 'open', closeAt: '2026-12-08T18:00:00Z', winners: 1, perWinner: 2, entry: null }]);
+    for (const bad of [{ deviceId: dev(1), roundId: 1 }, { deviceId: 'x', roundId: 1, name: 'أبو خالد' }, { deviceId: dev(1), roundId: 'one', name: 'أبو خالد' }, { deviceId: dev(1), roundId: 1, name: 'أبو خالد', more: 1 }, ['أبو خالد']])
+      expect((await enterR('10.9.1.3', bad)).statusCode, JSON.stringify(bad)).toBe(422);
+    const first = await enterR('10.9.1.3', { deviceId: dev(1), roundId: 1, name: 'أبو خالد' });
+    expect([first.statusCode, first.headers['cache-control'], first.json()]).toMatchObject([201, 'no-store', { ok: true, created: true, raffle: { entry: { name: 'أبو خالد' } } }]);
+    const again = await enterR('10.9.1.3', { deviceId: dev(1), roundId: 1, name: 'خالد اليمني' });
+    expect([again.statusCode, again.json()]).toMatchObject([200, { ok: true, created: false, raffle: { entry: { name: 'خالد اليمني' } } }]);
+    // no id: the address; a round that is not there
+    expect((await enterR('10.9.2.3', { roundId: 1, name: 'سالم' })).statusCode).toBe(201);
+    expect((await enterR('10.9.3.3', { deviceId: dev(3), roundId: 99, name: 'سالم' })).json()).toEqual({ ok: false, reason: 'gone', raffle: null });
+    // the phone that entered sees its entry by the id in X-Sa7-Device
+    expect((await lookR('10.9.77.3', dev(1))).json().raffles[0]).toMatchObject({ entry: { name: 'خالد اليمني' } });
+    expect((await lookR('10.9.78.3', dev(8))).json().raffles[0]).toMatchObject({ entry: null });
+
+    // the owner alone sees how many entered, and their names
+    const admin = (await owner('GET', '/api/admin/cards/raffles')).json();
+    expect(admin).toMatchObject({ settings: { enabled: true, winnersHours: 24 }, problem: null, cap: null, rounds: [{ id: 1, entrants: 2, state: 'open' }], alerts: { waiting: 0, skipped: [] } });
+    expect((await owner('GET', '/api/admin/cards/raffle-rounds/1/entries')).json()).toMatchObject({ total: 2, items: [{ entryId: 1, name: 'خالد اليمني', ip: '10.9.1.3', deviceTag: 'device', won: false }, { entryId: 2, name: 'سالم', deviceTag: null }] });
+    expect((await owner('PUT', '/api/admin/cards/raffle-entries/1', { shownName: 'خالد' })).json()).toMatchObject({ entryId: 1, name: 'خالد اليمني', shownName: 'خالد', hidden: false });
+    expect((await owner('PUT', '/api/admin/cards/raffles/1', { note: 'نص جديد' })).json()).toMatchObject({ id: 1, note: 'نص جديد' });
+
+    // «اسحب الآن», early: the lottery of the test takes the first who entered
+    const drawn = await owner('POST', '/api/admin/cards/raffle-rounds/1/draw');
+    expect([drawn.statusCode, drawn.json()]).toMatchObject([200, { result: { roundId: 1, entrants: 2, eligible: 2, winners: 1, given: 2, returned: 0, leftover: 0 }, round: { state: 'drawn', closedBy: 'fares', winnersList: [{ entryId: 1, shownName: 'خالد', codes: ['SECRET-01', 'SECRET-02'] }] } }]);
+    expect((await owner('POST', '/api/admin/cards/raffle-rounds/1/draw')).statusCode).toBe(409);
+    expect((await owner('POST', '/api/admin/cards/raffle-rounds/1/cancel')).statusCode).toBe(409);
+    expect((await owner('PUT', '/api/admin/cards/raffle-rounds/1', { winnersHours: 2 })).json()).toMatchObject({ winnersUntil: '2026-12-07T20:00:30Z' });
+    expect((await owner('POST', '/api/admin/cards/raffle-rounds/1/leftover', { action: 'delete' })).json()).toMatchObject({ moved: 0, deleted: 0 });
+
+    // the winner's phone: its verdict and its cards; the other one: lost, and the winner's name as the owner left it
+    expect((await lookR('10.9.1.3', dev(1))).json().raffles[0]).toMatchObject({ state: 'drawn', verdict: 'won', cards: [{ id: 1, code: 'SECRET-01' }, { id: 2, code: 'SECRET-02' }], winnerNames: ['خالد'] });
+    expect((await lookR('10.9.2.3')).json().raffles[0]).toMatchObject({ state: 'drawn', verdict: 'lost', cards: [], winnerNames: ['خالد'] });
+    const mine = await app.inject({ method: 'GET', url: '/api/cards/mine', remoteAddress: '127.0.0.1', headers: { 'x-real-ip': '10.9.1.3', 'user-agent': ANDROID, 'x-sa7-device': dev(1) } });
+    expect(mine.json().items).toMatchObject([{ id: 2, code: 'SECRET-02', method: 'raffle', raffle: 'قرعة الخميس', prize: 1, seen: false }, { id: 1, code: 'SECRET-01', method: 'raffle', raffle: 'قرعة الخميس', prize: 1, seen: false }]);
+    expect((await owner('GET', '/api/admin/cards/wins?method=raffle')).json()).toMatchObject({ total: 2, items: [{ code: 'SECRET-02', raffle: 'قرعة الخميس', raffleRoundId: 1 }, { code: 'SECRET-01' }] });
+
+    // what was written: who did what, with row ids and counts; never a card's number, never a name
+    for (const line of ['raffle opened', 'raffle entered', 'raffle name changed', 'raffle changed', 'raffle drawn', 'raffle winners shown until', 'raffle leftover cards']) expect(logged, line).toContain(line);
+    for (const secret of ['SECRET-0', 'خالد', 'سالم']) expect(logged, secret).not.toContain(secret);
+    expect(logged).not.toContain(dev(1));
+  });
+
+  it('a daily raffle; cancelling; ids that are not numbers; bodies that do not fit', async () => {
+    const daily = await owner('POST', '/api/admin/cards/raffles', { title: 'قرعة الليل', repeat: 'daily', draw: 'auto', poolId: 1, winners: 2, openTime: '20:00', closeTime: '23:00', commit: true });
+    expect([daily.statusCode, daily.json().raffle]).toMatchObject([201, { repeat: 'daily', status: 'active', daysOfStock: 1, current: { day: '2026-12-07', state: 'open', openAt: '2026-12-07T17:00:00Z', closeAt: '2026-12-07T20:00:00Z' } }]);
+    expect((await owner('PUT', '/api/admin/cards/raffles/1', { status: 'stopped' })).json()).toMatchObject({ status: 'stopped' });
+    const cancelled = await owner('POST', '/api/admin/cards/raffle-rounds/1/cancel');
+    expect([cancelled.statusCode, cancelled.json()]).toMatchObject([200, { returned: 2, round: { state: 'cancelled', closedBy: 'fares' } }]);
+    expect(logged).toContain('raffle cancelled');
+    for (const [method, url, body] of [
+      ['PUT', '/api/admin/cards/raffles/abc', { title: 'اسم' }],
+      ['PUT', '/api/admin/cards/raffles/99', { title: 'اسم' }],
+      ['POST', '/api/admin/cards/raffle-rounds/abc/draw', undefined],
+      ['POST', '/api/admin/cards/raffle-rounds/99/cancel', undefined],
+      ['GET', '/api/admin/cards/raffle-rounds/1x/entries', undefined],
+      ['PUT', '/api/admin/cards/raffle-entries/abc', { hidden: true }],
+    ] as const)
+      expect((await owner(method, url, body)).statusCode, url).toBe(404);
+    expect((await owner('POST', '/api/admin/cards/raffles', { title: 'قرعة', repeat: 'once', draw: 'auto', poolId: 1, winners: 9, closeAt: '2026-12-08T21:00', commit: true })).statusCode).toBe(409);
+    for (const [method, url, body] of [
+      ['POST', '/api/admin/cards/raffles', { title: 'قرعة', repeat: 'once', draw: 'auto', poolId: 1, winners: 1, commit: true }],
+      ['POST', '/api/admin/cards/raffles', { title: 'قرعة', repeat: 'weekly', draw: 'auto', poolId: 1, winners: 1, closeAt: '2026-12-08T21:00', commit: true }],
+      ['PUT', '/api/admin/cards/raffles/1', {}],
+      ['PUT', '/api/admin/cards/raffle-rounds/1', { winnersHours: -1 }],
+      ['POST', '/api/admin/cards/raffle-rounds/1/leftover', { action: 'burn' }],
+    ] as const)
+      expect((await owner(method, url, body)).statusCode, url).toBe(422);
+  });
+
+  it('the owner\'s routes are his alone: no session, no entry; a change needs the header', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/admin/cards/raffles', remoteAddress: '127.0.0.1' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/admin/cards/raffles', remoteAddress: '127.0.0.1', headers: { cookie }, payload: { ...open, commit: true } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/api/admin/cards/raffles', remoteAddress: '10.9.1.3', headers: { cookie } })).statusCode).toBe(403);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM raffles').get()).toEqual({ n: 0 });
+  });
+
+  it('hidden while the raffles are off; 503 in maintenance; 30 entries a minute for an address', async () => {
+    await owner('POST', '/api/admin/cards/raffles', { ...open, commit: true });
+    set('cards.raffle.enabled', false);
+    expect((await lookR('10.9.1.3', dev(1))).json()).toEqual({ status: 'hidden' });
+    expect((await enterR('10.9.1.3', { deviceId: dev(1), roundId: 1, name: 'أبو خالد' })).json()).toEqual({ ok: false, reason: 'gone', raffle: null });
+    set('cards.raffle.enabled', true);
+    policy.maintenance = true;
+    expect((await lookR('10.9.1.3', dev(1))).statusCode).toBe(503);
+    expect((await enterR('10.9.1.3', { deviceId: dev(1), roundId: 1, name: 'أبو خالد' })).statusCode).toBe(503);
+    policy.maintenance = false;
+    // on 10.9.1.3: the one refused as hidden and the one refused for maintenance counted: 28 more
+    for (let i = 0; i < 28; i++) expect((await enterR('10.9.1.3', { deviceId: dev(1), roundId: 1, name: 'أبو خالد' })).statusCode).toBeLessThan(300);
+    const over = await enterR('10.9.1.3', { deviceId: dev(1), roundId: 1, name: 'أبو خالد' });
+    expect([over.statusCode, over.headers['retry-after']]).toEqual([429, '60']);
+    expect((await enterR('10.9.2.3', { deviceId: dev(2), roundId: 1, name: 'سالم' })).statusCode).toBe(201);
+  });
+
+  it('the clock of the app draws a round that closed, by itself, and says so without a card or a name', async () => {
+    await owner('POST', '/api/admin/cards/raffles', { ...open, draw: 'auto', commit: true });
+    await enterR('10.9.1.3', { deviceId: dev(1), roundId: 1, name: 'أبو خالد' });
+    await enterR('10.9.2.3', { deviceId: dev(2), roundId: 1, name: 'سالم' });
+    // the day after, past the close: an app with its clock on, as the server starts it
+    clock = Date.parse('2026-12-08T18:00:05Z');
+    let out = '';
+    let asked = 0;
+    const stream = new Writable({ write: (chunk: Buffer, _enc, done) => ((out += chunk.toString()), done()) });
+    const other = buildApp({ db, build: 'test', jellyfinUp: async () => true, nas: async () => 'ok', syncRunning: () => false, admin: { now: () => clock }, stream: { now: () => clock, policy: () => policy }, cards: { lottery: (k) => (asked++, k - 1), raffleEveryMs: 3_600_000 }, activity, logger: { level: 'debug', stream } });
+    try {
+      await other.ready();
+      expect(db.prepare('SELECT status, closed_by, entrants FROM raffle_rounds').get()).toEqual({ status: 'drawn', closed_by: null, entrants: 2 });
+      // the app's own lottery drew it: the first who entered, by the lottery of this test
+      expect(asked).toBe(1);
+      expect(db.prepare('SELECT device_id FROM raffle_entries WHERE win_id IS NOT NULL').all()).toEqual([{ device_id: dev(1) }]);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM card_wins WHERE method = 'raffle'").get()).toEqual({ n: 2 });
+      expect(out).toContain('raffle clock');
+      expect(out).toContain('"winners":1');
+      for (const secret of ['SECRET-0', 'خالد', 'سالم']) expect(out).not.toContain(secret);
+    } finally {
+      await other.close();
+    }
   });
 });

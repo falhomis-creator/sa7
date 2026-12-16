@@ -219,7 +219,7 @@ describe('an upload', () => {
     expect(r.status).toBe(201);
     expect(r.body).toMatchObject({ committed: true, lines: 5, fresh: 3, duplicates: { inFile: 1, existing: 0, samples: [] }, invalid: { count: 1 } });
     expect(r.body.batch).toEqual({
-      id: 1, pool: { id: a, name: 'عادي 200' }, roundId: null, label: 'كرت 200 ريال', fileName: 'cards-dec.txt', lines: 5, added: 3, duplicates: 1, invalid: 1,
+      id: 1, pool: { id: a, name: 'عادي 200' }, roundId: null, raffleRoundId: null, label: 'كرت 200 ريال', fileName: 'cards-dec.txt', lines: 5, added: 3, duplicates: 1, invalid: 1,
       createdAt: S, createdBy: 'fares', available: 3, reserved: 0, won: 0, removed: 0,
     });
     expect(db.prepare('SELECT code, pool_id, round_id, batch_id, status FROM cards ORDER BY id').all()).toEqual([
@@ -393,10 +393,10 @@ describe('the winners', () => {
     const r = (await call('GET', '/api/admin/cards/wins')).body;
     expect([r.total, r.offset, r.limit]).toEqual([4, 0, 50]);
     expect(r.items).toEqual([
-      { id: 3, code: 'A1002', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, ip: '10.9.3.3', device: 'ios', deviceTag: null, wonAt: S },
-      { id: 4, code: 'M7001', pool: null, method: 'prediction', roundId: 7, match: 'الهلال × النصر', ip: '10.9.2.3', device: 'android', deviceTag: 'device', wonAt: S - 30 },
-      { id: 2, code: 'B2001', pool: { id: b, name: 'مميز 500' }, method: 'treasure', roundId: null, match: null, ip: '10.9.2.3', device: 'android', deviceTag: 'device', wonAt: S - 60 },
-      { id: 1, code: 'A1001', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, ip: '10.9.1.3', device: 'android', deviceTag: 'device', wonAt: S - 86_400 },
+      { id: 3, code: 'A1002', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, raffle: null, raffleRoundId: null, ip: '10.9.3.3', device: 'ios', deviceTag: null, wonAt: S },
+      { id: 4, code: 'M7001', pool: null, method: 'prediction', roundId: 7, match: 'الهلال × النصر', raffle: null, raffleRoundId: null, ip: '10.9.2.3', device: 'android', deviceTag: 'device', wonAt: S - 30 },
+      { id: 2, code: 'B2001', pool: { id: b, name: 'مميز 500' }, method: 'treasure', roundId: null, match: null, raffle: null, raffleRoundId: null, ip: '10.9.2.3', device: 'android', deviceTag: 'device', wonAt: S - 60 },
+      { id: 1, code: 'A1001', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, raffle: null, raffleRoundId: null, ip: '10.9.1.3', device: 'android', deviceTag: 'device', wonAt: S - 86_400 },
     ]);
   });
 
@@ -420,7 +420,7 @@ describe('the winners', () => {
 
   it('a filter that is not one is refused, and so is a card number in the address', async () => {
     await winners();
-    for (const q of ['day=7-12-2026', 'day=today', 'method=raffle', 'pool=abc', 'ip=10.9.2.3%20OR%201', 'ip=x', 'offset=-1', 'offset=1.5', 'limit=0', 'limit=abc', 'code=A1001', 'q=A1001']) {
+    for (const q of ['day=7-12-2026', 'day=today', 'method=gift', 'pool=abc', 'ip=10.9.2.3%20OR%201', 'ip=x', 'offset=-1', 'offset=1.5', 'limit=0', 'limit=abc', 'code=A1001', 'q=A1001']) {
       expect((await call('GET', `/api/admin/cards/wins?${q}`)).status, q).toBe(422);
     }
   });
@@ -429,8 +429,8 @@ describe('the winners', () => {
     const { a } = await winners();
     const find = (code: unknown) => call('POST', '/api/admin/cards/find', { code });
     expect((await find(' A1001 ')).body).toEqual({
-      code: 'A1001', status: 'won', pool: { id: a, name: 'عادي 200' }, roundId: null, match: null, batch: { id: 1, label: null, fileName: null, createdAt: S },
-      win: { id: 1, code: 'A1001', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, ip: '10.9.1.3', device: 'android', deviceTag: 'device', wonAt: S - 86_400 },
+      code: 'A1001', status: 'won', pool: { id: a, name: 'عادي 200' }, roundId: null, match: null, raffle: null, raffleRoundId: null, batch: { id: 1, label: null, fileName: null, createdAt: S },
+      win: { id: 1, code: 'A1001', pool: { id: a, name: 'عادي 200' }, method: 'lucky', roundId: null, match: null, raffle: null, raffleRoundId: null, ip: '10.9.1.3', device: 'android', deviceTag: 'device', wonAt: S - 86_400 },
     });
     expect((await find('A1003')).body).toMatchObject({ code: 'A1003', status: 'available', win: null });
     expect((await find('M7001')).body).toMatchObject({ status: 'won', pool: null, roundId: 7, win: { method: 'prediction' } });

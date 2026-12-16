@@ -12,9 +12,9 @@
 // opening or after the end is refused here whatever the phone shows.
 
 import type { Db } from '../db/db.js';
-import { yemenDay, yemenDayRange } from '../matches/time.js';
+import { yemenDayRange } from '../matches/time.js';
 import { isClockTime, isIntIn, readSetting } from '../settings/read.js';
-import { claimCard, earlierDraw, shownAgain, type Person, type Refusal, type WinMethod } from './claim.js';
+import { capUsed, claimCard, earlierDraw, shownAgain, type Person, type Refusal, type WinMethod } from './claim.js';
 import { offerProblem, poolView, type OfferProblem } from './offer.js';
 import { readCardSettings } from './settings.js';
 
@@ -122,7 +122,7 @@ function stock(db: Db, l: LuckySettings, given: number, nowS: number): { remaini
   const hour = Math.max(0, l.count - given);
   const pool = n(db, "SELECT COUNT(*) AS n FROM cards WHERE pool_id = ? AND status = 'available'", l.poolId ?? 0);
   const cap = readCardSettings(db).dailyCap;
-  const capLeft = cap > 0 ? Math.max(0, cap - n(db, "SELECT COUNT(*) AS n FROM card_wins WHERE day = ? AND method IN ('lucky', 'treasure')", yemenDay(nowS))) : Infinity;
+  const capLeft = cap > 0 ? Math.max(0, cap - capUsed(db, nowS)) : Infinity;
   const remaining = Math.min(hour, pool, capLeft);
   if (remaining > 0) return { remaining, endedBy: null };
   return { remaining: 0, endedBy: hour === 0 || pool === 0 ? 'sold_out' : 'daily_cap' };

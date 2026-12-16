@@ -25,7 +25,7 @@ export const FILE_NAME_MAX = 200;
 export const TEXT_MAX = 1_000_000;
 export const BATCHES_MAX = 200;
 export const WINS_PAGE_MAX = 200;
-export const METHODS: readonly WinMethod[] = ['lucky', 'treasure', 'prediction'];
+export const METHODS: readonly WinMethod[] = ['lucky', 'treasure', 'prediction', 'raffle'];
 
 function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
   const r = schema.safeParse(raw ?? {});
@@ -45,7 +45,7 @@ export interface Pool {
   archived: boolean;
   /** Free to be drawn. */
   available: number;
-  /** Held for a match until it is settled (T129.5). */
+  /** Held for a match until it is settled (T129.5), or for a raffle until it is drawn (T141.1). */
   reserved: number;
   won: number;
   createdAt: number;
@@ -135,7 +135,7 @@ export interface Overview {
   totals: {
     /** Free in the pools that are not archived. */
     available: number;
-    /** Held for matches: reserved from a pool, or a match's own cards not given yet. */
+    /** Held for matches and raffles: reserved from a pool, or a match's or a raffle's own cards not given yet. */
     reserved: number;
     wonToday: number;
     wonTotal: number;
@@ -175,9 +175,11 @@ export function overview(db: Db, nowS: number, running: readonly Running[] = [])
 // ------------------------------------------------------------------ uploads
 export interface Batch {
   id: number;
-  /** null: cards pasted for one match (T129.5). */
+  /** null: cards pasted for one match (T129.5) or for one raffle (T141.1). */
   pool: { id: number; name: string } | null;
   roundId: number | null;
+  /** The raffle's round the cards were pasted for. */
+  raffleRoundId: number | null;
   label: string | null;
   fileName: string | null;
   lines: number;
@@ -199,6 +201,7 @@ interface BatchRow {
   pool_id: number | null;
   pool_name: string | null;
   round_id: number | null;
+  raffle_round_id: number | null;
   label: string | null;
   file_name: string | null;
   lines: number;
@@ -211,7 +214,7 @@ interface BatchRow {
   reserved: number;
   won: number;
 }
-const BATCHES = `SELECT b.id, b.pool_id, p.name AS pool_name, b.round_id, b.label, b.file_name, b.lines, b.added, b.duplicates, b.invalid, b.created_at, b.created_by,
+const BATCHES = `SELECT b.id, b.pool_id, p.name AS pool_name, b.round_id, b.raffle_round_id, b.label, b.file_name, b.lines, b.added, b.duplicates, b.invalid, b.created_at, b.created_by,
     (SELECT COUNT(*) FROM cards c WHERE c.batch_id = b.id AND c.status = 'available') AS available,
     (SELECT COUNT(*) FROM cards c WHERE c.batch_id = b.id AND c.status = 'reserved') AS reserved,
     (SELECT COUNT(*) FROM cards c WHERE c.batch_id = b.id AND c.status = 'won') AS won
@@ -220,6 +223,7 @@ const toBatch = (r: BatchRow): Batch => ({
   id: r.id,
   pool: r.pool_id === null ? null : { id: r.pool_id, name: r.pool_name ?? '' },
   roundId: r.round_id,
+  raffleRoundId: r.raffle_round_id,
   label: r.label,
   fileName: r.file_name,
   lines: r.lines,
@@ -314,10 +318,10 @@ export function upload(db: Db, raw: unknown, nowS: number, admin: string | null)
  */
 export function removeAvailable(db: Db, batchId: number): { removed: number; batch: Batch } {
   return db.tx(() => {
-    const row = db.prepare('SELECT pool_id FROM card_batches WHERE id = ?').get(batchId) as { pool_id: number | null } | undefined;
+    const row = db.prepare('SELECT pool_id, raffle_round_id FROM card_batches WHERE id = ?').get(batchId) as { pool_id: number | null; raffle_round_id: number | null } | undefined;
     if (!row) throw new AppError('NOT_FOUND', { message: 'هذه الدفعة غير موجودة.' });
-    // a match's own cards are looked after with the match (T129.5)
-    if (row.pool_id === null) throw new AppError('CONFLICT', { message: 'هذه كروت خاصة بمباراة: تُدار من صفحة المباراة.' });
+    // a match's own cards are looked after with the match (T129.5), a raffle's with the raffle (T141.1)
+    if (row.pool_id === null) throw new AppError('CONFLICT', { message: row.raffle_round_id === null ? 'هذه كروت خاصة بمباراة: تُدار من صفحة المباراة.' : 'هذه كروت خاصة بقرعة: تُدار من القرعة نفسها.' });
     const removed = Number(db.prepare("DELETE FROM cards WHERE batch_id = ? AND status = 'available'").run(batchId).changes);
     return { removed, batch: toBatch(db.prepare(`${BATCHES} WHERE b.id = ?`).get(batchId) as unknown as BatchRow) };
   });
@@ -333,6 +337,9 @@ export interface WinRow {
   roundId: number | null;
   /** T129.5: the match of a prediction's card, "الهلال × النصر". */
   match: string | null;
+  /** T141.1: the raffle of a raffle's card, by the name the owner gave it, and its round. */
+  raffle: string | null;
+  raffleRoundId: number | null;
   ip: string;
   device: string;
   /** Tells two phones on one address apart; the first 6 characters of the browser's id. */
@@ -348,14 +355,17 @@ interface WinDbRow {
   method: WinMethod;
   round_id: number | null;
   match: string | null;
+  raffle: string | null;
+  raffle_round_id: number | null;
   ip: string;
   device: string;
   device_id: string | null;
   won_at: number;
 }
 const MATCH_NAME = "r.home || ' × ' || r.away";
-const WINS = `SELECT w.id, c.code, c.pool_id, p.name AS pool_name, w.method, w.round_id, ${MATCH_NAME} AS match, w.ip, w.device, w.device_id, w.won_at
-  FROM card_wins w JOIN cards c ON c.id = w.card_id LEFT JOIN card_pools p ON p.id = c.pool_id LEFT JOIN prediction_rounds r ON r.id = w.round_id`;
+const WINS = `SELECT w.id, c.code, c.pool_id, p.name AS pool_name, w.method, w.round_id, ${MATCH_NAME} AS match, f.title AS raffle, w.raffle_round_id, w.ip, w.device, w.device_id, w.won_at
+  FROM card_wins w JOIN cards c ON c.id = w.card_id LEFT JOIN card_pools p ON p.id = c.pool_id LEFT JOIN prediction_rounds r ON r.id = w.round_id
+  LEFT JOIN raffle_rounds rr ON rr.id = w.raffle_round_id LEFT JOIN raffles f ON f.id = rr.raffle_id`;
 const toWin = (r: WinDbRow): WinRow => ({
   id: r.id,
   code: r.code,
@@ -363,6 +373,8 @@ const toWin = (r: WinDbRow): WinRow => ({
   method: r.method,
   roundId: r.round_id,
   match: r.match,
+  raffle: r.raffle,
+  raffleRoundId: r.raffle_round_id,
   ip: r.ip,
   device: r.device,
   deviceTag: r.device_id === null ? null : r.device_id.slice(0, 6),
@@ -426,6 +438,9 @@ export interface CardInfo {
   roundId: number | null;
   /** T129.5: the match it is held for or was pasted for, "الهلال × النصر". */
   match: string | null;
+  /** T141.1: the raffle it is held for or was pasted for, and its round. */
+  raffle: string | null;
+  raffleRoundId: number | null;
   batch: { id: number; label: string | null; fileName: string | null; createdAt: number };
   win: WinRow | null;
 }
@@ -437,11 +452,12 @@ export function findCard(db: Db, raw: unknown): CardInfo {
   if (!isCode(c)) throw new AppError('VALIDATION', { details: { code: 'a card as it was uploaded' } });
   const r = db
     .prepare(
-      `SELECT c.id, c.code, c.status, c.pool_id, p.name AS pool_name, c.round_id, ${MATCH_NAME} AS match, b.id AS batch_id, b.label, b.file_name, b.created_at
-         FROM cards c JOIN card_batches b ON b.id = c.batch_id LEFT JOIN card_pools p ON p.id = c.pool_id LEFT JOIN prediction_rounds r ON r.id = c.round_id WHERE c.code = ?`,
+      `SELECT c.id, c.code, c.status, c.pool_id, p.name AS pool_name, c.round_id, ${MATCH_NAME} AS match, f.title AS raffle, c.raffle_round_id, b.id AS batch_id, b.label, b.file_name, b.created_at
+         FROM cards c JOIN card_batches b ON b.id = c.batch_id LEFT JOIN card_pools p ON p.id = c.pool_id LEFT JOIN prediction_rounds r ON r.id = c.round_id
+         LEFT JOIN raffle_rounds rr ON rr.id = c.raffle_round_id LEFT JOIN raffles f ON f.id = rr.raffle_id WHERE c.code = ?`,
     )
     .get(c) as
-    | { id: number; code: string; status: CardInfo['status']; pool_id: number | null; pool_name: string | null; round_id: number | null; match: string | null; batch_id: number; label: string | null; file_name: string | null; created_at: number }
+    | { id: number; code: string; status: CardInfo['status']; pool_id: number | null; pool_name: string | null; round_id: number | null; match: string | null; raffle: string | null; raffle_round_id: number | null; batch_id: number; label: string | null; file_name: string | null; created_at: number }
     | undefined;
   if (!r) throw new AppError('NOT_FOUND', { message: 'هذا الكرت لم يُرفع إلى البوابة.' });
   const w = db.prepare(`${WINS} WHERE w.card_id = ?`).get(r.id) as WinDbRow | undefined;
@@ -451,6 +467,8 @@ export function findCard(db: Db, raw: unknown): CardInfo {
     pool: r.pool_id === null ? null : { id: r.pool_id, name: r.pool_name ?? '' },
     roundId: r.round_id,
     match: r.match,
+    raffle: r.raffle,
+    raffleRoundId: r.raffle_round_id,
     batch: { id: r.batch_id, label: r.label, fileName: r.file_name, createdAt: r.created_at },
     win: w ? toWin(w) : null,
   };

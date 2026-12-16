@@ -29,7 +29,7 @@ import { yemenDay, yemenDayRange } from '../matches/time.js';
 import { isIntIn, readSetting } from '../settings/read.js';
 import { REGISTRY } from '../settings/registry.js';
 import { WatchMeter } from '../stats/watch.js';
-import { claimCard, earlierDraw, type Person, type Refusal, type WinMethod } from './claim.js';
+import { capUsed, claimCard, earlierDraw, type Person, type Refusal, type WinMethod } from './claim.js';
 import { excludedCounts, excludedUntil, type Running } from './downloaders.js';
 import { offerProblem, poolView, type OfferProblem } from './offer.js';
 import { readCardSettings } from './settings.js';
@@ -125,7 +125,7 @@ export type NoBox = 'stock' | 'daily_cap' | 'share' | 'repeat';
 export function noBoxReason(db: Db, s: TreasureSettings, who: Person, nowS: number): NoBox | null {
   if (count(db, "SELECT COUNT(*) AS n FROM cards WHERE pool_id = ? AND status = 'available'", s.poolId ?? 0) === 0) return 'stock';
   const c = readCardSettings(db);
-  if (c.dailyCap > 0 && count(db, "SELECT COUNT(*) AS n FROM card_wins WHERE day = ? AND method IN ('lucky', 'treasure')", yemenDay(nowS)) >= c.dailyCap) return 'daily_cap';
+  if (c.dailyCap > 0 && capUsed(db, nowS) >= c.dailyCap) return 'daily_cap';
   if (s.daily > 0 && count(db, "SELECT COUNT(*) AS n FROM card_wins WHERE method = 'treasure' AND won_at >= ?", yemenDayRange(nowS).from) >= s.daily) return 'share';
   if (c.repeatBlock && earlierDraw(db, who, nowS - c.repeatDays * DAY_S + 1, c.repeatBy, null)) return 'repeat';
   return null;

@@ -152,6 +152,37 @@ describe.skipIf(!NGINX)('the free cards with a real nginx and the real backend',
     expect(json(await admin('/api/admin/cards')).totals).toEqual({ available: 19_999, reserved: 0, wonToday: 1, wonTotal: 1 });
   });
 
+  it('T141.1: a raffle through nginx: opened with its own cards, entered by a phone, drawn by the owner; never cached, the cards to their winner alone', async () => {
+    expect((await admin('/api/admin/settings', 'PUT', { changes: { 'cards.raffle.enabled': true } })).status).toBe(200);
+    const far = new Date(Date.now() + 3 * 3600_000 + 86_400_000).toISOString().slice(0, 16); // tomorrow, on the Yemen clock
+    const body = { title: 'قرعة التجربة', note: 'بالتوفيق', repeat: 'once', draw: 'manual', cards: 'RFL-0001\nRFL-0002\nRFL-0003\nRFL-0004', perWinner: 2, closeAt: far };
+    expect(json(await admin('/api/admin/cards/raffles', 'POST', { ...body, commit: false }))).toMatchObject({ committed: false, look: { need: 4, winners: 2, pasted: { fresh: 4 } } });
+    const saved = await admin('/api/admin/cards/raffles', 'POST', { ...body, commit: true });
+    expect(saved.status).toBe(201);
+    const round = json(saved).raffle.current.id as number;
+
+    const device = 'Rf7xZ_0123456789abcdef';
+    const phone = (url: string, o: { method?: string; body?: unknown } = {}) => call(port, url, { ...o, headers: { 'X-Sa7-Device': device, 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile' } });
+    const look = await phone('/api/cards/raffle');
+    expect([look.status, look.headers['cache-control']]).toEqual([200, 'no-store']);
+    expect(json(look).raffles).toMatchObject([{ roundId: round, title: 'قرعة التجربة', note: 'بالتوفيق', state: 'open', winners: 2, perWinner: 2, entry: null }]);
+    expect(Object.keys(json(look).raffles[0])).not.toContain('entrants');
+    const entered = await phone('/api/cards/raffle/enter', { method: 'POST', body: { deviceId: device, roundId: round, name: 'أبو خالد' } });
+    expect([entered.status, entered.headers['cache-control']]).toEqual([201, 'no-store']);
+    expect((await phone('/api/cards/raffle/enter', { method: 'POST', body: { deviceId: device, roundId: round, name: 'x' } })).status).toBe(422);
+
+    expect(json(await admin(`/api/admin/cards/raffle-rounds/${round}/entries`))).toMatchObject({ total: 1, items: [{ name: 'أبو خالد', ip: '127.0.0.1', deviceTag: 'Rf7xZ_' }] });
+    const drawn = await admin(`/api/admin/cards/raffle-rounds/${round}/draw`, 'POST');
+    expect(json(drawn)).toMatchObject({ result: { entrants: 1, eligible: 1, winners: 1, given: 2, returned: 0, leftover: 2 } });
+    expect(json(await phone('/api/cards/raffle')).raffles[0]).toMatchObject({ state: 'drawn', verdict: 'won', cards: [{ code: 'RFL-0001' }, { code: 'RFL-0002' }], winnerNames: ['أبو خالد'] });
+    // another phone (the rule here is "the device alone"): no entry of its own, no card
+    const other = await call(port, '/api/cards/raffle', { headers: { 'X-Sa7-Device': 'Qk3xZ_0123456789abcdef' } });
+    expect(json(other).raffles[0]).toMatchObject({ entry: null, verdict: null, cards: [], winnerNames: ['أبو خالد'] });
+    expect(json(await phone('/api/cards/mine')).items).toMatchObject([{ code: 'RFL-0002', method: 'raffle', raffle: 'قرعة التجربة' }, { code: 'RFL-0001', method: 'raffle' }]);
+    expect(json(await admin(`/api/admin/cards/raffle-rounds/${round}/leftover`, 'POST', { action: 'delete' }))).toMatchObject({ deleted: 2 });
+    expect(json(await admin('/api/admin/cards/wins?method=raffle')).total).toBe(2);
+  });
+
   it('without the session nothing answers, and no card number is in nginx\'s access log', async () => {
     expect((await call(port, '/api/admin/cards')).status).toBe(401);
     expect((await call(port, '/api/admin/cards/upload', { method: 'POST', headers: { 'X-Sa7-Admin': '1' }, body: { poolId: 1, text: '1234', commit: true } })).status).toBe(401);
@@ -166,5 +197,10 @@ describe.skipIf(!NGINX)('the free cards with a real nginx and the real backend',
     expect(log).toContain('"POST /api/admin/cards/upload" 413');
     expect(log).toContain('"POST /api/admin/cards/find" 200');
     expect(log).not.toContain('NGX0');
+    // T141.1: the raffle's requests are there, without a card of it or the name a phone gave
+    expect(log).toContain('"POST /api/cards/raffle/enter" 201');
+    expect(log).toMatch(/"POST [/]api[/]admin[/]cards[/]raffle-rounds[/]\d+[/]draw" 200/);
+    expect(log).not.toContain('RFL-');
+    expect(log).not.toContain('Rf7xZ_');
   }, 30_000);
 });

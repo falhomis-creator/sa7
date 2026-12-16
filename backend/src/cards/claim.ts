@@ -8,19 +8,22 @@
 //
 // Only the draws come here (the lucky hour and the hidden treasure). The cards of a match
 // prediction are handed out by the owner's settling of the match (T129.5), outside the day's cap
-// and the repeat rule (ق-11.21).
+// and the repeat rule (ق-11.21). A raffle's cards (T141.1, cards/raffle.ts) are given at its draw,
+// inside both: a raffle's winner is a draw's winner for the repeat rule (ق-11.118), and its prize
+// is counted in the cap of the day it closes from the moment it opens (`capUsed`, ق-11.117).
 //
 // Nothing here trusts the phone: the time is the server's, and who asks is the address nginx saw
 // with the random id the browser keeps.
 
 import type { Db } from '../db/db.js';
 import type { DeviceKind } from '../downloads/clients.js';
-import { yemenDay } from '../matches/time.js';
+import { yemenDay, yemenDayRange } from '../matches/time.js';
 import { readCardSettings } from './settings.js';
 
 export type DrawMethod = 'lucky' | 'treasure';
-export type WinMethod = DrawMethod | 'prediction';
-const DRAWS = "('lucky', 'treasure')";
+export type WinMethod = DrawMethod | 'prediction' | 'raffle';
+/** The ways the day's cap and the repeat rule count (ق-11.9, ق-11.11; the raffle with them, ق-11.117 and ق-11.118). */
+const COUNTED = "('lucky', 'treasure', 'raffle')";
 const DAY_S = 86_400;
 
 export interface Person {
@@ -81,7 +84,7 @@ export function earlierDraw(db: Db, who: Person, sinceS: number, mode: 'either' 
   return db
     .prepare(
       `SELECT w.method, w.won_at, w.device_id, c.code FROM card_wins w JOIN cards c ON c.id = w.card_id
-        WHERE ${person} AND w.won_at >= ? AND ${method ? 'w.method = ?' : `w.method IN ${DRAWS}`}
+        WHERE ${person} AND w.won_at >= ? AND ${method ? 'w.method = ?' : `w.method IN ${COUNTED}`}
         ORDER BY (w.device_id IS ?) DESC, w.won_at DESC, w.id DESC LIMIT 1`,
     )
     .get(...args, sinceS, ...(method ? [method] : []), who.deviceId) as EarlierRow | undefined;
@@ -95,6 +98,20 @@ export function earlierDraw(db: Db, who: Person, sinceS: number, mode: 'either' 
 export function shownAgain(db: Db, who: Person, e: EarlierRow): Earlier {
   const others = e.device_id !== who.deviceId && db.prepare('SELECT 1 FROM card_wins WHERE device_id = ? LIMIT 1').get(who.deviceId) !== undefined;
   return { method: e.method, wonAt: e.won_at, code: others ? null : e.code };
+}
+
+/**
+ * What the cap of a Yemen day already holds (ق-11.9, ق-11.117): the cards the lucky hour, the
+ * treasure and the raffles gave on the day `atS` falls on, and the prizes of the raffles that
+ * close on that day and are not drawn yet, held from their opening so the lucky hour cannot eat
+ * them before the draw. A raffle drawn or cancelled holds nothing more: what it gave is counted as
+ * given, and what it did not give is free again (the owner's note of 2026-12-16).
+ */
+export function capUsed(db: Db, atS: number): number {
+  const { from, to } = yemenDayRange(atS);
+  const given = (db.prepare(`SELECT COUNT(*) AS n FROM card_wins WHERE day = ? AND method IN ${COUNTED}`).get(yemenDay(atS)) as { n: number }).n;
+  const held = (db.prepare("SELECT COALESCE(SUM(winners * per_winner), 0) AS n FROM raffle_rounds WHERE status = 'open' AND close_at >= ? AND close_at < ?").get(from, to) as { n: number }).n;
+  return given + held;
 }
 
 export function claimCard(db: Db, i: ClaimInput): ClaimResult {
@@ -117,10 +134,7 @@ export function claimCard(db: Db, i: ClaimInput): ClaimResult {
     if (!pool || pool.archived === 1) return no('no_pool');
 
     const day = yemenDay(i.nowS);
-    if (s.dailyCap > 0) {
-      const today = (db.prepare(`SELECT COUNT(*) AS n FROM card_wins WHERE day = ? AND method IN ${DRAWS}`).get(day) as { n: number }).n;
-      if (today >= s.dailyCap) return no('daily_cap');
-    }
+    if (s.dailyCap > 0 && capUsed(db, i.nowS) >= s.dailyCap) return no('daily_cap');
     if (i.quota) {
       const given = (db.prepare('SELECT COUNT(*) AS n FROM card_wins WHERE method = ? AND won_at >= ?').get(i.method, i.quota.sinceS) as { n: number }).n;
       if (given >= i.quota.max) return no('quota');

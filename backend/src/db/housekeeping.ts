@@ -13,6 +13,8 @@
 //   download_usage  days older than 35; download_links and download_limits that ended; download_clients
 //                   unseen for 35 days with no totals and no limit (decision ق-01.12)
 //   download_hours  older than 9 days (T130.1, decision ق-11.77)
+//   raffle entries  of raffle rounds closed more than 90 days ago (T141.1); the rounds and the
+//                   winners' log stay
 //   predictions     of match rounds closed more than 90 days ago (T129.5); the rounds and the
 //                   winners' log stay
 // then PRAGMA optimize and the search index's own optimize.
@@ -26,6 +28,7 @@ import { deleteOldTreeRows } from '../nas/tree.js';
 import { deleteOldNasRows } from '../nas/watch.js';
 import { deleteOldDownloadRows } from '../downloads/clients.js';
 import { deleteOldPredictions } from '../cards/predict.js';
+import { deleteOldRaffleEntries } from '../cards/raffle.js';
 
 export const BLOCKED_KEEP_DAYS = 30;
 const SESSION_IDLE_S = 12 * 3600;
@@ -46,11 +49,13 @@ export interface Housekeeping {
   downloads: number;
   /** T129.5: predictions of match rounds closed long ago. */
   predictions: number;
+  /** T141.1: entries of raffle rounds closed long ago. */
+  raffleEntries: number;
   error: string | null;
 }
 
 export function nightlyCleanup(db: Db, nowMs: number = Date.now()): Housekeeping {
-  const out: Housekeeping = { blocked: 0, sessions: 0, syncRuns: 0, reports: 0, matches: 0, views: 0, nas: 0, downloads: 0, predictions: 0, error: null };
+  const out: Housekeeping = { blocked: 0, sessions: 0, syncRuns: 0, reports: 0, matches: 0, views: 0, nas: 0, downloads: 0, predictions: 0, raffleEntries: 0, error: null };
   try {
     const cutoffDay = yemenClock(nowMs - BLOCKED_KEEP_DAYS * 86_400_000).day;
     const nowS = Math.floor(nowMs / 1000);
@@ -67,6 +72,7 @@ export function nightlyCleanup(db: Db, nowMs: number = Date.now()): Housekeeping
       out.nas = deleteOldNasRows(db, nowS) + deleteOldTreeRows(db, nowS);
       out.downloads = deleteOldDownloadRows(db, nowMs);
       out.predictions = deleteOldPredictions(db, nowS);
+      out.raffleEntries = deleteOldRaffleEntries(db, nowS);
     });
     db.raw.exec('PRAGMA optimize');
     db.raw.exec("INSERT INTO titles_fts (titles_fts) VALUES ('optimize')");

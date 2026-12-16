@@ -61,6 +61,7 @@
            nas_folders · nas_shares · nas_scans
            download_limits · download_clients · download_links · download_usage · download_log_position · download_hours
            card_pools · card_batches · cards · card_wins
+           raffles · raffle_rounds · raffle_entries
 ```
 
 ## توزيع الجداول على الترحيلات
@@ -86,6 +87,7 @@
 | `020_folders.sql` | القرار ق-14 (T137) | `catalog_folders`، `nas_tree`، `nas_tree_shares`، `nas_tree_runs`، والعمود `catalog_folder_id` في `titles` |
 | `021_browse_folders.sql` | القرار ق-15 (T139) | العمودان `browse_folders` و`show_years` في `sections` (لا جدول جديد) |
 | `022_match_source.sql` | القرار ق-16 (T140) | سبعة أعمدة في `matches` وأربعة في `provider_state` (لا جدول جديد) |
+| `023_raffles.sql` | القرار ق-11 (T141.1) | `raffles`، `raffle_rounds`، `raffle_entries`؛ و`card_batches` و`cards` و`card_wins` تُبنى من جديد بصفوفها (العمود `raffle_round_id`، والطريقة `raffle`) |
 
 `admin_users` و`admin_sessions` و`blocked_log` في الأساس رغم أن مهامها في US2 وUS3، لأن الإدارة والحماية من أولوية P1 وتُنشر قبل الانتقال للمنفذ 80.
 
@@ -176,6 +178,8 @@ CREATE TABLE settings (
 | `cards.predict.enabled` | `false` | — | الخلفية (زر توقّع المباراة: يُظهر التوقع للمشتركين، ق-11.48) | لا | FR-1612 |
 | `cards.predict.note` | `"توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!"` | 0–300 حرف بأسطر (فارغ: لا يُعرض) | الخلفية ترسله للمشترك فوق بطاقة «توقّع واربح» (ق-11.93) | لا | FR-1614 |
 | `cards.predict.winners_hours` | `24` | 0–720 ساعة | مدة ظهور أسماء الفائزين بالنتيجة بالضبط في بطاقة «توقّع واربح»، من وقت اعتماد النتيجة؛ تُكتب في `prediction_rounds.winners_visible_until` عند الاعتماد، و0 لا يُظهرها (ق-11.110) | لا | FR-1616 |
+| `cards.raffle.enabled` | `false` | — | الخلفية (زر القرعة: يُظهرها للمشتركين ويفتح جولاتها ويسحبها، ق-11.112) | لا | FR-1621 |
+| `cards.raffle.winners_hours` | `24` | 0–720 ساعة | مدة ظهور أسماء فائزي القرعة في بطاقتها، من وقت السحب؛ تُكتب في `raffle_rounds.winners_visible_until` عند السحب، و0 لا يُظهرها (ق-11.119) | لا | FR-1621 |
 | `hotspot.promo.enabled` | `true` | — | الخلفية (زر «نافذة الهوتسبوت»: موقوفاً يكتب الملف `"on": false` فلا تعرض صفحات الميكروتك شيئاً، ق-12.4) | لا | FR-1617 |
 | `hotspot.promo.note` | `"أفلام ومسلسلات وقنوات مباشرة في انتظارك داخل «استراحة نت صح»."` | 0–200 حرف بأسطر (فارغ: لا يُعرض) | الخلفية تكتبه في ملف النافذة، وصفحات الميكروتك تعرضه نصاً خاماً (ق-12.4) | لا | FR-1617 |
 | `hotspot.promo.cap_hours` | `0` | 0–72 ساعة | كم ساعة قبل أن تعرض نافذة `alogin.html` العرض نفسه مرة ثانية على الجوال نفسه؛ 0: في كل دخول (ق-12.5) | لا | FR-1617 |
@@ -1568,6 +1572,19 @@ CREATE INDEX card_wins_device ON card_wins (device_id, won_at) WHERE device_id I
 | ق-11.109 | **المالك يصحح الاسم أو يخفيه:** `shown_name` (2–40 حرفاً بالتنظيف نفسه) يُعرض بدل ما كتبه صاحبه، و`name_hidden` يخفيه من العرض العام. في اللوحة: «التوقعات وأسماء أصحابها (N)» لكل جائزة (تُطلب عند فتحها، أول 2,000)، و«الاسم» في جدول الفائزين، ولكل اسم «عدّل الاسم» و«الاسم الأصلي» و«أخفِ الاسم / أظهر الاسم». التصحيح والإخفاء ينتقلان مع صاحبهما إن بدّل مساره، ولا يلغيهما تعديله لاسمه. |
 | ق-11.110 | **أسماء الفائزين بالنتيجة بالضبط في الرئيسية:** بعد الاعتماد تعرض بطاقة «توقّع واربح» لكل جوال (ولو لم يتوقع) المباراة والنتيجة و«🏆 الفائزون بالنتيجة بالضبط» بأسمائهم المعروضة، بلا المخفية، بترتيب فوزهم، كل اسم في `<bdi>`؛ **لا عدد للمتوقعين ولا أسماء غير الفائزين ولا فائزي «الفائز أو التعادل»** (ق-11.99). المدة `prediction_rounds.winners_visible_until` لجولة النتيجة وحدها: عند الاعتماد = وقته + `cards.predict.winners_hours` (الافتراضي 24، من 0 إلى 720، و0 لا يعرضها؛ خانة «مدة عرض أسماء الفائزين بالساعات» في بطاقة التوقع). ولكل مباراة معتمدة: «تظهر كم ساعة من اعتماد النتيجة» و«احفظ المدة»، و«أخفِ الأسماء الآن». المباراة تبقى في البطاقة ما دامت أسماؤها معروضة ولو بعد اليومين، ثم تختفي وحدها، وتبقى في سجل الإدارة. |
 | ق-11.111 | **التحقق:** `cards.mjs` يتحقق من 018 ومن «مسار واحد»، ويعدّ الأسماء والمصححة والمخفية والمباريات التي تعرض فائزيها الآن. `checklist-cards.md` البنود 24.4 إلى 24.8. |
+| ق-11.112 | **T141.1 (اعتمد المالك التصور 2026-12-16، 12:27؛ FR-1621) — القرعة طريقة رابعة** بجانب ساعة الحظ وهدية المشاهدة وتوقّع المباراة، بزرّها `cards.raffle.enabled` (موقوف افتراضياً) مع الزر العام. الترحيل `023_raffles` يضيف جداولها ويعيد بناء `card_batches` و`cards` و`card_wins` بصفوفها كما هي. **فحص الروابط داخل معاملة كل ترحيل قبل إغلاقها** (`brokenReferences` في `db/migrate.ts`؛ ملاحظة المالك 1)، لهذا الترحيل ولكل ما بعده *(تعميمه على كل الترحيلات اختيار Claude)*. اختبار الترقية في `migrate.test.ts` على قاعدة عند `022` فيها فئتان، وكروت بكل حالاتها (متاحة، محجوزة لمباراة، مصروفة، خاصة بمباراة)، وفائزون بالطرق الثلاث بسلسلة `lead_id`، وتوقعات فائزة: كل صف كما كان، والروابط سليمة وما زالت تُفرض. |
+| ق-11.113 | **التوقيت والتكرار:** «مرة واحدة» بتاريخ ووقت بدء التسجيل (إن تُرك: الآن) وإغلاقه بتوقيت اليمن، والإغلاق خلال 60 يوماً على الأكثر. أو «يومية» بوقتين على ساعة اليمن يتكرران كل يوم؛ إغلاق قبل وقت البدء أو عنده يعني اليوم التالي (من 20:00 إلى 02:00 تعبر منتصف الليل)، فالمدة دائماً أقل من يوم ولا تتداخل جولتان. **اليومية من فئة دائماً.** جولة اليومية تُسمّى باليوم الذي يبدأ فيه تسجيلها، وجولة واحدة للقرعة في اليوم (قيد فريد). |
+| ق-11.114 | **السحب:** `auto` عند الإغلاق، أو `manual` (يُغلق التسجيل في موعده وتصير الجولة «بانتظار السحب» حتى يضغط المالك «اسحب الآن»). وفي الحالتين «اسحب الآن» المبكر (ينهي التسجيل ويسحب بين من سجّل حتى تلك اللحظة، لا قبل بدء التسجيل) و«إلغاء القرعة» قبل السحب. **القرعة في السيرفر** بمعاملة واحدة: المسجّلون غير الممنوعين بقاعدة التكرار لحظة السحب، فرصة واحدة للشخص، بخلط Fisher–Yates بمولّد `crypto.randomInt`؛ الأوائل بعدد الفائزين يأخذ كلٌّ كروته كلها من أقدم كروت الجولة أو لا شيء. **الساعة** *(اختيار Claude)*: نبضة كل 20 ثانية (`RaffleClock` في `app.ts`) تسحب ما أُغلق وتفتح جولات اليومية، وكل قراءة أو تغيير يفعل الشيء نفسه أولاً فلا يتأخر ما يُقال للجوال؛ لا تأخذ قفل الكتابة إلا إن وُجد ما يُفعل. سيرفر كان متوقفاً وقت الإغلاق يسحب عند أول نبضة بعد عودته بين من سجّل قبل الموعد، والفوز يُكتب بيوم حدوثه. والزر العام أو زر القرعة موقوف: لا يُفتح شيء ولا يُسحب (الجولة تنتظر)، و«اسحب الآن» يُرفض برسالة. |
+| ق-11.115 | **الجائزة** = عدد الفائزين × الكروت لكل فائز (1 إلى 10). **من فئة:** تُحجز أقدم كروتها المتاحة عند فتح الجولة. *(اختيار Claude:)* قرعة المرة الواحدة تُحجز جائزتها **عند حفظها** ولو كان بدء التسجيل لاحقاً، ليكون ما يعلنه المالك موجوداً فعلاً، وتُرفض إن لم تكفِ الفئة؛ واليومية عند فتح جولة كل يوم. **كروت خاصة** (للمرة الواحدة فقط): تُلصق كرتاً في كل سطر، تُعدّ كالرفع (ق-11.19)، وعددها يجب أن ينقسم على الكروت لكل فائز (ق-11.102)، ولا تدخل أي فئة. **بعد السحب أو الإلغاء:** ما لم يُصرف من كروت الفئة يرجع إليها متاحاً تلقائياً؛ والكروت الخاصة الباقية تنتظر المالك («انقلها إلى فئة» أو «احذفها»). المشاركون أقل من الفائزين: يفوز كل المؤهلين ويرجع الفائض. لا مشاركين: تُغلق الجولة بلا فائز ويرجع كل شيء. |
+| ق-11.116 | **اسم القرعة ونص إعلانها:** الاسم من حرف إلى 60، ونص الإعلان حتى 300 حرف تُحفظ أسطره (فارغ: بلا نص)، يُرسل للمشترك نصاً خاماً ويُعدَّل في أي وقت قبل انتهاء القرعة. والعمود `hotspot` (مفعّل افتراضياً) يقول هل تُعرض في نافذة الهوتسبوت؛ عنصرها في ملف النافذة يُبنى في T141.3. |
+| ق-11.117 | **السقف اليومي** (`cards.daily_cap`؛ يعدّل ق-11.9): يعدّ ما صرفته ساعة الحظ وهدية المشاهدة **والقرعة** في يوم اليمن، **ومعه جوائز الجولات المفتوحة التي يقع موعد إغلاقها في ذلك اليوم، من لحظة فتحها** (`capUsed` في `claim.ts`)، حتى لا تستهلكه ساعة الحظ قبل السحب. **تتحرر الحصة غير المصروفة** عند الإلغاء أو السحب بمشاركين أقل (ملاحظة المالك 2): الجولة المغلقة لا تحجز شيئاً، ويُعدّ ما صُرف منها فعلاً فقط. قرعة مرة واحدة لا يتسع لها باقي سقف يوم إغلاقها تُرفض برسالة فيها الرقمان، وجائزة يومية أكبر من السقف نفسه تُرفض. *(اختيار Claude:)* بعد فتح الجولة لا يقصّها السقف: السحب يصرف ما حُجز ولو خُفّض السقف بعدها، وسحب يدوي تأخر إلى يوم لاحق يُعدّ في مصروف ذلك اليوم. |
+| ق-11.118 | **منع التكرار** (`cards.repeat_block` و`cards.repeat_days` و`cards.repeat_by`؛ يعدّل ق-11.11): فوز القرعة «سحب» كفوز ساعة الحظ وهدية المشاهدة: من فاز بأيٍّ منها خلال المدة لا يُسحب في قرعة، وفائز القرعة تُرفض له ساعة الحظ وهدية المشاهدة للمدة نفسها ويُعرض له كرته (ق-11.12). **تسجيل واحد للشخص في الجولة** بقاعدة `cards.repeat_by`، وفوقه قيدان فريدان في القاعدة (للجهاز، وللعنوان لمتصفح بلا معرّف). *(اختيار Claude:)* **لا يُسجَّل مَن يمتد منعه إلى ما بعد موعد الإغلاق**، ويُعرض له كرته السابق ومتى يحق له؛ ومن ينتهي منعه قبل الإغلاق يُسجَّل، والحكم لحظة السحب: يخرج من القرعة من صار ممنوعاً عندها (فاز بطريقة أخرى بعد تسجيله)، ومن صار هو وتسجيل آخر شخصاً واحداً بتغيّر القاعدة. والمنع معطَّل: لا يبقى إلا تسجيل واحد في الجولة. |
+| ق-11.119 | **الاسم إجباري عند التسجيل**، من 2 إلى 40 حرفاً بعد التنظيف (كاسم المتوقّع، ق-11.108)، ولا يُكتب في السجل. إعادة الإرسال تغيّر الاسم وحده ولا تغيّر وقت التسجيل. المالك يصحّحه (`shown_name`) أو يخفيه (`name_hidden`) من قائمة المسجّلين وجدول الفائزين. **أسماء الفائزين** تُرسل للجميع بعد السحب بترتيب سحبهم، المعروضة بلا المخفية، للمدة `cards.raffle.winners_hours` (الافتراضي 24، من 0 إلى 720) من وقت السحب، تُحفظ في `raffle_rounds.winners_visible_until`؛ وللمالك تعديل مدة جولة مسحوبة أو «أخفِ الأسماء الآن». |
+| ق-11.120 | **اليومية والمخزون:** إن لم يكفِ المتاح في الفئة جائزة اليوم كاملة **لا تُفتح جولة اليوم** وتُسجَّل في `raffles.skipped_day` و`skip_reason` ليظهر التنبيه في اللوحة، وتُعاد المحاولة مع كل نبضة ما دام وقت التسجيل جارياً، فرفعُ كروت في الوقت يفتحها؛ وتعود وحدها في اليوم التالي. *(اختيار Claude:)* أسباب التخطّي أربعة: `stock` (المخزون)، `cap` (لا يتسع باقي السقف)، `pool` (الفئة حُذفت أو أُرشفت)، `waiting` (جولة أمس اليدوية لم تُسحب بعد: جولة واحدة مفتوحة للقرعة في المرة). يوم مرّ وقته كله والسيرفر متوقف أو القرعة موقوفة لا يُعوَّض. واللوحة تعرض «المخزون يكفي N أيام» و«إيقاف التكرار» (`status` = `stopped`: لا جولة جديدة، والمفتوحة تكمل إلى سحبها) والعودة منه. |
+| ق-11.121 | **ما يراه المشترك** (`GET /api/cards/raffle`): الجولات المفتوحة، والتي تبدأ خلال 7 أيام، والمنتظرة للسحب، للجميع؛ والمسحوبة ما دامت أسماء فائزيها معروضة، ولمن سجّل فيها يومين بحكمه (`won` أو `lost`)؛ والملغاة لمن سجّل فيها يوماً واحداً؛ واليومية بين جولتين بموعد تسجيلها التالي ما دامت فئتها تكفي الجائزة. **لا عدد للمسجّلين ولا أسماء غير الفائزين** *(اعتمده المالك)*. كروت الفائز تظهر في بطاقة القرعة **بقاعدة ق-11.12 كما في التوقع (ق-11.52)**: للجهاز الذي سجّل، ولمتصفح لم يُرَ من قبل على عنوانه (مُسحت بياناته)؛ وجهاز آخر له كروته على العنوان نفسه يُقال له أن العنوان فاز بلا أرقام. و«كروتي» ولوحة التهنئة بمعرّف الجهاز وحده كما هما (ق-11.57). |
+| ق-11.122 | *(اختيار Claude)* **جائزة الجولة المفتوحة ومواعيدها لا تتغير بعد فتحها**، كما أُعلنت: تعديل عدد الفائزين أو الكروت لكل فائز أو الفئة أو الوقتين في اليومية يسري من الجولة التالية، وقرعة المرة الواحدة تُلغى ويُفتح غيرها. يتغير في أي وقت قبل انتهاء القرعة: الاسم، ونص الإعلان، وطريقة السحب (تسري على الجولة المفتوحة أيضاً)، وعرضها في الهوتسبوت. |
+| ق-11.123 | **«كروتي» وسجل الفائزين:** كروت القرعة تُكتب بلا `seen_at`، فتظهر لفائزها لوحة التهنئة عند دخوله ثم تبقى في «كروتي» (ق-11.23)؛ `GET /api/cards/mine` يضيف `raffle` (اسم القرعة) ويجمع كروت الفائز الواحد تحت `prize` كما في التوقع (ق-11.104). سجل الفائزين يُصفّى بالطريقة `raffle` ويذكر اسم القرعة، و«أين هذا الكرت؟» يقول إنه محجوز لقرعة أو خاص بها. دفعة الكروت الخاصة بقرعة تُدار من القرعة لا من «الدفعات». الأرقام لا تُكتب في أي سجل (ق-11.24): سطور السجل أعداد وأرقام صفوف. |
+| ق-11.124 | *(اختيار Claude)* **الإعدادان** `cards.raffle.enabled` و`cards.raffle.winners_hours` في سجل الإعدادات. **والتنظيف الليلي** يحذف المسجّلين في جولات أُغلقت قبل 90 يوماً (كالتوقعات)؛ الجولات وسجل الفائزين وعددا `entrants` و`eligible` المحفوظان عند السحب تبقى. |
 
 # 014_predictions — «توقّع المباراة واربح»: الجولات والتوقعات (القرار ق-11، T129.5)
 
@@ -1897,6 +1914,167 @@ ALTER TABLE provider_state ADD COLUMN last_notes TEXT CHECK (last_notes IS NULL 
 | ق-16.13 | **السجل:** كل حالة غير مفهومة سطر برقم المباراة وبطولتها وفريقيها وموعدها ونص الحالة، مرة واحدة ما دامت نفسها، وتظهر في صفحة المباريات. ومباريات أُبقيت نسختنا منها سطر واحد حتى تتغير قائمتها. |
 | ق-16.14 | **التنبيه:** «مباريات تحتاجك» في رأس اللوحة و«ما ينتظرك»: المنتظرة، والمختلفة عن نتيجة المالك، من البطولات المفعّلة وغير المخفية. وفي صفحة المباريات قائمتها بأيامها. |
 
+# 023_raffles — «القرعة»: طريقة التوزيع الرابعة للكروت المجانية (القرار ق-11، T141.1 · FR-1621)
+
+*(طلبها المالك 2026-12-16، 11:30، واعتمد التصور كاملاً في 12:27 مع اختياراته الأربعة: خصم السقف اليومي عند الفتح، وإجبارية الاسم من 2 إلى 40 حرفاً، وتخطّي اليوم مع التنبيه عند نقص المخزون في اليومية، والترقيم ق-11.112 فما بعد / T141 / FR-1621؛ وإخفاء عدد المسجّلين عن المشترك. وأضاف ملاحظتين للتنفيذ: فحص سلامة الروابط (`foreign_key_check`) قبل إغلاق معاملة الترحيل مع اختبار الترقية على قاعدة فيها فائزون سابقون وحجوزات قائمة، وتحرير الحصة غير المصروفة من السقف اليومي عند الإلغاء أو الفائض. الخطة في `raffle-plan.md`.)* الكود في `backend/src/cards/raffle.ts`، والقرارات ق-11.112 إلى ق-11.124 في جدول ق-11 (قسم `013_free_cards`)، والعقد §3.12 و§6.11. **ما اختاره Claude في التفصيل أثناء T141.1 مذكور في كل قرار بعبارة «اختيار Claude»، وينتظر اعتماد المالك مع T141.1.**
+
+**ثلاثة جداول جديدة** (`raffles`، `raffle_rounds`، `raffle_entries`)، **وثلاثة تُبنى من جديد** (`card_batches`، `cards`، `card_wins`): قيودها (`CHECK`) كانت تحصر الطرق في ثلاث وتربط الكرت المحجوز بجولة توقع، وSQLite لا يعدّل القيد في مكانه. كل صف يُنسخ كما هو برقمه، ويُضاف لكل جدول العمود `raffle_round_id`، ولـ`card_wins` الطريقة `raffle`. الروابط إلى هذه الجداول من غيرها (`predictions.win_id`) تبقى بأسمائها، وفحصها مؤجّل إلى نهاية المعاملة (`PRAGMA defer_foreign_keys`، ويعود وحده عند الإغلاق). **`migrate.ts` يشغّل `PRAGMA foreign_key_check` داخل معاملة كل ترحيل قبل إغلاقها** (ملاحظة المالك 1): ترحيل يترك صفاً يشير إلى ما ليس موجوداً يُلغى كله كالترحيل الفاشل، ورسالته تسمّي الجدول والصف. لا شيء يُفتح بهذا الترحيل، و`cards.raffle.enabled` موقوف حتى يشغّله المالك.
+
+```sql
+-- القرعة كما أعدّها المالك: لمرة واحدة، أو يومية تتكرر بتوقيتها
+CREATE TABLE raffles (
+  id          INTEGER PRIMARY KEY,
+  title       TEXT    NOT NULL CHECK (length(title) BETWEEN 1 AND 60),
+  note        TEXT    CHECK (note IS NULL OR length(note) BETWEEN 1 AND 300),   -- نص الإعلان كما يراه المشترك
+  repeat      TEXT    NOT NULL CHECK (repeat IN ('once', 'daily')),
+  open_time   TEXT    CHECK (open_time IS NULL OR open_time GLOB '[0-2][0-9]:[0-5][0-9]'),     -- اليومية: بدء التسجيل بساعة اليمن
+  close_time  TEXT    CHECK (close_time IS NULL OR close_time GLOB '[0-2][0-9]:[0-5][0-9]'),   -- اليومية: إغلاقه؛ قبل وقت البدء = في اليوم التالي
+  draw        TEXT    NOT NULL CHECK (draw IN ('auto', 'manual')),             -- السحب عند الإغلاق، أو بزر المالك
+  winners     INTEGER NOT NULL CHECK (winners BETWEEN 1 AND 10000),
+  per_winner  INTEGER NOT NULL DEFAULT 1 CHECK (per_winner BETWEEN 1 AND 10),
+  pool_id     INTEGER REFERENCES card_pools (id),                              -- NULL: كروت خاصة بهذه القرعة
+  hotspot     INTEGER NOT NULL DEFAULT 1 CHECK (hotspot IN (0, 1)),            -- تُعرض في نافذة الهوتسبوت
+  status      TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'stopped', 'done')),
+  skipped_day TEXT,                                                            -- آخر يوم (اليمن) لم تُفتح فيه جولتها
+  skip_reason TEXT    CHECK (skip_reason IN ('stock', 'cap', 'pool', 'waiting')),
+  created_at  INTEGER NOT NULL,
+  created_by  TEXT,
+  CHECK ((repeat = 'daily') = (open_time IS NOT NULL)),
+  CHECK ((open_time IS NULL) = (close_time IS NULL)),
+  CHECK (open_time IS NULL OR open_time <> close_time),
+  CHECK (repeat = 'once' OR pool_id IS NOT NULL),                              -- اليومية من فئة دائماً
+  CHECK (repeat = 'daily' OR status <> 'stopped'),
+  CHECK ((skipped_day IS NULL) = (skip_reason IS NULL))
+) STRICT;
+
+-- جولة القرعة: الوحيدة لقرعة المرة الواحدة، وجولة لكل يوم في اليومية
+CREATE TABLE raffle_rounds (
+  id                    INTEGER PRIMARY KEY,
+  raffle_id             INTEGER NOT NULL REFERENCES raffles (id),
+  day                   TEXT    NOT NULL,                                      -- يوم اليمن الذي يبدأ فيه التسجيل
+  open_at               INTEGER NOT NULL,
+  close_at              INTEGER NOT NULL,                                      -- يوم اليمن لهذا الموعد هو الذي تُخصم جائزتها من سقفه
+  winners               INTEGER NOT NULL CHECK (winners BETWEEN 1 AND 10000),  -- كما أُعلنت لهذه الجولة
+  per_winner            INTEGER NOT NULL CHECK (per_winner BETWEEN 1 AND 10),
+  pool_id               INTEGER REFERENCES card_pools (id),                    -- الفئة التي حُجزت منها؛ NULL: كروت خاصة
+  status                TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'drawn', 'cancelled')),
+  closed_at             INTEGER,                                               -- متى سُحبت أو أُلغيت
+  closed_by             TEXT,                                                  -- المدير؛ NULL: سُحبت تلقائياً
+  entrants              INTEGER,                                               -- عند السحب: كم سجّل
+  eligible              INTEGER,                                               -- وكم دخل القرعة منهم
+  winners_visible_until INTEGER,                                               -- حتى متى تظهر أسماء فائزيها في الرئيسية
+  created_at            INTEGER NOT NULL,
+  UNIQUE (raffle_id, day),
+  CHECK (close_at > open_at),
+  CHECK ((status = 'open') = (closed_at IS NULL)),
+  CHECK ((status = 'drawn') = (entrants IS NOT NULL)),
+  CHECK ((entrants IS NULL) = (eligible IS NULL))
+) STRICT;
+CREATE INDEX raffle_rounds_open ON raffle_rounds (status, close_at);
+
+-- الجداول الثلاثة تُبنى من جديد بصفوفها كما هي؛ الروابط تُفحص عند إغلاق المعاملة لا عند كل سطر
+PRAGMA defer_foreign_keys = ON;
+CREATE TABLE card_batches_022 AS SELECT * FROM card_batches;
+CREATE TABLE cards_022 AS SELECT * FROM cards;
+CREATE TABLE card_wins_022 AS SELECT * FROM card_wins;
+DROP TABLE card_wins;
+DROP TABLE cards;
+DROP TABLE card_batches;
+
+-- كل رفع: ملف إلى فئة، أو كروت أُلصقت لمباراة بعينها، أو لقرعة بعينها
+CREATE TABLE card_batches (
+  id              INTEGER PRIMARY KEY,
+  pool_id         INTEGER REFERENCES card_pools (id),   -- NULL: كروت خاصة بمباراة أو بقرعة
+  round_id        INTEGER,                              -- جولة التوقع صاحبة الكروت الخاصة
+  label           TEXT,                                 -- وصف الدفعة كما كتبه المدير
+  file_name       TEXT,
+  lines           INTEGER NOT NULL CHECK (lines >= 0),        -- الأسطر غير الفارغة في الملف
+  added           INTEGER NOT NULL CHECK (added > 0),
+  duplicates      INTEGER NOT NULL CHECK (duplicates >= 0),   -- مكرر في الملف نفسه، أو رُفع من قبل
+  invalid         INTEGER NOT NULL CHECK (invalid >= 0),
+  created_at      INTEGER NOT NULL,
+  created_by      TEXT,
+  raffle_round_id INTEGER REFERENCES raffle_rounds (id),      -- جولة القرعة صاحبة الكروت الخاصة
+  CHECK ((pool_id IS NOT NULL) + (round_id IS NOT NULL) + (raffle_round_id IS NOT NULL) = 1)
+) STRICT;
+INSERT INTO card_batches (id, pool_id, round_id, label, file_name, lines, added, duplicates, invalid, created_at, created_by)
+  SELECT id, pool_id, round_id, label, file_name, lines, added, duplicates, invalid, created_at, created_by FROM card_batches_022 ORDER BY id;
+CREATE INDEX card_batches_pool ON card_batches (pool_id, id);
+
+-- الكروت: الرقم لا يدخل القاعدة مرتين، في أي فئة ولا لأي مباراة أو قرعة، مصروفاً كان أو متاحاً
+CREATE TABLE cards (
+  id              INTEGER PRIMARY KEY,
+  code            TEXT    NOT NULL UNIQUE,
+  pool_id         INTEGER REFERENCES card_pools (id),     -- NULL: كرت خاص بمباراة أو بقرعة
+  round_id        INTEGER,                                -- المباراة صاحبة الكرت الخاص، أو التي حُجز لها من فئته
+  batch_id        INTEGER NOT NULL REFERENCES card_batches (id),
+  status          TEXT    NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'reserved', 'won')),
+  raffle_round_id INTEGER REFERENCES raffle_rounds (id),  -- جولة القرعة صاحبة الكرت الخاص، أو التي حُجز لها من فئته
+  CHECK (pool_id IS NOT NULL OR round_id IS NOT NULL OR raffle_round_id IS NOT NULL),
+  CHECK (round_id IS NULL OR raffle_round_id IS NULL),
+  CHECK (status <> 'reserved' OR (pool_id IS NOT NULL AND (round_id IS NOT NULL OR raffle_round_id IS NOT NULL))),
+  CHECK (status <> 'available' OR pool_id IS NULL OR (round_id IS NULL AND raffle_round_id IS NULL))
+) STRICT;
+INSERT INTO cards (id, code, pool_id, round_id, batch_id, status)
+  SELECT id, code, pool_id, round_id, batch_id, status FROM cards_022 ORDER BY id;
+CREATE INDEX cards_pool ON cards (pool_id, status, id);
+CREATE INDEX cards_batch ON cards (batch_id, status);
+CREATE INDEX cards_round ON cards (round_id) WHERE round_id IS NOT NULL;
+CREATE INDEX cards_raffle ON cards (raffle_round_id, status, id) WHERE raffle_round_id IS NOT NULL;
+
+-- سجل الفائزين: كرت لفائز واحد
+CREATE TABLE card_wins (
+  id              INTEGER PRIMARY KEY,
+  card_id         INTEGER NOT NULL UNIQUE REFERENCES cards (id),
+  method          TEXT    NOT NULL CHECK (method IN ('lucky', 'treasure', 'prediction', 'raffle')),
+  round_id        INTEGER,
+  ip              TEXT    NOT NULL,
+  device_id       TEXT,                                  -- المعرّف العشوائي للمتصفح (22 حرفاً)؛ NULL: يُعرف بعنوانه
+  device          TEXT    NOT NULL CHECK (device IN ('android', 'ios', 'desktop', 'other')),
+  day             TEXT    NOT NULL,                      -- يوم اليمن YYYY-MM-DD: للسقف اليومي و«المصروف اليوم»
+  won_at          INTEGER NOT NULL,
+  seen_at         INTEGER,                               -- متى رأى الفائز كرته (فائز التوقع والقرعة يراه عند دخوله)
+  lead_id         INTEGER REFERENCES card_wins (id),     -- كروت الفائز الواحد بعد أولها: كل منها يسمّي الأول
+  raffle_round_id INTEGER REFERENCES raffle_rounds (id),
+  CHECK ((method = 'prediction') = (round_id IS NOT NULL)),
+  CHECK ((method = 'raffle') = (raffle_round_id IS NOT NULL)),
+  CHECK (lead_id IS NULL OR method IN ('prediction', 'raffle'))
+) STRICT;
+INSERT INTO card_wins (id, card_id, method, round_id, ip, device_id, device, day, won_at, seen_at, lead_id)
+  SELECT id, card_id, method, round_id, ip, device_id, device, day, won_at, seen_at, lead_id FROM card_wins_022 ORDER BY id;
+CREATE INDEX card_wins_day ON card_wins (day, method);
+CREATE INDEX card_wins_at ON card_wins (won_at);
+CREATE INDEX card_wins_ip ON card_wins (ip, won_at);
+CREATE INDEX card_wins_device ON card_wins (device_id, won_at) WHERE device_id IS NOT NULL;
+CREATE INDEX card_wins_lead ON card_wins (lead_id) WHERE lead_id IS NOT NULL;
+CREATE INDEX card_wins_raffle ON card_wins (raffle_round_id) WHERE raffle_round_id IS NOT NULL;
+
+DROP TABLE card_wins_022;
+DROP TABLE cards_022;
+DROP TABLE card_batches_022;
+
+-- المسجّلون في الجولة: واحد للشخص
+CREATE TABLE raffle_entries (
+  id          INTEGER PRIMARY KEY,
+  round_id    INTEGER NOT NULL REFERENCES raffle_rounds (id) ON DELETE CASCADE,
+  ip          TEXT    NOT NULL,
+  device_id   TEXT,                                      -- المعرّف العشوائي للمتصفح؛ NULL: يُعرف بعنوانه
+  device      TEXT    NOT NULL CHECK (device IN ('android', 'ios', 'desktop', 'other')),
+  name        TEXT    NOT NULL CHECK (length(name) BETWEEN 2 AND 40),            -- الاسم الذي كتبه المسجّل
+  shown_name  TEXT    CHECK (shown_name IS NULL OR length(shown_name) BETWEEN 2 AND 40),   -- تصحيح المالك للاسم
+  name_hidden INTEGER NOT NULL DEFAULT 0 CHECK (name_hidden IN (0, 1)),          -- 1: أخفاه المالك من العرض العام
+  entered_at  INTEGER NOT NULL,
+  win_id      INTEGER UNIQUE REFERENCES card_wins (id)   -- أول كروته إن فاز
+) STRICT;
+CREATE UNIQUE INDEX raffle_entries_device ON raffle_entries (round_id, device_id) WHERE device_id IS NOT NULL;
+CREATE UNIQUE INDEX raffle_entries_address ON raffle_entries (round_id, ip) WHERE device_id IS NULL;
+CREATE INDEX raffle_entries_ip ON raffle_entries (round_id, ip);
+```
+
+حالات الكرت بعد هذا الترحيل: ما كان في `013` كما هو، ومعه **محجوزاً لقرعة من فئته** (`pool_id` و`raffle_round_id`، `reserved`)، و**خاصاً بقرعة لم يُصرف** (`raffle_round_id` بلا `pool_id`، `available`)، و**مصروفاً** (`won`، ويبقى `raffle_round_id` عليه). الكرت لا يكون لمباراة ولقرعة معاً.
+
+حالة الجولة تُحسب عند العرض من `status` والوقت ولا تُخزَّن: `soon` (لم يبدأ تسجيلها)، `open`، `waiting` (أُغلق التسجيل وتنتظر السحب)، ثم `drawn` أو `cancelled`.
+
 # «تصحيح المطابقة»: هوية العمل على TMDB من اللوحة (القرار ق-07)
 
 *(طلبه المالك 2026-12-06: «تحت الأرض» التركي أخذ بيانات «أصحاب الأرض» العربي، و«الطبيب» التركي 2026 أخذ بيانات «الطبيب المعجزة».)* لا جدول جديد ولا ترحيل: هوية العمل تبقى في Jellyfin، والبوابة تأخذ نتيجتها بالمزامنة كما تأخذ كل شيء. **اعتمد المالك القرارات ق-07.1 إلى ق-07.10 يوم 2026-12-07** بعد تجربته على السيرفر.
@@ -2147,6 +2325,7 @@ ALTER TABLE provider_state ADD COLUMN last_notes TEXT CHECK (last_notes IS NULL 
 | `download_links` | انتهى إذنها |
 | `download_limits` | انتهت مدتها («اليوم فقط» بعد منتصف الليل) |
 | `download_clients` | لم يطلب رابطاً منذ 35 يوماً، ولا مجاميع له ولا قيد |
+| `raffle_entries` | جولتها سُحبت أو أُلغيت منذ أكثر من 90 يوماً؛ الجولات وسجل الفائزين تبقى (ق-11.124) |
 
 ثم `PRAGMA optimize` ثم `INSERT INTO titles_fts(titles_fts) VALUES ('optimize')`. النسخة الاحتياطية اليومية للقاعدة (T114) تستخدم `VACUUM INTO` إلى `F:\Sa7Backup\` فلا تحتاج إيقاف الخلفية.
 
