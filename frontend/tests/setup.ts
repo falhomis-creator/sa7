@@ -33,6 +33,12 @@ vi.mock('../src/components/MatchPredict', () => ({ usePredictions: () => new Map
 // T131.3: the home page's «توقّع واربح» card asks /api/cards/predict; tested on its own (predict-card.test.tsx).
 vi.mock('../src/components/PredictCard', () => ({ PredictCard: () => null }));
 
+// T141.3: the home page's «القرعة» card asks /api/cards/raffle; tested on its own (raffle-card.test.tsx).
+vi.mock('../src/components/RaffleCard', () => ({ RaffleCard: () => null, RAFFLE_KEY: ['cards', 'raffle'] }));
+// T141.3: the ways to «كروتي» (the top bar's button, the home page's strip, the words in «المزيد») read
+// /api/cards/mine; tested on their own (my-cards-links.test.tsx).
+vi.mock('../src/components/MyCardsLinks', () => ({ MyCardsButton: () => null, MyCardsStrip: () => null, MyCardsNote: () => 'الكروت المجانية التي ربحتها', MY_CARDS_NOTE: 'الكروت المجانية التي ربحتها' }));
+
 // T129.4: the hidden treasure is in the frame of every page (/api/cards/treasure); tested on its own
 // (treasure-box.test.tsx, with vi.unmock).
 vi.mock('../src/components/TreasureBox', () => ({ TreasureBox: () => null, TREASURE_KEY: ['cards', 'treasure'] }));

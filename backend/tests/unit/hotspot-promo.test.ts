@@ -8,9 +8,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setPassword } from '../../src/admin/auth.js';
 import { buildApp } from '../../src/app.js';
 import { createRound, settleRound, type RoundAdmin } from '../../src/cards/predict.js';
+import { cancelRaffleRound, changeRaffle, createRaffle, drawRound, enter, type RaffleAdmin } from '../../src/cards/raffle.js';
 import { openDatabase, type Db } from '../../src/db/db.js';
 import { migrate } from '../../src/db/migrate.js';
-import { buildPromo, HotspotPromo, ITEMS_MAX, PREDICT_PATH, PROMO_FILE, PROMO_TTL_S, promoText, readHotspotSettings, whenWords, type Promo } from '../../src/hotspot/promo.js';
+import { buildPromo, HotspotPromo, ITEMS_MAX, PREDICT_PATH, PROMO_FILE, PROMO_TTL_S, promoText, RAFFLES_MAX, readHotspotSettings, whenWords, type Promo } from '../../src/hotspot/promo.js';
 
 // 9 December, 18:00 in Yemen
 const T = Math.floor(Date.parse('2026-12-09T15:00:00Z') / 1000);
@@ -146,6 +147,97 @@ describe('buildPromo: what the hotspot pages are told', () => {
     // a value the registry refuses is not used
     set('hotspot.promo.cap_hours', 73);
     expect(readHotspotSettings(db).capHours).toBe(0);
+  });
+});
+
+describe('buildPromo: the raffles (T141.3; ق-11.116, ق-11.135)', () => {
+  // closes at 21:00 in Yemen (KICK) unless told otherwise
+  const raffle = (body: Record<string, unknown> = {}): RaffleAdmin =>
+    createRaffle(db, { title: 'قرعة الخميس 🎁', note: 'سحب على كرتين 🎉🎉\nبالتوفيق للجميع', repeat: 'once', draw: 'manual', poolId: 1, winners: 2, closeAt: '2026-12-09T21:00', commit: true, ...body }, T, 'fares').raffle as RaffleAdmin;
+  const roundOf = (f: RaffleAdmin): number => (f.current as NonNullable<RaffleAdmin['current']>).id;
+  const titles = (now = T) => buildPromo(db, now).items.map((x) => x.title);
+  beforeEach(() => set('cards.raffle.enabled', true));
+
+  it('a raffle whose registration is open: its name, when it closes, the announcement as written, the link; nothing of who entered, of cards, pools or winners', () => {
+    const f = raffle();
+    expect(enter(db, { ip: '10.9.1.3', deviceId: 'Qk3xZ_0123456789abcdef', device: 'android' }, { roundId: roundOf(f), name: 'أبو خالد' }, T + 60).ok).toBe(true);
+    const p = buildPromo(db, T + 120);
+    expect(p.items).toEqual([
+      {
+        key: expect.stringMatching(/^r-[0-9a-f]{12}$/),
+        kind: 'raffle',
+        where: ['login', 'alogin', 'status'],
+        title: 'قرعة الخميس 🎁',
+        sub: 'يُغلق التسجيل اليوم 9:00 م',
+        body: 'سحب على كرتين 🎉🎉\nبالتوفيق للجميع',
+        until: KICK,
+        countdownTo: KICK,
+        cap: 0,
+        cta: { label: 'سجّل في القرعة', path: '/?src=hs#raffle' },
+      },
+    ]);
+    const text = promoText(p);
+    for (const hidden of ['K-1', 'عادي 200', 'أبو خالد', 'winners', 'entrants', 'perWinner', 'pool', '10.9.1.3']) expect(text, hidden).not.toContain(hidden);
+    // the same while the round is the same; another round, another key; the hours between two windows are the owner's
+    set('hotspot.promo.cap_hours', 6);
+    const again = buildPromo(db, T + 600).items;
+    expect([again[0]?.key, again[0]?.cap]).toEqual([p.items[0]?.key, 6]);
+    raffle({ title: 'قرعة ثانية', note: null, closeAt: '2026-12-09T22:00' });
+    const two = buildPromo(db, T + 600).items;
+    expect(two.map((x) => [x.title, x.body])).toEqual([['قرعة الخميس 🎁', 'سحب على كرتين 🎉🎉\nبالتوفيق للجميع'], ['قرعة ثانية', null]]);
+    expect(two[1]?.key).not.toBe(two[0]?.key);
+  });
+
+  it('told only while its registration is open and the owner shows it here: not before, not from the second it closes, not drawn or cancelled', () => {
+    const hidden = raffle({ title: 'بلا هوتسبوت', hotspot: false });
+    expect(titles()).toEqual([]);
+    changeRaffle(db, hidden.id, { hotspot: true }, T);
+    expect(titles()).toEqual(['بلا هوتسبوت']);
+    changeRaffle(db, hidden.id, { hotspot: false }, T);
+    const later = raffle({ title: 'تبدأ لاحقاً', openAt: '2026-12-09T19:00' });
+    expect(titles(T + 3599)).toEqual([]);
+    expect(titles(T + 3600)).toEqual(['تبدأ لاحقاً']);
+    expect(titles(KICK - 1)).toEqual(['تبدأ لاحقاً']);
+    // closed, waiting for the owner's draw
+    expect(titles(KICK)).toEqual([]);
+    drawRound(db, roundOf(later), KICK + 60, 'fares');
+    expect(titles(KICK + 61)).toEqual([]);
+    const gone = raffle({ title: 'ملغاة', closeAt: '2026-12-10T21:00' });
+    expect(titles()).toEqual(['ملغاة']);
+    cancelRaffleRound(db, roundOf(gone), T + 5, 'fares');
+    expect(titles(T + 6)).toEqual([]);
+  });
+
+  it('the raffles off, or the free cards off: no raffle, the matches still told; the window off: nothing', () => {
+    raffle();
+    open(1);
+    expect(buildPromo(db, T).items.map((x) => x.kind)).toEqual(['predict', 'raffle']);
+    set('cards.raffle.enabled', false);
+    expect(buildPromo(db, T).items.map((x) => x.kind)).toEqual(['predict']);
+    set('cards.raffle.enabled', true);
+    set('cards.predict.enabled', false);
+    expect(buildPromo(db, T).items.map((x) => x.kind)).toEqual(['raffle']);
+    set('cards.enabled', false);
+    expect(buildPromo(db, T)).toMatchObject({ on: true, items: [] });
+    set('cards.enabled', true);
+    set('hotspot.promo.enabled', false);
+    expect(buildPromo(db, T)).toMatchObject({ on: false, items: [] });
+  });
+
+  it('with the matches: the nearest to close first, ITEMS_MAX at most, RAFFLES_MAX raffles; three earlier matches do not hide the raffle', () => {
+    expect([ITEMS_MAX, RAFFLES_MAX]).toEqual([3, 2]);
+    for (let i = 3; i <= 5; i++) match(i, `fd-${i}`, KICK + i * 600, `فريق ${i}`, `خصم ${i}`);
+    for (const id of [1, 3, 4, 5]) open(id);
+    // closes after every one of the three nearest matches: it takes the last place
+    raffle({ title: 'قرعة الليل', winners: 1, closeAt: '2026-12-09T23:30' });
+    expect(titles()).toEqual(['الهلال × النصر', 'فريق 3 × خصم 3', 'قرعة الليل']);
+    // one that closes first of all leads, and login.html's line is its
+    raffle({ title: 'قرعة العصر', winners: 1, closeAt: '2026-12-09T19:00' });
+    expect(titles()).toEqual(['قرعة العصر', 'الهلال × النصر', 'فريق 3 × خصم 3']);
+    // two raffles before the matches: a match keeps its place; a third raffle is not told
+    raffle({ title: 'قرعة المغرب', winners: 1, closeAt: '2026-12-09T20:00' });
+    raffle({ title: 'قرعة ثالثة', winners: 1, closeAt: '2026-12-09T20:30' });
+    expect(titles()).toEqual(['قرعة العصر', 'قرعة المغرب', 'الهلال × النصر']);
   });
 });
 

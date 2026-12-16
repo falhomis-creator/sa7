@@ -2,7 +2,10 @@
 // search field and the main links on wider screens.
 // Decision ق-04: "سجل المشاهدة" too: a button beside the search on phones and tablets, a link after
 // "مفضلتي" from 1024 px up (at 768 px a fifth link made the row wrap: seen in Chrome).
+// T141.3 (ق-11.136): «كروتي» beside it, at every width: a ticket, with the number of this phone's
+// free cards on it when it has any.
 import { Link, NavLink, useLocation } from 'react-router';
+import { MyCardsButton } from '../components/MyCardsLinks';
 import { SearchIcon } from './icons';
 import { HISTORY, NAV } from './nav';
 import { SearchBox } from './SearchBox';
@@ -38,6 +41,7 @@ export function TopBar() {
         </nav>
 
         <div className="ms-auto flex items-center gap-1">
+          <MyCardsButton />
           <NavLink
             to={HISTORY.to}
             aria-label={HISTORY.label}

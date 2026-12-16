@@ -6,10 +6,12 @@
 // Not over a player (/watch/, /live/<id>): the picture first. No answer: nothing, never an error.
 // T132 (ق-11.104): a prediction's winner may take several cards; those of one prize (`prize`) show
 // in one panel, every one with its copy button, and are marked seen together.
+// T141.3 (ق-11.123, ق-11.136): a raffle's winner is told the raffle by its name, and the panel ends
+// with «افتح كروتي».
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { useLocation } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { deviceId } from '../device/store';
 import { api } from '../lib/api';
 import { counted } from '../lib/format';
@@ -18,7 +20,8 @@ import { onPlayer } from './AnnouncementBar';
 import { CardCodes } from './CardCode';
 import { CardDialog } from './CardDialog';
 
-export function winLine(c: Pick<MyCard, 'method' | 'match' | 'tier'>): string {
+export function winLine(c: Pick<MyCard, 'method' | 'match' | 'tier' | 'raffle'>): string {
+  if (c.method === 'raffle') return c.raffle ? `فزت في قرعة «${c.raffle}».` : 'فزت في القرعة.';
   // T131.3 (ق-11.92): which prize: «أصبت النتيجة بالضبط في مباراة الهلال × النصر.»
   if (c.method === 'prediction' && c.tier) return c.match ? `${TIER_WON[c.tier]} في مباراة ${c.match}.` : `${TIER_WON[c.tier]}.`;
   if (c.method === 'prediction') return c.match ? `أصبت توقع مباراة ${c.match}.` : 'أصبت توقع المباراة.';
@@ -62,8 +65,11 @@ export function WinNotice() {
       </p>
       <CardCodes cards={group} />
       <p className="text-sm text-muted">
-        {many ? 'أدخل كل كرت منها في صفحة دخول الشبكة. تجدها أيضاً في «كروتي» من صفحة «المزيد».' : 'أدخله في صفحة دخول الشبكة. تجده أيضاً في «كروتي» من صفحة «المزيد».'}
+        {many ? 'أدخل كل كرت منها في صفحة دخول الشبكة. تبقى محفوظة في «كروتي».' : 'أدخله في صفحة دخول الشبكة. يبقى محفوظاً في «كروتي».'}
       </p>
+      <Link to="/my-cards" onClick={close} className="block w-full rounded-full border border-accent py-2.5 text-center font-medium text-accent">
+        افتح كروتي
+      </Link>
     </CardDialog>
   );
 }

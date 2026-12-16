@@ -1,0 +1,536 @@
+// T141.3 — «القرعة» on the home page (RaffleCard.tsx; contract 3.12; decisions ق-11.116, ق-11.118,
+// ق-11.119, ق-11.121, ق-11.123, ق-11.131 to ق-11.137): each raffle's name and the owner's
+// announcement as he wrote them, the prize, the closing on the server's clock, the way in with a
+// name, this phone's entry, why it cannot enter, how it ended, the winner's cards and the way to
+// «كروتي»; never how many entered; nothing when off or none.
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { routes } from '../src/app/router';
+import { IDLE_EVERY_MS, nextChangeMs, prizeText, refreshEvery, WAITING_EVERY_MS, type RaffleLook, type SubRaffle } from '../src/components/RaffleCard';
+import { clearDevice, readDevice } from '../src/device/store';
+import { makeQueryClient } from '../src/lib/queryClient';
+import type { HomeResponse } from '../src/lib/types';
+
+vi.unmock('../src/components/RaffleCard');
+// the ways to «كروتي» read /api/cards/mine: a draw that comes while the page is open asks it again
+vi.unmock('../src/components/MyCardsLinks');
+
+const HOME = { announcements: [], matches: null, trending: null, suggestEnabled: false, tabs: [], rows: [] } as unknown as HomeResponse;
+const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
+// the server's clock: 16 December 2026, 18:00 in Yemen, whatever this machine's clock says
+const SERVER = Date.parse('2026-12-16T15:00:00Z');
+const iso = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z');
+const at = (hhmm: string, day = 16) => iso(Date.parse(`2026-12-${day}T${hhmm}:00+03:00`));
+const NOTE = '🎁 سحب على 5 كروت فئة 500 🎉\nالسحب بعد صلاة العشاء\n<b>بالتوفيق</b> للجميع';
+const raffle = (more: Partial<SubRaffle> = {}): SubRaffle => ({
+  roundId: 3,
+  key: 'r3',
+  title: '🎉 قرعة الخميس الكبرى 🎁',
+  note: NOTE,
+  state: 'open',
+  openAt: at('08:00'),
+  closeAt: at('21:00'),
+  winners: 5,
+  perWinner: 2,
+  entry: null,
+  blocked: null,
+  verdict: null,
+  cards: [],
+  winnerNames: [],
+  ...more,
+});
+const active = (raffles: SubRaffle[], now = SERVER): RaffleLook => ({ status: 'active', now: iso(now), raffles });
+
+interface Call {
+  method: string;
+  url: string;
+  body: Record<string, unknown> | undefined;
+  device: string | null;
+}
+let calls: Call[];
+let look: () => Response;
+let mine: () => Response;
+let enter: (body: Record<string, unknown>) => Response;
+beforeEach(() => {
+  clearDevice();
+  localStorage.clear();
+  sessionStorage.clear();
+  calls = [];
+  look = () => json(active([raffle()]));
+  mine = () => json({ keepDays: 30, items: [] });
+  enter = (b) => json({ ok: true, created: true, raffle: raffle({ entry: { name: b.name as string, enteredAt: iso(SERVER) } }) }, 201);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const u = new URL(url, 'http://x');
+      const c: Call = { method: init?.method ?? 'GET', url: u.pathname, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined, device: new Headers(init?.headers).get('X-Sa7-Device') };
+      calls.push(c);
+      if (u.pathname === '/api/home') return json(HOME);
+      if (u.pathname === '/api/cards/raffle') return look();
+      if (u.pathname === '/api/cards/raffle/enter') return enter(c.body ?? {});
+      if (u.pathname === '/api/cards/seen') return json({ marked: 1 });
+      if (u.pathname === '/api/cards/mine') return mine();
+      return json({});
+    }),
+  );
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
+});
+
+let client: ReturnType<typeof makeQueryClient>;
+function openHome() {
+  const router = createMemoryRouter(routes, { initialEntries: ['/'] });
+  client = makeQueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+/** The look asked again, as when the subscriber comes back to the page after a minute. */
+const askAgain = () => act(() => client.invalidateQueries({ queryKey: ['cards', 'raffle'] }));
+const card = async () => within(await screen.findByRole('region', { name: 'القرعة' }));
+const item = async (name = '🎉 قرعة الخميس الكبرى 🎁') => within(await (await card()).findByRole('listitem', { name }));
+const looks = () => calls.filter((c) => c.url === '/api/cards/raffle');
+const sent = (url: string) => calls.filter((c) => c.method === 'POST' && c.url === url);
+
+describe('the words and the asking', () => {
+  it('the prize: who wins and the cards each takes; never a number of entrants', () => {
+    expect(prizeText({ winners: 1, perWinner: 1 })).toBe('فائز واحد · كرت لكل فائز');
+    expect(prizeText({ winners: 2, perWinner: 2 })).toBe('فائزان · كرتان لكل فائز');
+    expect(prizeText({ winners: 5, perWinner: 3 })).toBe('5 فائزين · 3 كروت لكل فائز');
+    expect(prizeText({ winners: 20, perWinner: 1 })).toBe('20 فائزاً · كرت لكل فائز');
+  });
+
+  it('asked again often only while a round this phone entered waits for its draw', () => {
+    expect([WAITING_EVERY_MS, IDLE_EVERY_MS]).toEqual([30_000, 300_000]);
+    expect(refreshEvery(undefined)).toBe(IDLE_EVERY_MS);
+    expect(refreshEvery({ status: 'hidden' })).toBe(IDLE_EVERY_MS);
+    expect(refreshEvery(active([raffle()]))).toBe(IDLE_EVERY_MS);
+    expect(refreshEvery(active([raffle({ state: 'waiting' })]))).toBe(IDLE_EVERY_MS);
+    expect(refreshEvery(active([raffle({ entry: { name: 'سالم', enteredAt: at('10:00') } })]))).toBe(IDLE_EVERY_MS);
+    expect(refreshEvery(active([raffle(), raffle({ state: 'waiting', entry: { name: 'سالم', enteredAt: at('10:00') } })]))).toBe(WAITING_EVERY_MS);
+  });
+
+  it('the next opening or closing of a registration, from the answer\'s moment on the server\'s clock', () => {
+    expect(nextChangeMs(undefined)).toBeNull();
+    expect(nextChangeMs({ status: 'hidden' })).toBeNull();
+    expect(nextChangeMs(active([]))).toBeNull();
+    // an open one closes at 21:00, three hours ahead; one opens at 19:00
+    expect(nextChangeMs(active([raffle()]))).toBe(3 * 3600_000);
+    expect(nextChangeMs(active([raffle(), raffle({ state: 'soon', openAt: at('19:00'), closeAt: at('23:00') })]))).toBe(3600_000);
+    // nothing ahead for one that waits, was drawn or cancelled; a moment already past is not waited for
+    expect(nextChangeMs(active([raffle({ state: 'waiting', closeAt: at('17:00') }), raffle({ state: 'drawn' }), raffle({ state: 'cancelled' })]))).toBeNull();
+    expect(nextChangeMs(active([raffle({ closeAt: at('18:00') })]))).toBeNull();
+    expect(nextChangeMs(active([raffle({ state: 'soon', openAt: at('17:00') }), raffle({ closeAt: at('18:30') })]))).toBe(1800_000);
+  });
+});
+
+describe('«القرعة» on the home page', () => {
+  it('nothing while the raffles are hidden or there is none; asked once with this phone\'s id', async () => {
+    look = () => json({ status: 'hidden' });
+    openHome();
+    await waitFor(() => expect(looks()).toHaveLength(1));
+    expect(looks()[0]?.device).toBe(readDevice().id);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole('region', { name: 'القرعة' })).toBeNull();
+  });
+
+  it('no raffle: no card', async () => {
+    look = () => json(active([]));
+    openHome();
+    await waitFor(() => expect(looks()).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole('region', { name: 'القرعة' })).toBeNull();
+  });
+
+  it('an open raffle: its name and the announcement as the owner wrote them (lines and emoji kept, never HTML, wrapped inside the card), the prize, the closing and the time left on the server\'s clock, the way in', async () => {
+    // an answer may carry more than the card knows: none of it is shown
+    look = () => json(active([{ ...raffle(), entrants: 57 } as SubRaffle]));
+    openHome();
+    const c = await card();
+    expect(c.getByRole('heading', { level: 2, name: 'القرعة' })).toBeTruthy();
+    const li = await item();
+    const title = li.getByRole('heading', { level: 3 });
+    expect(title.textContent).toBe('🎉 قرعة الخميس الكبرى 🎁');
+    expect(title.getAttribute('dir')).toBe('auto');
+    expect(title.className).toContain('[overflow-wrap:anywhere]');
+    expect(title.className).toContain('min-w-0');
+    const note = li.getByLabelText('إعلان القرعة');
+    expect(note.textContent).toBe(NOTE);
+    expect(note.querySelector('b')).toBeNull();
+    expect(note.getAttribute('dir')).toBe('auto');
+    for (const cls of ['whitespace-pre-line', '[overflow-wrap:anywhere]']) expect(note.className, cls).toContain(cls);
+    expect(li.getByText('التسجيل مفتوح')).toBeTruthy();
+    expect(li.getByText('5 فائزين · كرتان لكل فائز')).toBeTruthy();
+    // 18:00 on the server, closing at 21:00: three hours, whatever this phone's clock says
+    expect(li.getByText(/يُغلق التسجيل اليوم 9:00 م/)).toBeTruthy();
+    expect(li.getByText(/^0[23]:(00|59):\d\d$/).textContent).toMatch(/^(03:00:00|02:59:5\d)$/);
+    expect(li.getByRole('button', { name: 'سجّل في القرعة' })).toBeTruthy();
+    // never how many entered (ق-11.121)
+    const all = (await screen.findByRole('region', { name: 'القرعة' })).textContent ?? '';
+    expect(all).not.toContain('57');
+    expect(all).not.toMatch(/مسجّل|مشارك/);
+    expect(looks()).toHaveLength(1);
+  });
+
+  it('a closing already past on the server\'s clock (the answer is a moment old): no «بعد 00:00»', async () => {
+    look = () => json(active([raffle({ note: null, closeAt: iso(SERVER - 1000) })]));
+    openHome();
+    const li = await item();
+    expect(li.getByText('يُغلق التسجيل اليوم 5:59 م')).toBeTruthy();
+    expect(li.queryByText(/^\d\d:\d\d/)).toBeNull();
+    expect(li.queryByText(/بعد/)).toBeNull();
+  });
+
+  it('the time left ticks down every second', async () => {
+    look = () => json(active([raffle({ closeAt: iso(SERVER + 90_000) })]));
+    openHome();
+    const li = await item();
+    const shown = () => li.getByText(/^\d\d:\d\d$/).textContent as string;
+    const first = shown();
+    expect(['01:30', '01:29']).toContain(first);
+    await waitFor(() => expect(shown()).not.toBe(first), { timeout: 2500 });
+    expect(['01:29', '01:28']).toContain(shown());
+  });
+
+  it('asked again a second after a registration closes, counted from the answer', async () => {
+    look = () => json(active([raffle({ closeAt: iso(SERVER + 300) })]));
+    openHome();
+    await item();
+    expect(looks()).toHaveLength(1);
+    look = () => json(active([raffle({ state: 'waiting', closeAt: iso(SERVER + 300) })], SERVER + 1400));
+    await waitFor(() => expect(looks().length).toBe(2), { timeout: 2500 });
+    const li = await item();
+    expect(await li.findByText('بانتظار السحب')).toBeTruthy();
+    expect(li.queryByRole('button', { name: 'سجّل في القرعة' })).toBeNull();
+  });
+
+  it('no announcement: none shown; several raffles: each its own', async () => {
+    look = () => json(active([raffle({ note: null }), raffle({ roundId: 4, key: 'r4', title: 'قرعة ثانية', note: 'نص الثانية', winners: 1, perWinner: 1 })]));
+    openHome();
+    const c = await card();
+    const items = await c.findAllByRole('listitem');
+    expect(items.map((i) => i.getAttribute('aria-label'))).toEqual(['🎉 قرعة الخميس الكبرى 🎁', 'قرعة ثانية']);
+    expect(within(items[0] as HTMLElement).queryByLabelText('إعلان القرعة')).toBeNull();
+    expect(within(items[1] as HTMLElement).getByLabelText('إعلان القرعة').textContent).toBe('نص الثانية');
+    expect(within(items[1] as HTMLElement).getByText('فائز واحد · كرت لكل فائز')).toBeTruthy();
+  });
+});
+
+describe('the way in', () => {
+  it('«سجّل في القرعة»: a window with the announcement, the prize and «اسمك»; 2 to 40 letters; sent cleaned with this phone\'s id; then the entry shows in the card', async () => {
+    openHome();
+    const li = await item();
+    fireEvent.click(li.getByRole('button', { name: 'سجّل في القرعة' }));
+    const sheet = within(await screen.findByRole('dialog', { name: 'سجّل في القرعة' }));
+    expect(sheet.getByText('🎉 قرعة الخميس الكبرى 🎁')).toBeTruthy();
+    expect(sheet.getByLabelText('إعلان القرعة').textContent).toBe(NOTE);
+    expect(sheet.getByText('5 فائزين · كرتان لكل فائز')).toBeTruthy();
+    expect(sheet.getByText('يُغلق التسجيل اليوم 9:00 م. تسجيل واحد لكل مشترك.')).toBeTruthy();
+    const name = sheet.getByLabelText('اسمك') as HTMLInputElement;
+    const send = sheet.getByRole('button', { name: 'سجّلني في القرعة' }) as HTMLButtonElement;
+    expect(name.value).toBe('');
+    expect(send.disabled).toBe(true);
+    expect(sheet.getByText('إن فزت يظهر اسمك مع الفائزين في بطاقة القرعة.')).toBeTruthy();
+    // one letter: not yet, and said once the field is left
+    fireEvent.change(name, { target: { value: ' ع ' } });
+    expect(send.disabled).toBe(true);
+    expect(sheet.queryByText('اكتب اسمك: من 2 إلى 40 حرفاً.')).toBeNull();
+    fireEvent.blur(name);
+    expect(sheet.getByText('اكتب اسمك: من 2 إلى 40 حرفاً.')).toBeTruthy();
+    expect(name.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.change(name, { target: { value: 'ع'.repeat(41) } });
+    expect(send.disabled).toBe(true);
+    fireEvent.change(name, { target: { value: '  أبو   خالد  ' } });
+    expect(send.disabled).toBe(false);
+    expect(sheet.queryByText('اكتب اسمك: من 2 إلى 40 حرفاً.')).toBeNull();
+    look = () => json(active([raffle({ entry: { name: 'أبو خالد', enteredAt: iso(SERVER) } })]));
+    fireEvent.click(send);
+    await waitFor(() => expect(sent('/api/cards/raffle/enter').map((c) => c.body)).toEqual([{ deviceId: readDevice().id, roundId: 3, name: 'أبو خالد' }]));
+    const status = await sheet.findByRole('status');
+    const said = within(status);
+    expect(status.querySelector('p')?.textContent).toBe('✓ تم تسجيلك في القرعة باسم «أبو خالد».');
+    expect(said.getByText('يُغلق التسجيل اليوم 9:00 م، ثم يُسحب الفائزون. تظهر النتيجة في بطاقة القرعة بالصفحة الرئيسية، وإن فزت تجد كرتك في «كروتي».')).toBeTruthy();
+    expect(sheet.queryByLabelText('اسمك')).toBeNull();
+    // the name is kept in this browser for the next time, as the prediction keeps it
+    expect(localStorage.getItem('sa7.predictorName')).toBe('أبو خالد');
+    // the look is asked again: the card says the entry, and the window keeps its name and its words (seen in Chrome: it turned into «عدّل اسمك»)
+    await waitFor(() => expect(looks().length).toBe(2));
+    expect((await (await item()).findByRole('status')).textContent).toBe('✓ أنت مسجّل في القرعة باسم «أبو خالد».');
+    expect(screen.getByRole('dialog').getAttribute('aria-labelledby')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'سجّل في القرعة' })).toBeTruthy();
+    expect(status.querySelector('p')?.textContent).toBe('✓ تم تسجيلك في القرعة باسم «أبو خالد».');
+    fireEvent.click(sheet.getByRole('button', { name: 'إغلاق' }));
+    const entered = await item();
+    expect((await entered.findByRole('status')).textContent).toBe('✓ أنت مسجّل في القرعة باسم «أبو خالد».');
+    expect(entered.queryByRole('button', { name: 'سجّل في القرعة' })).toBeNull();
+  });
+
+  it('the name kept in this browser is offered; an entry\'s name is changed by sending again', async () => {
+    localStorage.setItem('sa7.predictorName', 'سالم العبسي');
+    openHome();
+    fireEvent.click((await item()).getByRole('button', { name: 'سجّل في القرعة' }));
+    let sheet = within(await screen.findByRole('dialog'));
+    expect((sheet.getByLabelText('اسمك') as HTMLInputElement).value).toBe('سالم العبسي');
+    expect((sheet.getByRole('button', { name: 'سجّلني في القرعة' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(sheet.getByRole('button', { name: 'إغلاق' }));
+    expect(sent('/api/cards/raffle/enter')).toEqual([]);
+
+    // entered already under another name: that name, not the browser's
+    look = () => json(active([raffle({ entry: { name: 'أبو خالد', enteredAt: iso(SERVER) } })]));
+    enter = (b) => json({ ok: true, created: false, raffle: raffle({ entry: { name: b.name as string, enteredAt: iso(SERVER) } }) });
+    await askAgain();
+    const li = await item();
+    fireEvent.click(await li.findByRole('button', { name: 'عدّل الاسم' }));
+    sheet = within(await screen.findByRole('dialog', { name: 'عدّل اسمك في القرعة' }));
+    expect((sheet.getByLabelText('اسمك') as HTMLInputElement).value).toBe('أبو خالد');
+    fireEvent.change(sheet.getByLabelText('اسمك'), { target: { value: 'خالد اليمني' } });
+    fireEvent.click(sheet.getByRole('button', { name: 'احفظ الاسم' }));
+    expect((await sheet.findByRole('status')).querySelector('p')?.textContent).toBe('✓ عُدّل اسمك في القرعة باسم «خالد اليمني».');
+    expect(sent('/api/cards/raffle/enter').map((c) => c.body?.name)).toEqual(['خالد اليمني']);
+  });
+
+  it('refused by the server: said in its words, nothing kept, no button to send again', async () => {
+    for (const [reason, words] of [
+      ['closed', 'أُغلق التسجيل في هذه القرعة.'],
+      ['not_open', 'لم يبدأ التسجيل في هذه القرعة بعد.'],
+      ['gone', 'انتهت هذه القرعة.'],
+      ['repeat', 'ربحت كرتاً مجانياً مؤخراً، فلا يُفتح لك التسجيل في هذه القرعة.'],
+    ] as const) {
+      enter = () => json({ ok: false, reason, raffle: null });
+      openHome();
+      fireEvent.click((await item()).getByRole('button', { name: 'سجّل في القرعة' }));
+      const sheet = within(await screen.findByRole('dialog'));
+      fireEvent.change(sheet.getByLabelText('اسمك'), { target: { value: 'أبو خالد' } });
+      fireEvent.click(sheet.getByRole('button', { name: 'سجّلني في القرعة' }));
+      expect((await sheet.findByRole('alert')).textContent, reason).toBe(words);
+      expect(sheet.queryByRole('button', { name: 'سجّلني في القرعة' })).toBeNull();
+      expect(sheet.queryByRole('status')).toBeNull();
+      expect(localStorage.getItem('sa7.predictorName')).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('an error from the server is said, and the name may be sent again', async () => {
+    enter = () => json({ error: { code: 'RATE_LIMITED', message: 'طلبات كثيرة، انتظر قليلاً ثم حاول.', details: null } }, 429);
+    openHome();
+    fireEvent.click((await item()).getByRole('button', { name: 'سجّل في القرعة' }));
+    const sheet = within(await screen.findByRole('dialog'));
+    fireEvent.change(sheet.getByLabelText('اسمك'), { target: { value: 'أبو خالد' } });
+    fireEvent.click(sheet.getByRole('button', { name: 'سجّلني في القرعة' }));
+    expect((await sheet.findByRole('alert')).textContent).toBe('طلبات كثيرة، انتظر قليلاً ثم حاول.');
+    expect((sheet.getByRole('button', { name: 'سجّلني في القرعة' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('inside the network\'s sign-in window nothing is entered: «افتح الاستراحة من Safari أو Chrome» instead (ق-12.6)', async () => {
+    sessionStorage.setItem('sa7.src', 'hs');
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148');
+    openHome();
+    fireEvent.click((await item()).getByRole('button', { name: 'سجّل في القرعة' }));
+    const sheet = within(await screen.findByRole('dialog', { name: 'افتح الاستراحة من Safari أو Chrome' }));
+    expect(sheet.getByText(/لتسجّل توقعك أو تدخل القرعة وتحفظ كروتك افتح الاستراحة من Safari أو Chrome\./)).toBeTruthy();
+    expect(sheet.queryByLabelText('اسمك')).toBeNull();
+    expect(sent('/api/cards/raffle/enter')).toEqual([]);
+  });
+});
+
+describe('what a raffle says to this phone', () => {
+  it('not open yet: when its registration opens and closes, no way in; a daily one between two rounds the same', async () => {
+    look = () => json(active([raffle({ state: 'soon', openAt: at('20:00'), closeAt: at('23:00') }), raffle({ roundId: null, key: 'f9', title: 'قرعة اليوم', note: null, state: 'soon', openAt: at('08:00', 17), closeAt: at('21:00', 17) })]));
+    openHome();
+    const li = await item();
+    expect(li.getByText('قريباً')).toBeTruthy();
+    expect(li.getByText('يبدأ التسجيل اليوم 8:00 م، ويُغلق اليوم 11:00 م.')).toBeTruthy();
+    expect(li.queryByText(/أُغلق التسجيل/)).toBeNull();
+    expect(li.queryByRole('button')).toBeNull();
+    const daily = await item('قرعة اليوم');
+    expect(daily.getByText('يبدأ التسجيل غداً 8:00 ص، ويُغلق غداً 9:00 م.')).toBeTruthy();
+    expect(daily.queryByRole('button')).toBeNull();
+  });
+
+  it('kept out by a card won lately (ق-11.118): when it was won and from when a raffle may be entered again, with the way to «كروتي»; a card of this line\'s other phone: no number, no link', async () => {
+    look = () => json(active([raffle({ blocked: { earlier: { code: '48217731', method: 'lucky', wonAt: at('21:10', 14) }, againAt: at('21:10', 21) } })]));
+    openHome();
+    let li = await item();
+    expect(li.getByText('ربحت كرتاً مجانياً 14 ديسمبر 9:10 م، فلا يُفتح لك التسجيل في هذه القرعة. يحق لك دخول قرعة جديدة من 21 ديسمبر 9:10 م.')).toBeTruthy();
+    expect(li.getByRole('link', { name: 'افتح كروتي' }).getAttribute('href')).toBe('/my-cards');
+    expect(li.queryByRole('button', { name: 'سجّل في القرعة' })).toBeNull();
+    // the card's number is not written in the raffle's card: it is in «كروتي»
+    expect((await screen.findByRole('region', { name: 'القرعة' })).textContent).not.toContain('48217731');
+    cleanup();
+    look = () => json(active([raffle({ state: 'soon', blocked: { earlier: { code: null, method: 'raffle', wonAt: at('21:10', 14) }, againAt: at('21:10', 21) } })]));
+    openHome();
+    li = await item();
+    expect(li.getByText('صُرف كرت لهذا الخط 14 ديسمبر 9:10 م، فلا يُفتح لك التسجيل في هذه القرعة. يحق لك دخول قرعة جديدة من 21 ديسمبر 9:10 م.')).toBeTruthy();
+    expect(li.queryByRole('link')).toBeNull();
+  });
+
+  it('closed and waiting for the draw: said; to the one who entered, with his name', async () => {
+    look = () => json(active([raffle({ state: 'waiting', closeAt: at('17:00') }), raffle({ roundId: 4, key: 'r4', title: 'قرعة ثانية', state: 'waiting', closeAt: at('17:30'), entry: { name: 'أبو خالد', enteredAt: at('10:00') } })]));
+    openHome();
+    const li = await item();
+    expect(li.getByText('أُغلق التسجيل اليوم 5:00 م: بانتظار السحب.')).toBeTruthy();
+    expect(li.queryByRole('button')).toBeNull();
+    expect(li.queryByText(/أنت مسجّل/)).toBeNull();
+    const mine = await item('قرعة ثانية');
+    expect((await screen.findByText(/تظهر النتيجة هنا بعد السحب/)).textContent).toBe('أنت مسجّل باسم «أبو خالد». تظهر النتيجة هنا بعد السحب.');
+    expect(mine.queryByRole('button')).toBeNull();
+  });
+
+  it('drawn: the winners by name as the owner shows them; nothing more for a phone that did not enter', async () => {
+    look = () => json(active([raffle({ state: 'drawn', winnerNames: ['أبو خالد', 'سالم ع.', 'Ali <i>x</i>'] })]));
+    openHome();
+    const li = await item();
+    expect(li.getByText('ظهرت النتيجة')).toBeTruthy();
+    const names = within(li.getByRole('list', { name: 'الفائزون في القرعة' })).getAllByRole('listitem');
+    expect(names.map((n) => n.textContent)).toEqual(['أبو خالد', 'سالم ع.', 'Ali <i>x</i>']);
+    expect(names[2]?.querySelector('i')).toBeNull();
+    expect(li.queryByRole('button')).toBeNull();
+    expect(li.queryByText(/لم يحالفك|مبروك/)).toBeNull();
+    expect(li.queryByText(/أُغلق التسجيل|يُغلق التسجيل|يبدأ التسجيل/)).toBeNull();
+    // drawn with no name shown (the owner's hours are over, or he hid them): no winners' box
+    cleanup();
+    look = () => json(active([raffle({ state: 'drawn', entry: { name: 'ياسر', enteredAt: at('10:00') }, verdict: 'lost' })]));
+    openHome();
+    const lost = await item();
+    expect(lost.queryByRole('list', { name: 'الفائزون في القرعة' })).toBeNull();
+    expect(lost.getByText('لم يحالفك الحظ هذه المرة. بالتوفيق في القرعة القادمة.')).toBeTruthy();
+  });
+
+  it('the winner: «مبروك» opens his cards, each with "نسخ الكرت"; shown, they count as seen; «افتح كروتي» from the card and from the window', async () => {
+    const cards = [
+      { id: 11, code: '48217731', wonAt: at('21:00') },
+      { id: 12, code: '48217732', wonAt: at('21:00') },
+    ];
+    look = () => json(active([raffle({ state: 'drawn', entry: { name: 'أبو خالد', enteredAt: at('10:00') }, verdict: 'won', cards, winnerNames: ['أبو خالد'] })]));
+    const router = openHome();
+    const li = await item();
+    expect(li.getByRole('link', { name: 'افتح كروتي' }).getAttribute('href')).toBe('/my-cards');
+    // the numbers are not in the card of the home page: in the window, and in «كروتي»
+    expect((await screen.findByRole('region', { name: 'القرعة' })).textContent).not.toContain('4821773');
+    expect(sent('/api/cards/seen')).toEqual([]);
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/cards/mine').length).toBe(1));
+    const minesBefore = 1;
+    fireEvent.click(li.getByRole('button', { name: 'مبروك! فزت في القرعة: اعرض كروتك' }));
+    const sheet = within(await screen.findByRole('dialog', { name: 'مبروك! فزت في القرعة' }));
+    expect(sheet.getByText('لك كرتان: أدخل كل كرت منها في صفحة دخول الشبكة.')).toBeTruthy();
+    expect(within(sheet.getByRole('list', { name: 'كروتك' })).getAllByRole('listitem').map((x) => x.textContent)).toEqual(['الكرت 1 من 248217731نسخ الكرت', 'الكرت 2 من 248217732نسخ الكرت']);
+    expect(sheet.getByText('تبقى كروتك محفوظة في «كروتي».')).toBeTruthy();
+    await waitFor(() => expect(sent('/api/cards/seen').map((c) => c.body)).toEqual([{ deviceId: readDevice().id, ids: [11, 12] }]));
+    // seen now: «كروتي» is asked again, so the congratulations panel does not come for them
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/cards/mine').length).toBe(minesBefore + 1));
+    expect(sheet.queryByLabelText('اسمك')).toBeNull();
+    fireEvent.click(sheet.getByRole('link', { name: 'افتح كروتي' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'كروتي' })).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/my-cards');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('the draw comes while the page is open: «كروتي» is asked again at once, so the top bar\'s ticket and the home page\'s strip show the cards; not asked again for cards already known', async () => {
+    const mines = () => calls.filter((c) => c.url === '/api/cards/mine').length;
+    const entry = { name: 'أبو خالد', enteredAt: at('10:00') };
+    const won = raffle({ state: 'drawn', entry, verdict: 'won', cards: [{ id: 11, code: '48217731', wonAt: at('21:00') }, { id: 12, code: '48217732', wonAt: at('21:00') }] });
+    look = () => json(active([raffle({ entry })]));
+    openHome();
+    await item();
+    await waitFor(() => expect(mines()).toBe(1));
+    expect(screen.queryByRole('region', { name: 'كروتي' })).toBeNull();
+    // the same answer again: nothing new for «كروتي»
+    await askAgain();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mines()).toBe(1);
+    look = () => json(active([won]));
+    mine = () => json({ keepDays: 30, items: won.cards.map((c) => ({ ...c, method: 'raffle', match: null, raffle: won.title, prize: 11, seen: false })) });
+    await askAgain();
+    await waitFor(() => expect(mines()).toBe(2));
+    expect((await screen.findByRole('region', { name: 'كروتي' })).textContent).toBe('لديك كرتان في «كروتي»افتح كروتي');
+    expect(within(screen.getByRole('banner')).getByRole('link', { name: 'كروتي: كرتان' })).toBeTruthy();
+    // the look asked again, a later answer with the same cards: «كروتي» is left alone
+    look = () => json(active([won], SERVER + 5000));
+    await askAgain();
+    await waitFor(() => expect(looks().length).toBe(4));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mines()).toBe(2);
+    // the raffle leaves the card (its days are over): no card is new, «كروتي» is left alone
+    look = () => json(active([]));
+    await askAgain();
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'القرعة' })).toBeNull());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mines()).toBe(2);
+    cleanup();
+    // a page opened after the draw: the cards are known from its first answer, one look of «كروتي» as on every page
+    look = () => json(active([won]));
+    calls = [];
+    openHome();
+    await item();
+    await screen.findByRole('region', { name: 'كروتي' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mines()).toBe(1);
+  });
+
+  it('one card: said in the singular; a win of this line\'s other phone: told, without a number', async () => {
+    look = () => json(active([raffle({ state: 'drawn', perWinner: 1, entry: { name: 'أبو خالد', enteredAt: at('10:00') }, verdict: 'won', cards: [{ id: 11, code: '48217731', wonAt: at('21:00') }] })]));
+    openHome();
+    fireEvent.click((await item()).getByRole('button', { name: 'مبروك! فزت في القرعة: اعرض كرتك' }));
+    const sheet = within(await screen.findByRole('dialog'));
+    expect(sheet.getByText('كرتك المجاني: أدخله في صفحة دخول الشبكة.')).toBeTruthy();
+    expect(sheet.getByText('يبقى كرتك محفوظاً في «كروتي».')).toBeTruthy();
+    expect(sheet.getAllByRole('button', { name: 'نسخ الكرت' })).toHaveLength(1);
+    cleanup();
+    for (const [perWinner, words] of [[1, 'فاز هذا الخط في القرعة، وصُرف كرته لجهازه.'], [2, 'فاز هذا الخط في القرعة، وصُرفت كروته لجهازه.']] as const) {
+      look = () => json(active([raffle({ state: 'drawn', perWinner, entry: { name: 'أبو خالد', enteredAt: at('10:00') }, verdict: 'won', cards: [] })]));
+      openHome();
+      const li = await item();
+      expect(li.getByText(words)).toBeTruthy();
+      expect(li.queryByRole('button')).toBeNull();
+      expect(li.queryByRole('link')).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('cancelled: said to the one who entered, with no prize and no way in', async () => {
+    look = () => json(active([raffle({ state: 'cancelled', entry: { name: 'أبو خالد', enteredAt: at('10:00') } })]));
+    openHome();
+    const li = await item();
+    expect(li.getByText('أُلغيت')).toBeTruthy();
+    expect(li.getByText('أُلغيت هذه القرعة.')).toBeTruthy();
+    expect(li.queryByText(/الجائزة/)).toBeNull();
+    expect(li.queryByRole('button')).toBeNull();
+  });
+});
+
+describe('the hotspot\'s link lands on «القرعة»', () => {
+  it('#raffle: the card has that id and the page goes down to it once; without it: no scrolling', async () => {
+    const seen: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this.id);
+    };
+    window.history.replaceState(null, '', '/#raffle');
+    openHome();
+    const region = await screen.findByRole('region', { name: 'القرعة' });
+    expect(region.id).toBe('raffle');
+    await waitFor(() => expect(seen).toEqual(['raffle']));
+    // the card goes (no raffle) and comes back: the page is not pulled down a second time
+    look = () => json(active([]));
+    await askAgain();
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'القرعة' })).toBeNull());
+    look = () => json(active([raffle()]));
+    await askAgain();
+    await screen.findByRole('region', { name: 'القرعة' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(seen).toEqual(['raffle']);
+    cleanup();
+    window.history.replaceState(null, '', '/#predict');
+    openHome();
+    await screen.findByRole('region', { name: 'القرعة' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(seen).toEqual(['raffle']);
+  });
+});

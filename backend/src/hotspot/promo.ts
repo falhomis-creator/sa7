@@ -18,6 +18,13 @@
 // his general text over the predictions), the moment it closes, and the link into the portal.
 // Never how many predicted, how many cards or pools, how the cards are drawn (ق-11.99), the
 // winners, or a row id: the item's key is a hash of the match, for "shown already" on the phone.
+//
+// T141.3 (ق-11.116, ق-11.135): and one item per raffle whose registration is open and that the
+// owner chose to show here (raffles.hotspot), at most RAFFLES_MAX: its name, «يُغلق التسجيل اليوم
+// 9:00 م», his announcement as he wrote it, the moment the registration closes, and the link to
+// the portal's «القرعة» card. Never how many entered, the prize's cards or their pool, the winners,
+// or a row id. Matches and raffles together are the nearest to close first, ITEMS_MAX at most, and
+// neither kind hides the other entirely: the first line of login.html is the nearest of all.
 // Every text is plain text: the hotspot page puts it in with textContent, never as HTML.
 //
 // The pages themselves (T135.2) keep a fixed address of the portal and accept only paths from
@@ -29,14 +36,17 @@ import path from 'node:path';
 import type { Db } from '../db/db.js';
 import { readMaintenance } from '../admin/maintenance.js';
 import { predictProblem, readPredictNote, refreshRounds } from '../cards/predict.js';
+import { raffleProblem } from '../cards/raffle.js';
 import { currentValue } from '../settings/save.js';
 
 /** The format's version: the hotspot pages skip what they do not know (T135.2). */
 export const PROMO_VERSION = 1;
 /** Seconds a phone (and the hotspot's proxy) may keep the answer: nginx's Cache-Control too. */
 export const PROMO_TTL_S = 15;
-/** The most matches in one answer. */
+/** The most items in one answer, and the most matches among them. */
 export const ITEMS_MAX = 3;
+/** The most raffles among them (T141.3). */
+export const RAFFLES_MAX = 2;
 /** Rebuilt this often (milliseconds) besides the owner's changes. */
 export const REFRESH_MS = 30_000;
 /** The path nginx answers, and the file under <root>\data it serves. */
@@ -45,23 +55,26 @@ export const PROMO_FILE = path.join('public', 'hotspot-promo.json');
 /** Where the link of a prediction takes the phone: the portal's home, at «توقّع واربح» (PredictCard). */
 export const PREDICT_PATH = '/?src=hs#predict';
 export const PREDICT_LABEL = 'توقّع الآن';
+/** Where the link of a raffle takes the phone: the portal's home, at «القرعة» (RaffleCard). */
+export const RAFFLE_PATH = '/?src=hs#raffle';
+export const RAFFLE_LABEL = 'سجّل في القرعة';
 
 export type PromoPage = 'login' | 'alogin' | 'status';
 export interface PromoItem {
-  /** A hash of the match: the same while the match is open, for "shown already" on the phone (cap). */
+  /** A hash of the match or of the raffle's round: the same while it is open, for "shown already" on the phone (cap). */
   key: string;
-  kind: 'predict';
+  kind: 'predict' | 'raffle';
   /** The hotspot pages that show it. */
   where: PromoPage[];
-  /** «الهلال × النصر». */
+  /** «الهلال × النصر»; a raffle's name. */
   title: string;
-  /** «دوري روشن السعودي · اليوم 9:00 م». */
+  /** «دوري روشن السعودي · اليوم 9:00 م»; «يُغلق التسجيل اليوم 9:00 م». */
   sub: string;
-  /** The owner's text for the match, or his general text over the predictions; null: none. */
+  /** The owner's text for the match, or his general text over the predictions; a raffle's announcement; null: none. */
   body: string | null;
-  /** Unix seconds: the item is not shown from then on (the kickoff), by the phone's clock too. */
+  /** Unix seconds: the item is not shown from then on (the kickoff; the registration's close), by the phone's clock too. */
   until: number;
-  /** Unix seconds the page counts down to (the kickoff). */
+  /** Unix seconds the page counts down to (the same moment). */
   countdownTo: number;
   /** Hours before the window of alogin.html shows this item again on the same phone; 0: every sign-in. */
   cap: number;
@@ -155,7 +168,46 @@ export function buildPromo(db: Db, nowS: number): Promo {
         cta: { label: PREDICT_LABEL, path: PREDICT_PATH },
       });
   }
-  return { v: PROMO_VERSION, ttl: PROMO_TTL_S, on: true, note: s.note || null, items };
+  const raffles: PromoItem[] = [];
+  if (raffleProblem(db) === null) {
+    // only a registration that is open now: the clock opens and closes the rounds (RaffleClock), this only reads them
+    const rows = db
+      .prepare(
+        `SELECT r.id, r.close_at, f.title, f.note FROM raffle_rounds r JOIN raffles f ON f.id = r.raffle_id
+          WHERE r.status = 'open' AND r.open_at <= ?1 AND r.close_at > ?1 AND f.hotspot = 1
+          ORDER BY r.close_at, r.id LIMIT ?2`,
+      )
+      .all(nowS, RAFFLES_MAX) as unknown as { id: number; close_at: number; title: string; note: string | null }[];
+    for (const r of rows)
+      raffles.push({
+        key: raffleKey(r.id),
+        kind: 'raffle',
+        where: ['login', 'alogin', 'status'],
+        title: r.title,
+        sub: `يُغلق التسجيل ${whenWords(r.close_at, nowS)}`,
+        body: r.note,
+        until: r.close_at,
+        countdownTo: r.close_at,
+        cap: s.capHours,
+        cta: { label: RAFFLE_LABEL, path: RAFFLE_PATH },
+      });
+  }
+  return { v: PROMO_VERSION, ttl: PROMO_TTL_S, on: true, note: s.note || null, items: nearest(items, raffles) };
+}
+
+const raffleKey = (roundId: number): string => `r-${createHash('sha256').update(`sa7-hotspot\u0000raffle\u0000${roundId}`).digest('hex').slice(0, 12)}`;
+
+/**
+ * The matches and the raffles together, the nearest to close first, ITEMS_MAX at most. Three
+ * matches that close before the day's raffle would hide it: the nearest raffle then takes the last
+ * place (it closes after them, so the order holds). The raffles are fewer than ITEMS_MAX, so a
+ * match is never hidden by them.
+ */
+function nearest(matches: PromoItem[], raffles: PromoItem[]): PromoItem[] {
+  const out = [...matches, ...raffles].sort((a, b) => a.until - b.until).slice(0, ITEMS_MAX);
+  const first = raffles[0];
+  if (first && !out.some((i) => i.kind === 'raffle')) out[out.length - 1] = first;
+  return out;
 }
 
 /** The file's text: one line of JSON (the same answer gives the same text, so nothing is rewritten for nothing). */

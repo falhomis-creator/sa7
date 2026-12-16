@@ -666,15 +666,17 @@ export const KEPT_CARDS_MAX = 50;
 export interface KeptCard {
   id: number;
   code: string;
-  method: 'lucky' | 'treasure' | 'prediction';
+  method: 'lucky' | 'treasure' | 'prediction' | 'raffle';
   match: string | null;
+  /** T141.3: the raffle of a raffle's card; absent in a card kept before. */
+  raffle?: string | null;
   /** T131.3: the prize of a prediction's card; absent in a card kept before. */
   tier?: 'score' | 'outcome' | null;
   wonAt: string;
   /** Until when it stays on this phone (ISO). */
   until: string;
 }
-const METHODS = ['lucky', 'treasure', 'prediction'];
+const METHODS = ['lucky', 'treasure', 'prediction', 'raffle'];
 const isKept = (x: unknown): x is KeptCard =>
   isRecord(x) &&
   typeof x.id === 'number' &&
@@ -685,6 +687,7 @@ const isKept = (x: unknown): x is KeptCard =>
   x.code.length <= 64 &&
   METHODS.includes(x.method as string) &&
   (x.match === null || typeof x.match === 'string') &&
+  (x.raffle === undefined || x.raffle === null || typeof x.raffle === 'string') &&
   (x.tier === undefined || x.tier === null || x.tier === 'score' || x.tier === 'outcome') &&
   typeof x.wonAt === 'string' &&
   !Number.isNaN(Date.parse(x.wonAt)) &&
@@ -703,7 +706,7 @@ export function keptCards(now: number = Date.now()): KeptCard[] {
  * until their days are over. Nothing written when nothing changed.
  */
 export function keepCards(items: Omit<KeptCard, 'until'>[], keepDays: number, now: number = Date.now()): void {
-  const fresh = items.map((i) => ({ id: i.id, code: i.code, method: i.method, match: i.match, tier: i.tier ?? null, wonAt: i.wonAt, until: new Date(Date.parse(i.wonAt) + keepDays * 86_400_000).toISOString() })).filter(isKept);
+  const fresh = items.map((i) => ({ id: i.id, code: i.code, method: i.method, match: i.match, raffle: i.raffle ?? null, tier: i.tier ?? null, wonAt: i.wonAt, until: new Date(Date.parse(i.wonAt) + keepDays * 86_400_000).toISOString() })).filter(isKept);
   const ids = new Set(fresh.map((x) => x.id));
   const next = [...fresh, ...keptCards(now).filter((x) => !ids.has(x.id))].filter((x) => Date.parse(x.until) > now).sort((a, b) => Date.parse(b.wonAt) - Date.parse(a.wonAt)).slice(0, KEPT_CARDS_MAX);
   if (JSON.stringify(next) === JSON.stringify(keptCards(now))) return;

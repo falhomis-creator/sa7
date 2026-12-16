@@ -2,13 +2,16 @@
 // T111: the line "مركز التحميل · قريباً" is gone with the centre itself (cancelled 2026-12-03);
 // every line left opens a page, so there is no "soon" state any more.
 // T129.6: «كروتي», the free cards won on this phone.
+// T141.3 (ق-11.136): «كروتي» is the first line, and says how many cards this phone has.
+import type { ReactNode } from 'react';
 import { Link } from 'react-router';
+import { MyCardsNote } from '../components/MyCardsLinks';
 import { BUILD } from '../lib/api';
 
-const ITEMS: { label: string; note: string; to: string }[] = [
+const ITEMS: { label: string; note: ReactNode; to: string }[] = [
+  { label: 'كروتي', note: <MyCardsNote />, to: '/my-cards' },
   { label: 'الأقسام', note: 'أفلام، مسلسلات، وكل الأقسام', to: '/browse' },
   { label: 'سجل المشاهدة', note: 'ما شاهدته على هذا الجهاز', to: '/history' },
-  { label: 'كروتي', note: 'الكروت المجانية التي ربحتها', to: '/my-cards' },
   { label: 'اطلب فيلماً أو مسلسلاً', note: 'وحالة طلباتي', to: '/request' },
   { label: 'تحميل VLC', note: 'لتشغيل الصيغ القديمة', to: '/get-vlc' },
   { label: 'المساعدة', note: 'كيف تشاهد، وامسح بياناتي', to: '/help' },

@@ -8,7 +8,7 @@ import { copyText } from '../player/external';
 import { inSignInWindow, portalAddress } from '../lib/captive';
 import { CardDialog } from './CardDialog';
 
-const WHY = 'أنت داخل نافذة تسجيل الدخول للشبكة، وهي تُغلق وتنسى ما فيها. لتسجّل توقعك وتحفظ كروتك افتح الاستراحة من Safari أو Chrome.';
+const WHY = 'أنت داخل نافذة تسجيل الدخول للشبكة، وهي تُغلق وتنسى ما فيها. لتسجّل توقعك أو تدخل القرعة وتحفظ كروتك افتح الاستراحة من Safari أو Chrome.';
 
 /** The address, left to right, and «نسخ الرابط». */
 export function PortalAddress() {

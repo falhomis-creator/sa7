@@ -283,6 +283,15 @@ describe('open', () => {
     expect(within(c).queryByRole('button', { name: 'اسحب كرتك الآن' })).toBeNull();
   });
 
+  it('T141.3 (ق-11.118): a card won in a raffle lately holds the lucky hour back the same way, and is named for the raffle', async () => {
+    look = () => json(open({ mine: { code: 'R-55', method: 'raffle', wonAt: '2026-12-06T12:00:00Z' }, againAt: '2026-12-13T12:00:00Z' }));
+    openHome();
+    const c = await card();
+    await within(c).findByText('R-55');
+    expect(within(c).getByText(/^كرتك المجاني من القرعة،/)).toBeTruthy();
+    expect(within(c).queryByRole('button', { name: 'اسحب كرتك الآن' })).toBeNull();
+  });
+
   it('too many presses: the server\'s words under the button, which stays', async () => {
     look = () => json(open());
     drawn = () => json({ error: { code: 'RATE_LIMITED', message: 'طلبات كثيرة، حاول بعد قليل.', details: null } }, 429);

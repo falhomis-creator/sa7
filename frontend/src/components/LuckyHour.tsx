@@ -23,7 +23,7 @@ import { CardCode } from './CardCode';
 export type LuckyStatus = 'hidden' | 'waiting' | 'open' | 'ended';
 export interface Mine {
   code: string | null;
-  method: 'lucky' | 'treasure' | 'prediction';
+  method: 'lucky' | 'treasure' | 'prediction' | 'raffle';
   wonAt: string;
 }
 export type LuckyState =
@@ -60,7 +60,7 @@ export const NEAR_EVERY_MS = 5_000;
 export const NEAR_MS = 2 * 60_000;
 
 const CARDS: CountForms = { none: 'لا كروت', one: 'كرت واحد', two: 'كرتان', few: 'كروت', many: 'كرتاً', unit: 'كرت' };
-const HOW: Record<Mine['method'], string> = { lucky: 'من ساعة الحظ', treasure: 'من هدية المشاهدة', prediction: 'من توقّع المباراة' };
+const HOW: Record<Mine['method'], string> = { lucky: 'من ساعة الحظ', treasure: 'من هدية المشاهدة', prediction: 'من توقّع المباراة', raffle: 'من القرعة' };
 
 /** How soon to ask again: every few seconds while the hour is open or near. */
 export function refreshEvery(d: Lucky | undefined, phoneNow: number = Date.now()): number {

@@ -1,26 +1,33 @@
 // T129.6 — "الكروت المجانية" on the server (decision ق-11; run by verify-cards.ps1).
 // T130.2: the hidden treasure for watchers only (FR-1613): migration 015, its settings, and who is
 // left out for downloading. T131: films and series only, no copy of the live playlists (ق-11.98).
+// T141.3: the raffle, the fourth way (FR-1621): migration 023_raffles with every reference whole
+// after it, the raffles and their rounds, their books, and what a phone and the hotspot are told.
 //   node deploy\verify\cards.mjs [--port 80]
 //
-// It reads and asks only: it draws no card, opens no box, sends no prediction, changes no setting.
+// It reads and asks only: it draws no card, opens no box, sends no prediction, enters no raffle,
+// changes no setting.
 // What it leaves behind:
 //   - its own admin session (15 minutes), removed at the end
 //   - a few answers that write nothing: a made-up treasure ticket (refused: bad_ticket), a
-//     prediction with a wrong body (422), "seen" for a card that is not the phone's (0 marked), an
+//     prediction with a wrong body (422), an entry into a raffle with a wrong body (422) and one into
+//     a round that does not exist (gone), "seen" for a card that is not the phone's (0 marked), an
 //     upload LOOK (commit: false) of about 1 MB to a pool that does not exist (422), to see nginx
 //     let a whole cards file through
 //
-//   1. the database: migrations 013_free_cards to 018_predict_paths_names and the copy before them; the
+//   1. the database: migrations 013_free_cards to 018_predict_paths_names, 023_raffles, and the copy before them; the
 //      switches as set; the pools (free, held, given); the matches opened for predictions; the
 //      winners by way, today and in all; and the books balance: every card given has one winner
 //      and every winner a given card; no card held for a match that is closed; a match's own cards
-//      left after it closed (to move or delete)
+//      left after it closed (to move or delete). T141: no reference broken by 023's rebuilt tables;
+//      every open round of a raffle holds its prize; every winner of a raffle took all his cards;
+//      a round that waits for its draw, and a daily raffle whose day was passed over, are said
 //   2. as the owner (127.0.0.1): the cards page's answer, its totals against the database; the
 //      list of predictions; the owner's card routes refused from a phone and without a session;
 //      an upload of a whole file passes nginx
 //   3. as a phone through nginx: the lucky hour, the treasure, the predictions and «كروتي»
-//      answer, never cached; the refusals above. T130: the treasure's answer of a watcher (no pages).
+//      answer, never cached; the refusals above. T141: the raffles' answer never says how many
+//      entered, and the hotspot's file tells the open raffles the owner shows there, no more. T130: the treasure's answer of a watcher (no pages).
 //      T131: nginx's config without the copy of the live playlists (ق-11.98), its old path 404, the
 //      owner's text not naming live channels, a playlist of a channel still served
 //   4. no card number in the logs of nginx or of the backend (ق-11.24): the cards given and up to
@@ -80,6 +87,8 @@ const DEFAULTS = {
   'cards.treasure.note': 'شاهد فيلماً أو حلقة، وقد تظهر لك «هدية المشاهدة» عند خروجك من المشغّل: صندوق فيه كرت مجاني.',
   'cards.treasure.dl_note': 'هدية المشاهدة متوقفة مؤقتاً لهذا الجهاز لأن تحميله تجاوز الحد. تعود تلقائياً بعد انتهاء المدة.',
   'cards.predict.enabled': false,
+  'cards.raffle.enabled': false,
+  'cards.raffle.winners_hours': 24,
 };
 const lans = Object.values(os.networkInterfaces())
   .flat()
@@ -144,7 +153,7 @@ const n = (sql, ...args) => Number(db.prepare(sql).get(...args)?.n ?? 0);
 
 // ---------------------------------------------------------------- 1. the database
 function database() {
-  heading('1. The database (migrations 013_free_cards to 018_predict_paths_names)');
+  heading('1. The database (migrations 013_free_cards to 018_predict_paths_names, and 023_raffles)');
   if (!fs.existsSync(DB)) {
     fail('data\\sa7.db', `${DB} not found`);
     return false;
@@ -183,9 +192,18 @@ function database() {
     return false;
   }
   pass('Migration 018_predict_paths_names (T134)', `applied ${at(18)}`);
-  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-01[345678]\.db$/.test(f)).sort() : [];
+  if (!at(23)) {
+    fail('Migration 023_raffles (T141)', 'not applied: git pull, then deploy.ps1, then run this again');
+    return false;
+  }
+  pass('Migration 023_raffles (T141)', `applied ${at(23)}`);
+  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-0(1[345678]|23)\.db$/.test(f)).sort() : [];
   if (copies.length) pass('The copy before migrating', `data\\backups\\${copies.at(-1)}`);
-  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db to -018.db: was the database new?');
+  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db to -018.db or -023.db: was the database new?');
+  // T141 (ق-11.112): 023 rebuilt cards, card_batches and card_wins with their rows; nothing may point at a row that is gone
+  const broken = db.prepare('PRAGMA foreign_key_check').all();
+  if (broken.length) fail('Every reference whole after 023', `${broken.length} row(s) pointing at a row that is gone (${[...new Set(broken.map((b) => `${b.table} -> ${b.parent}`))].join(', ')}): send me logs\\verify\\cards.json`);
+  else pass('Every reference whole after 023', 'PRAGMA foreign_key_check finds nothing');
 
   // the switches as set
   const on = (k) => (setting(k) === true ? 'on' : 'off');
@@ -205,6 +223,7 @@ function database() {
   const hourNow = Math.floor(nowS() / 3600);
   info('Downloads per hour (015)', `${n('SELECT count(*) AS n FROM download_hours WHERE hour > ?', hourNow - 24)} row(s) in the last 24 hours, ${n('SELECT count(*) AS n FROM download_hours')} kept in all (9 days at most)`);
   info('The match prediction', on('cards.predict.enabled'));
+  info('The raffle (T141)', `${on('cards.raffle.enabled')}; a drawn raffle's winners are named on the home page for ${setting('cards.raffle.winners_hours')} hour(s)`);
   if (setting('cards.enabled') !== true) info('Nothing shows to subscribers', 'the general switch is off (the state after deploy): the checklist says when to turn it on');
   if (!env.SA7_GRANT_SECRET) warn('SA7_GRANT_SECRET', 'not in .env: a treasure box showing when the backend restarts cannot be opened after it');
   else pass('SA7_GRANT_SECRET', 'in .env: a treasure box survives a restart of the backend');
@@ -240,24 +259,30 @@ function database() {
   info('Prediction rounds', `${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at > ?", now)} open, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'open' AND kickoff_at <= ?", now)} waiting for a result, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'settled'")} given out, ${n("SELECT count(*) AS n FROM prediction_rounds WHERE status = 'cancelled'")} cancelled`);
   const today = yemenDay(now);
   const by = (m, day) => n(`SELECT count(*) AS n FROM card_wins WHERE method = ?${day ? ' AND day = ?' : ''}`, ...(day ? [m, day] : [m]));
-  info('Cards given', ['lucky', 'treasure', 'prediction'].map((m) => `${m} ${by(m, today)} today / ${by(m)} in all`).join('; '));
+  raffles(now);
+  info('Cards given', ['lucky', 'treasure', 'prediction', 'raffle'].map((m) => `${m} ${by(m, today)} today / ${by(m)} in all`).join('; '));
 
   // the books balance
   const wonNoWinner = n("SELECT count(*) AS n FROM cards c WHERE c.status = 'won' AND NOT EXISTS (SELECT 1 FROM card_wins w WHERE w.card_id = c.id)");
   const winnerNotWon = n("SELECT count(*) AS n FROM card_wins w JOIN cards c ON c.id = w.card_id WHERE c.status <> 'won'");
   if (wonNoWinner || winnerNotWon) fail('Every card given has one winner', `${wonNoWinner} card(s) given with no winner, ${winnerNotWon} winner(s) of a card not given: send me logs\\verify\\cards.json`);
   else pass('Every card given has one winner', `${n('SELECT count(*) AS n FROM card_wins')} winner(s), each of one card given`);
-  const heldClosed = n("SELECT count(*) AS n FROM cards c JOIN prediction_rounds r ON r.id = c.round_id WHERE c.status = 'reserved' AND r.status <> 'open'");
-  const heldLost = n("SELECT count(*) AS n FROM cards c WHERE c.status = 'reserved' AND NOT EXISTS (SELECT 1 FROM prediction_rounds r WHERE r.id = c.round_id)");
-  if (heldClosed || heldLost) fail('No card held for a match that is over', `${heldClosed} held for a closed match, ${heldLost} for no match: they would never come back to their pool`);
-  else pass('No card held for a match that is over', `${n("SELECT count(*) AS n FROM cards WHERE status = 'reserved'")} held, each for an open match`);
+  // T141: a card is held for an open match or for an open round of a raffle, never for both, never for neither
+  const heldClosed =
+    n("SELECT count(*) AS n FROM cards c JOIN prediction_rounds r ON r.id = c.round_id WHERE c.status = 'reserved' AND r.status <> 'open'") +
+    n("SELECT count(*) AS n FROM cards c JOIN raffle_rounds r ON r.id = c.raffle_round_id WHERE c.status = 'reserved' AND r.status <> 'open'");
+  const heldLost = n(
+    "SELECT count(*) AS n FROM cards c WHERE c.status = 'reserved' AND NOT EXISTS (SELECT 1 FROM prediction_rounds r WHERE r.id = c.round_id) AND NOT EXISTS (SELECT 1 FROM raffle_rounds r WHERE r.id = c.raffle_round_id)",
+  );
+  if (heldClosed || heldLost) fail('No card held for a match or a raffle that is over', `${heldClosed} held for a closed match or raffle, ${heldLost} for none: they would never come back to their pool`);
+  else pass('No card held for a match or a raffle that is over', `${n("SELECT count(*) AS n FROM cards WHERE status = 'reserved'")} held, each for an open match or an open raffle`);
   // T132 (ق-11.101, ق-11.103): a pool's open prize holds winners × per_winner; a winner's cards are all of one round and one winner, the first named by them
   const heldWrong = n(
     "SELECT count(*) AS n FROM prediction_rounds r WHERE r.status = 'open' AND r.pool_id IS NOT NULL AND (SELECT count(*) FROM cards c WHERE c.round_id = r.id AND c.status = 'reserved') <> r.winners * r.per_winner",
   );
   const strayCards = n(
     `SELECT count(*) AS n FROM card_wins w LEFT JOIN card_wins l ON l.id = w.lead_id
-      WHERE w.lead_id IS NOT NULL AND (l.id IS NULL OR l.lead_id IS NOT NULL OR l.round_id IS NOT w.round_id OR l.ip IS NOT w.ip OR l.device_id IS NOT w.device_id)`,
+      WHERE w.lead_id IS NOT NULL AND (l.id IS NULL OR l.lead_id IS NOT NULL OR l.round_id IS NOT w.round_id OR l.raffle_round_id IS NOT w.raffle_round_id OR l.ip IS NOT w.ip OR l.device_id IS NOT w.device_id)`,
   );
   const shortWinners = n(
     `SELECT count(*) AS n FROM predictions p JOIN prediction_rounds r ON r.id = p.round_id
@@ -268,7 +293,54 @@ function database() {
   else pass('Each winner\'s cards (T132)', 'every open prize holds winners × cards each, and every winner took all their cards together');
   const left = n("SELECT count(*) AS n FROM cards c JOIN prediction_rounds r ON r.id = c.round_id WHERE c.pool_id IS NULL AND c.status = 'available' AND r.status <> 'open'");
   if (left) info('A match\'s own cards left', `${left}: «التوقعات» in the cards page, move them to a pool or delete them`);
+  raffleBooks();
   return true;
+}
+
+// ---------------------------------------------------------------- T141: the raffles
+/** The raffles and their rounds as they stand; what waits for the owner is said. */
+function raffles(now) {
+  const of = (where) => n(`SELECT count(*) AS n FROM raffles WHERE ${where}`);
+  info('Raffles', `${of("repeat = 'once' AND status = 'active'")} once and going, ${of("repeat = 'daily' AND status = 'active'")} daily and going, ${of("repeat = 'daily' AND status = 'stopped'")} daily and stopped, ${of("status = 'done'")} done`);
+  const rounds = (where, ...args) => n(`SELECT count(*) AS n FROM raffle_rounds r JOIN raffles f ON f.id = r.raffle_id WHERE ${where}`, ...args);
+  info(
+    'Raffle rounds',
+    `${rounds("r.status = 'open' AND r.open_at <= ?1 AND r.close_at > ?1", now)} with the registration open, ${rounds("r.status = 'open' AND r.open_at > ?", now)} not open yet, ${rounds("r.status = 'drawn'")} drawn, ${rounds("r.status = 'cancelled'")} cancelled; ${n('SELECT count(*) AS n FROM raffle_entries')} entr(ies) kept (90 days after a round closes)`,
+  );
+  const mine = rounds("r.status = 'open' AND r.close_at <= ? AND f.draw = 'manual'", now);
+  if (mine) info('Raffles waiting for «اسحب الآن»', `${mine}: «القرعة» in the cards page (the header of the panel says so too)`);
+  // one that draws by itself is drawn within seconds of its close (the clock ticks every 20 s) while the switches are on
+  const late = rounds("r.status = 'open' AND r.close_at <= ? AND f.draw = 'auto'", now - 120);
+  if (late && setting('cards.enabled') === true && setting('cards.raffle.enabled') === true) warn('A raffle not drawn', `${late} round(s) closed more than two minutes ago and still not drawn: is Sa7Backend running? (services.msc)`);
+  else if (late) info('Raffles closed while switched off', `${late}: drawn when the cards and the raffle are switched on again, or by «اسحب الآن»`);
+  const skipped = db.prepare("SELECT skip_reason AS reason, count(*) AS n FROM raffles WHERE repeat = 'daily' AND status = 'active' AND skip_reason IS NOT NULL GROUP BY skip_reason").all();
+  if (skipped.length) info('Daily raffles whose day was passed over', `${skipped.map((s) => `${s.n} for ${s.reason}`).join(', ')}: the reason and what to do are in «القرعة»`);
+}
+
+/** The raffle's books (ق-11.115, ق-11.117): what is held, what was given, and to whom. */
+function raffleBooks() {
+  // an open round from a pool holds winners × cards each; one with its own cards has them all waiting
+  const heldWrong = n(
+    `SELECT count(*) AS n FROM raffle_rounds r WHERE r.status = 'open'
+        AND (SELECT count(*) FROM cards c WHERE c.raffle_round_id = r.id AND ((r.pool_id IS NOT NULL AND c.status = 'reserved') OR (r.pool_id IS NULL AND c.pool_id IS NULL AND c.status = 'available'))) <> r.winners * r.per_winner`,
+  );
+  const twoOpen = n("SELECT count(*) AS n FROM (SELECT raffle_id FROM raffle_rounds WHERE status = 'open' GROUP BY raffle_id HAVING count(*) > 1)");
+  // every winner took all his cards, of his round; never more winners than the raffle has
+  const shortWinners = n(
+    `SELECT count(*) AS n FROM raffle_entries e JOIN raffle_rounds r ON r.id = e.round_id
+      WHERE e.win_id IS NOT NULL AND (SELECT count(*) FROM card_wins w WHERE (w.id = e.win_id OR w.lead_id = e.win_id) AND w.method = 'raffle' AND w.raffle_round_id = r.id) <> r.per_winner`,
+  );
+  const tooMany = n("SELECT count(*) AS n FROM raffle_rounds r WHERE (SELECT count(*) FROM raffle_entries e WHERE e.round_id = r.id AND e.win_id IS NOT NULL) > r.winners");
+  const noEntry = n("SELECT count(*) AS n FROM card_wins w WHERE w.method = 'raffle' AND w.lead_id IS NULL AND NOT EXISTS (SELECT 1 FROM raffle_entries e WHERE e.win_id = w.id) AND EXISTS (SELECT 1 FROM raffle_entries e WHERE e.round_id = w.raffle_round_id)");
+  const wonEarly = n("SELECT count(*) AS n FROM raffle_entries e JOIN raffle_rounds r ON r.id = e.round_id WHERE e.win_id IS NOT NULL AND r.status <> 'drawn'");
+  if (heldWrong || twoOpen || shortWinners || tooMany || noEntry || wonEarly)
+    fail(
+      'The raffle\'s books (T141)',
+      `${heldWrong} open round(s) holding other than winners × cards each, ${twoOpen} raffle(s) with two open rounds, ${shortWinners} winner(s) with another count of cards, ${tooMany} round(s) with more winners than set, ${noEntry} card(s) given to nobody who entered, ${wonEarly} winner(s) of a round not drawn: send me logs\\verify\\cards.json`,
+    );
+  else pass('The raffle\'s books (T141)', 'every open round holds its prize, one open round a raffle, and every winner took all his cards after the draw');
+  const left = n("SELECT count(*) AS n FROM cards c JOIN raffle_rounds r ON r.id = c.raffle_round_id WHERE c.pool_id IS NULL AND c.status = 'available' AND r.status <> 'open'");
+  if (left) info('A raffle\'s own cards left', `${left}: «القرعة» in the cards page, move them to a pool or delete them`);
 }
 
 // ---------------------------------------------------------------- 2. as the owner
@@ -283,23 +355,34 @@ async function asOwner() {
   if (r.status !== 200) fail('GET /api/admin/cards', `HTTP ${r.status}`);
   else {
     const o = r.json;
-    const missing = ['lucky', 'treasure', 'predict'].filter((k) => !o?.[k]);
-    if (missing.length) fail('The cards page', `no ${missing.join(', ')} in the answer: this backend is older than T129.5`);
-    else pass('The cards page', `the lucky hour, the treasure and the prediction are in it (as ${who})`);
+    const missing = ['lucky', 'treasure', 'predict', 'raffle'].filter((k) => !o?.[k]);
+    if (missing.length) fail('The cards page', `no ${missing.join(', ')} in the answer: this backend is older than ${missing.includes('raffle') && missing.length === 1 ? 'T141' : 'T129.5'}`);
+    else pass('The cards page', `the lucky hour, the treasure, the prediction and the raffle are in it (as ${who})`);
     const t = o?.treasure;
     if (t && (!t.excluded || !('dlBlock' in (t.settings ?? {})))) fail('The treasure in the cards page', 'no downloaders in the answer: this backend is older than T130');
     else if (t) info('Left out of the treasure now for downloading', t.settings.dlBlock ? `${t.excluded.devices} device(s) and ${t.excluded.addresses} address(es)` : 'the rule is off');
     const free = n("SELECT count(*) AS n FROM cards c JOIN card_pools p ON p.id = c.pool_id WHERE c.status = 'available' AND p.archived = 0");
     const held = n("SELECT count(*) AS n FROM cards WHERE status = 'reserved' OR (status = 'available' AND pool_id IS NULL)");
-    if (o?.totals?.available === free && o?.totals?.reserved === held) pass('Its numbers', `${free} free, ${held} held for matches: as in the database`);
+    if (o?.totals?.available === free && o?.totals?.reserved === held) pass('Its numbers', `${free} free, ${held} held for matches and raffles: as in the database`);
     else fail('Its numbers', `the page says ${o?.totals?.available} free and ${o?.totals?.reserved} held, the database ${free} and ${held}`);
   }
   r = await admin('/api/admin/cards/rounds');
   if (r.status === 200 && Array.isArray(r.json?.rounds) && Array.isArray(r.json?.upcoming)) pass('The predictions tab', `${r.json.rounds.length} round(s) listed, ${r.json.upcoming.filter((m) => m.rounds?.score === null || m.rounds?.outcome === null).length} coming match(es) with a prize still to open`);
   else fail('GET /api/admin/cards/rounds', `HTTP ${r.status}`);
 
+  // T141: the raffle's tab, and what the header of every admin page is told (ق-11.126)
+  r = await admin('/api/admin/cards/raffles');
+  if (r.status === 200 && Array.isArray(r.json?.raffles) && Array.isArray(r.json?.rounds) && r.json?.alerts) {
+    const waiting = n("SELECT count(*) AS n FROM raffle_rounds WHERE status = 'open' AND close_at <= ?", nowS());
+    pass('The raffle\'s tab', `${r.json.raffles.length} raffle(s) and ${r.json.rounds.length} round(s) listed; ${r.json.alerts.waiting} waiting for «اسحب الآن», ${r.json.alerts.skipped.length} daily passed over`);
+    if (r.json.alerts.waiting > waiting) fail('The raffle\'s alert', `the tab says ${r.json.alerts.waiting} waiting, the database has ${waiting} closed and not drawn`);
+  } else fail('GET /api/admin/cards/raffles', `HTTP ${r.status}`);
+  r = await admin('/api/admin/me');
+  if (r.status === 200 && typeof r.json?.alerts?.raffles === 'number' && typeof r.json?.alerts?.raffleSkipped === 'number') pass('The header\'s alerts', `raffles ${r.json.alerts.raffles}, raffleSkipped ${r.json.alerts.raffleSkipped}`);
+  else fail('The header\'s alerts', `no raffles / raffleSkipped in GET /api/admin/me (HTTP ${r.status}): this backend is older than T141.2`);
+
   // refused from a phone and without a session
-  for (const p of ['/api/admin/cards', '/api/admin/cards/rounds', '/api/admin/cards/wins']) {
+  for (const p of ['/api/admin/cards', '/api/admin/cards/rounds', '/api/admin/cards/wins', '/api/admin/cards/raffles']) {
     const fromPhone = phone ? await req(`${phone}${p}`, { headers: { Cookie: cookie } }) : null;
     const noSession = await req(`${owner}${p}`);
     if ((fromPhone === null || fromPhone.status === 403) && noSession.status === 401) pass(`${p} from a phone / without a session`, `${fromPhone?.status ?? 'no LAN address'} / 401`);
@@ -329,6 +412,8 @@ async function asPhone() {
     ['/api/cards/treasure', (j) => j?.status === 'hidden' || (j?.status === 'active' && typeof j.seconds === 'number' && 'note' in j && 'excluded' in j && !('pages' in j))],
     // T131: the matches, each with its prizes; never how the cards are drawn (ق-11.99)
     ['/api/cards/predict', (j) => j?.status === 'hidden' || (Array.isArray(j?.matches) && 'note' in j && !/"draw":|lottery/.test(JSON.stringify(j)))],
+    // T141: the raffles; never how many entered (ق-11.121), never a pool or how it is drawn
+    ['/api/cards/raffle', (j) => j?.status === 'hidden' || (j?.status === 'active' && typeof j.now === 'string' && Array.isArray(j.raffles) && !/"entrants"|"eligible"|"pool|"draw"/.test(JSON.stringify(j)))],
     ['/api/cards/mine', (j) => Array.isArray(j?.items) && typeof j?.keepDays === 'number'],
   ]) {
     const r = await req(`${phone}${p}`, { headers: h });
@@ -344,10 +429,41 @@ async function asPhone() {
   r = await req(`${phone}/api/cards/predict`, { method: 'POST', body: { deviceId: MY_DEVICE, roundId: 0, home: 1, away: 0 } });
   if (r.status === 422) pass('A prediction with a wrong body', '422: nothing written');
   else fail('A prediction with a wrong body', `HTTP ${r.status}`);
+  // T141: an entry with no name is refused before anything is looked at; a round that does not exist is "gone"
+  r = await req(`${phone}/api/cards/raffle/enter`, { method: 'POST', body: { deviceId: MY_DEVICE, roundId: 999_999_999 } });
+  if (r.status === 422) pass('An entry into a raffle with a wrong body', '422: nothing written');
+  else fail('An entry into a raffle with a wrong body', `HTTP ${r.status}`);
+  r = await req(`${phone}/api/cards/raffle/enter`, { method: 'POST', body: { deviceId: MY_DEVICE, roundId: 999_999_999, name: 'verify' } });
+  if (r.status === 200 && r.json?.ok === false && r.json?.reason === 'gone') pass('An entry into a round that does not exist', 'refused: gone');
+  else fail('An entry into a round that does not exist', `HTTP ${r.status} ${JSON.stringify(r.json)?.slice(0, 120)}`);
+  if (n('SELECT count(*) AS n FROM raffle_entries WHERE device_id = ?', MY_DEVICE)) fail('This script entered a raffle', 'an entry of its device is in raffle_entries: send me logs\\verify\\cards.json');
+  await hotspotRaffles();
   r = await req(`${phone}/api/cards/seen`, { method: 'POST', body: { deviceId: MY_DEVICE, ids: [1] } });
   if (r.status === 200 && r.json?.marked === 0) pass('"seen" for a card that is not the phone\'s', 'nothing marked');
   else fail('"seen" for a card that is not the phone\'s', `HTTP ${r.status} ${JSON.stringify(r.json)}`);
   await liveOut();
+}
+
+// ---------------------------------------------------------------- T141.3: the raffles in the hotspot's file
+// The sign-in pages are told the raffles whose registration is open and that the owner shows there
+// (ق-11.116, ق-11.135): two at most, with the name, the closing and the announcement; nothing of
+// who entered, of cards or of pools. The file is rewritten every 30 seconds: a raffle that opened or
+// closed in the last minute may not be in step yet.
+async function hotspotRaffles() {
+  const r = await req(`${phone}/api/public/hotspot-promo`);
+  if (r.status !== 200 || typeof r.json?.on !== 'boolean') {
+    warn('The hotspot\'s file', `HTTP ${r.status}: verify-hotspot.ps1 checks it; the raffles in it were not looked at`);
+    return;
+  }
+  const told = (r.json.items ?? []).filter((i) => i.kind === 'raffle');
+  const now = nowS();
+  const open = n("SELECT count(*) AS n FROM raffle_rounds r JOIN raffles f ON f.id = r.raffle_id WHERE r.status = 'open' AND r.open_at <= ?1 AND r.close_at > ?1 AND f.hotspot = 1", now);
+  const should = r.json.on && setting('cards.enabled') === true && setting('cards.raffle.enabled') === true ? Math.min(2, open) : 0;
+  const leak = /"entrants"|"winners"|"perWinner"|"pool/.test(JSON.stringify(told));
+  const wrongLink = told.some((i) => i.cta?.path !== '/?src=hs#raffle');
+  if (leak || wrongLink) fail('The raffles in the hotspot\'s file', `${leak ? 'a count or a pool is told; ' : ''}${wrongLink ? 'a link that is not the raffle\'s' : ''}`);
+  else if (told.length === should) pass('The raffles in the hotspot\'s file', `${told.length} told (${open} open and shown there; two at most), each with its name, its closing and its link`);
+  else warn('The raffles in the hotspot\'s file', `${told.length} told, ${should} expected: the file is rewritten every 30 seconds; run this again in a minute`);
 }
 
 // ---------------------------------------------------------------- T131.2: live channels are not watching

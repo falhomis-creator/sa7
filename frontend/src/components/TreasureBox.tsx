@@ -30,7 +30,7 @@ export { TREASURE_KEY } from '../lib/treasure';
 export type RollAnswer = { box: false } | { box: true; ticket: string; expiresAt: string; expiresInS: number };
 export interface Earlier {
   code: string | null;
-  method: 'lucky' | 'treasure' | 'prediction';
+  method: 'lucky' | 'treasure' | 'prediction' | 'raffle';
   wonAt: string;
 }
 export type OpenResult =

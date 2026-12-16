@@ -238,11 +238,11 @@
     else s.appendChild(document.createTextNode(CSS));
     (document.head || document.getElementsByTagName('head')[0] || document.body).appendChild(s);
   }
-  /** The words that differ by kind: the prediction's, or the general ones for any other offer. */
+  /** The words that differ by kind: the prediction's, the raffle's (T141.3), or the general ones for any other offer. */
   function words(it) {
-    return it.kind === 'predict'
-      ? { label: 'توقّع واربح', left: 'يُقفل التوقع بعد ', go: 'إلى التوقع', title: 'توقّع واربح في استراحة نت صح' }
-      : { label: 'استراحة نت صح', left: 'ينتهي بعد ', go: 'إليه في الاستراحة', title: 'استراحة نت صح' };
+    if (it.kind === 'predict') return { label: 'توقّع واربح', left: 'يُقفل التوقع بعد ', go: 'إلى التوقع', title: 'توقّع واربح في استراحة نت صح' };
+    if (it.kind === 'raffle') return { label: 'القرعة', left: 'يُغلق التسجيل بعد ', go: 'إلى القرعة', title: 'قرعة في استراحة نت صح' };
+    return { label: 'استراحة نت صح', left: 'ينتهي بعد ', go: 'إليه في الاستراحة', title: 'استراحة نت صح' };
   }
   function stripContent(box, it, go) {
     box.appendChild(el('span', 'sa7hs-chip', words(it).label));

@@ -8,12 +8,14 @@ import { deviceId, keepCards } from '../device/store';
 import { api } from './api';
 import type { CountForms } from './format';
 
-export type CardMethod = 'lucky' | 'treasure' | 'prediction';
+export type CardMethod = 'lucky' | 'treasure' | 'prediction' | 'raffle';
 export interface MyCard {
   id: number;
   code: string;
   method: CardMethod;
   match: string | null;
+  /** T141: the raffle of a raffle's card, by the name the owner gave it; null for the other ways, absent in a card kept before. */
+  raffle?: string | null;
   /** T131.2: the prize of a prediction's card (ق-11.92); null for the other ways, absent in a card kept before. */
   tier?: 'score' | 'outcome' | null;
   /** T132: the first card of its winner's prize, the same for all of them (ق-11.104); null for the other ways, absent in a card kept before. */
@@ -29,7 +31,7 @@ export interface MyCards {
 /** «كرت واحد»، «كرتان»، «3 كروت»: the cards counted (shared by the prediction, the congratulations panel). */
 export const CARDS: CountForms = { none: 'لا كروت', one: 'كرت واحد', two: 'كرتان', few: 'كروت', many: 'كرتاً', unit: 'كرت' };
 export const MY_CARDS_KEY = ['cards', 'mine'] as const;
-export const METHOD_NAME: Record<CardMethod, string> = { lucky: 'ساعة الحظ', treasure: 'هدية المشاهدة', prediction: 'توقّع المباراة' };
+export const METHOD_NAME: Record<CardMethod, string> = { lucky: 'ساعة الحظ', treasure: 'هدية المشاهدة', prediction: 'توقّع المباراة', raffle: 'القرعة' };
 /** What a prediction's winner got right (T131.3, ق-11.92): the card of the match, «كروتي» and the congratulations panel. */
 export const TIER_WON: Record<'score' | 'outcome', string> = { score: 'أصبت النتيجة بالضبط', outcome: 'أصبت الفائز' };
 

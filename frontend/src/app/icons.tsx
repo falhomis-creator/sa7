@@ -26,6 +26,10 @@ export const MoreIcon = (p: P) => (
 export const HistoryIcon = (p: P) => (
   <svg {...base(p)}><path d="M3.6 13.5a8.5 8.5 0 1 0 1.9-7" /><path d="M3 3.5v4h4" /><path d="M12 7.5V12l3 2" /></svg>
 );
+/** A ticket: «كروتي», the free cards won on this phone (T141.3). */
+export const TicketIcon = (p: P) => (
+  <svg {...base(p)}><path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6Z" /><path d="M14 5v2M14 11v2M14 17v2" /></svg>
+);
 export const CloseIcon = (p: P) => (
   <svg {...base(p)}><path d="M6 6l12 12M18 6 6 18" /></svg>
 );

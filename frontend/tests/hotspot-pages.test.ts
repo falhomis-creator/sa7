@@ -328,6 +328,67 @@ describe('status.html: the line, not a window', () => {
   });
 });
 
+describe('a raffle (T141.3; ق-11.116, ق-11.135): its own words on the three pages, its name and announcement as text', () => {
+  const NAME = '🎉 قرعة الخميس الكبرى 🎁';
+  const TEXT = '🎁 سحب على 5 كروت فئة 500 🎉\nالسحب بعد صلاة العشاء\n<b>بالتوفيق</b>';
+  const raffle = (more: Record<string, unknown> = {}) =>
+    item({ key: 'r-0123456789ab', kind: 'raffle', title: NAME, sub: 'يُغلق التسجيل اليوم 9:00 م', body: TEXT, cta: { label: 'سجّل في القرعة', path: '/?src=hs#raffle' }, ...more });
+
+  it('login.html: «القرعة», the name and the closing; a tap sends the sign-in on to the raffle', async () => {
+    reply = promo([raffle()]);
+    loginPage();
+    load().login();
+    await settle();
+    const a = document.querySelector('#sa7hs-strip a.sa7hs-strip') as HTMLAnchorElement;
+    expect(a.querySelector('.sa7hs-chip')?.textContent).toBe('القرعة');
+    expect(a.querySelector('.sa7hs-title')?.textContent).toBe(NAME);
+    expect(a.querySelector('.sa7hs-sub')?.textContent).toBe('يُغلق التسجيل اليوم 9:00 م');
+    expect(a.textContent).toContain('اضغط هنا ثم أدخل كرتك، لتنتقل بعد الدخول إلى القرعة مباشرة');
+    a.click();
+    const forms = document.forms as unknown as Record<string, HTMLFormElement>;
+    expect((forms.login?.elements.namedItem('dst') as HTMLInputElement).value).toBe(`${PORTAL}/?src=hs#raffle`);
+    expect((forms.sendin?.elements.namedItem('dst') as HTMLInputElement).value).toBe(`${PORTAL}/?src=hs#raffle`);
+    expect(a.textContent).toContain('✓ أدخل كرتك الآن، وستنتقل بعد الدخول إلى القرعة');
+  });
+
+  it('alogin.html: the window named for the raffle, the announcement with its lines and emoji and no tag, the time left to the close, the way to it', async () => {
+    reply = promo([raffle()]);
+    load().alogin();
+    await settle();
+    const b = document.querySelector('.sa7hs-box') as HTMLElement;
+    expect(b.querySelector('#sa7hs-title')?.textContent).toBe('قرعة في استراحة نت صح');
+    expect(b.querySelector('.sa7hs-item .sa7hs-title')?.textContent).toBe(NAME);
+    expect(b.querySelector('.sa7hs-item .sa7hs-sub')?.textContent).toBe('يُغلق التسجيل اليوم 9:00 م');
+    const body = b.querySelector('.sa7hs-item .sa7hs-body') as HTMLElement;
+    expect(body.textContent).toBe(TEXT);
+    expect(body.querySelector('b')).toBeNull();
+    expect(b.querySelector('.sa7hs-left')?.textContent).toBe('يُغلق التسجيل بعد 03:00:00');
+    expect(b.textContent).not.toContain('توقّع');
+    expect((b.querySelector('.sa7hs-main') as HTMLAnchorElement).href).toBe(`${PORTAL}/?src=hs#raffle`);
+    // the announcement keeps its lines, and a long word or a row of emoji breaks inside the window
+    const css = document.getElementById('sa7hs-css')?.textContent ?? '';
+    expect(css).toMatch(/\.sa7hs-item \.sa7hs-body\{[^}]*white-space:pre-line/);
+    expect(css).toMatch(/\.sa7hs-box\{[^}]*max-width:400px[^}]*overflow-wrap:break-word/);
+    expect(css).toMatch(/\.sa7hs-strip\{[^}]*overflow-wrap:break-word/);
+  });
+
+  it('with a match: each its own words; the window is named for the first; status.html links to the raffle', async () => {
+    reply = promo([raffle({ until: KICK - 600, countdownTo: KICK - 600 }), item()]);
+    load().alogin();
+    await settle();
+    const b = document.querySelector('.sa7hs-box') as HTMLElement;
+    expect(b.querySelector('#sa7hs-title')?.textContent).toBe('قرعة في استراحة نت صح');
+    expect([...b.querySelectorAll('.sa7hs-left')].map((x) => x.textContent)).toEqual(['يُغلق التسجيل بعد 02:50:00', 'يُقفل التوقع بعد 03:00:00']);
+    document.body.innerHTML = '<div id="sa7hs-strip"></div>';
+    load().status();
+    await settle();
+    const a = document.querySelector('a.sa7hs-strip') as HTMLAnchorElement;
+    expect(a.href).toBe(`${PORTAL}/?src=hs#raffle`);
+    expect(a.querySelector('.sa7hs-chip')?.textContent).toBe('القرعة');
+    expect(a.textContent).toContain('سجّل في القرعة');
+  });
+});
+
 describe('sa7theme.css: one look for the three pages', () => {
   it('ASCII only, no MikroTik variable sign, no file from elsewhere, no CSS variables', () => {
     expect([...THEME].filter((c) => c.charCodeAt(0) > 0x7f)).toEqual([]);
