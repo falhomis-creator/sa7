@@ -459,6 +459,20 @@ describe('the raffle (T141.1): the subscriber\'s routes and the owner\'s, throug
       expect((await owner(method, url, body)).statusCode, url).toBe(422);
   });
 
+  it('T141.2: what waits for the owner is told to the header of every admin page and to the cards\' first tab (ق-11.125, ق-11.126)', async () => {
+    const alerts = async () => (await owner('GET', '/api/admin/me')).json().alerts as Record<string, number>;
+    expect(await alerts()).toMatchObject({ raffles: 0, raffleSkipped: 0 });
+    // one he draws himself, closing at 21:02; a daily one whose pool cannot give its prize today
+    expect((await owner('POST', '/api/admin/cards/raffles', { title: 'يدوية', repeat: 'once', draw: 'manual', poolId: 1, winners: 1, closeAt: '2026-12-07T21:02', commit: true })).statusCode).toBe(201);
+    expect((await owner('POST', '/api/admin/cards/raffles', { title: 'يومية', repeat: 'daily', draw: 'auto', poolId: 1, winners: 9, openTime: '20:00', closeTime: '23:00', commit: true })).json().raffle).toMatchObject({ skipped: { day: '2026-12-07', reason: 'stock' } });
+    expect(await alerts()).toMatchObject({ raffles: 0, raffleSkipped: 1 });
+    clock = Date.parse('2026-12-07T18:02:00Z');
+    expect(await alerts()).toMatchObject({ raffles: 1, raffleSkipped: 1 });
+    expect((await owner('GET', '/api/admin/cards')).json().raffle).toEqual({ enabled: true, winnersHours: 24, problem: null, open: 0, waiting: 1, soon: 0, daily: 1, skipped: 1 });
+    expect((await owner('POST', '/api/admin/cards/raffle-rounds/1/draw')).statusCode).toBe(200);
+    expect(await alerts()).toMatchObject({ raffles: 0, raffleSkipped: 1 });
+  });
+
   it('the owner\'s routes are his alone: no session, no entry; a change needs the header', async () => {
     expect((await app.inject({ method: 'GET', url: '/api/admin/cards/raffles', remoteAddress: '127.0.0.1' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/api/admin/cards/raffles', remoteAddress: '127.0.0.1', headers: { cookie }, payload: { ...open, commit: true } })).statusCode).toBe(403);

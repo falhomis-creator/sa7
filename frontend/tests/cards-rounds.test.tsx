@@ -87,6 +87,7 @@ function backend(c: Call): Response {
       lucky: { settings: off, pool: null, problem: 'off', state: { status: 'hidden', now: iso(S) }, window: { startAt: iso(S + 3 * 3600), endAt: iso(S + 4 * 3600), open: false } },
       treasure: { settings: { enabled: false, seconds: 120, chance: 20, daily: 0, poolId: null, dlBlock: true, dlGb: 2, dlHours: 24, note: '', dlNote: '' }, pool: null, problem: 'off', givenToday: 0, stopped: null, excluded: { devices: 0, addresses: 0 } },
       predict: { enabled: predictOn, note: predictNote, problem: predictOn ? null : 'off', open: list.rounds.filter((r) => r.state === 'open').length, waiting: list.rounds.filter((r) => r.state === 'waiting').length, winnersHours },
+      raffle: { enabled: false, winnersHours: 24, problem: 'off', open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0 },
     });
   }
   if (path === '/api/admin/settings' && c.method === 'PUT') {

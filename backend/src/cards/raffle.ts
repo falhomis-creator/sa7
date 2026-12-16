@@ -770,9 +770,52 @@ export function rafflesAdmin(db: Db, nowS: number): RafflesAdmin {
     raffles: views,
     rounds,
     alerts: {
-      waiting: rounds.filter((r) => r.state === 'waiting').length,
+      waiting: raffleAlerts(db, nowS).waiting,
       skipped: views.filter((v) => v.status === 'active' && v.skipped !== null).map((v) => ({ raffleId: v.id, title: v.title, day: (v.skipped as { day: string }).day, reason: (v.skipped as { reason: SkipReason }).reason })),
     },
+  };
+}
+
+/**
+ * What needs the owner, counted cheaply for the header of every admin page (GET /api/admin/me, asked
+ * every 10 seconds; ق-11.126): the rounds whose registration closed and that wait for him (those he
+ * draws by his button; and those that draw by themselves while the cards or the raffles are
+ * switched off, which nothing but he can move), and the daily raffles whose last day was passed over.
+ */
+export function raffleAlerts(db: Db, nowS: number): { waiting: number; skipped: number } {
+  const stuck = raffleProblem(db) !== null;
+  return {
+    waiting: n(db, `SELECT COUNT(*) AS n FROM raffle_rounds r JOIN raffles f ON f.id = r.raffle_id WHERE r.status = 'open' AND r.close_at <= ?${stuck ? '' : " AND f.draw = 'manual'"}`, nowS),
+    skipped: n(db, "SELECT COUNT(*) AS n FROM raffles WHERE repeat = 'daily' AND status = 'active' AND skip_reason IS NOT NULL"),
+  };
+}
+
+export interface RaffleSummary {
+  enabled: boolean;
+  /** The hours a drawn round's winners are named in the raffle's card of the home page (cards.raffle.winners_hours). */
+  winnersHours: number;
+  problem: 'system_off' | 'off' | null;
+  /** Rounds whose registration is open, that wait for their draw, and whose registration has not opened yet. */
+  open: number;
+  waiting: number;
+  soon: number;
+  /** Daily raffles that go on, and those of them whose last day was passed over. */
+  daily: number;
+  skipped: number;
+}
+
+/** The raffle in GET /api/admin/cards (the card of «طرق التوزيع» and the overview's line), as the lucky hour and the prediction are. */
+export function raffleSummary(db: Db, nowS: number): RaffleSummary {
+  raffleTick(db, nowS);
+  return {
+    enabled: readRaffleEnabled(db),
+    winnersHours: readRaffleHours(db),
+    problem: raffleProblem(db),
+    open: n(db, "SELECT COUNT(*) AS n FROM raffle_rounds WHERE status = 'open' AND open_at <= ?1 AND close_at > ?1", nowS),
+    waiting: n(db, "SELECT COUNT(*) AS n FROM raffle_rounds WHERE status = 'open' AND close_at <= ?", nowS),
+    soon: n(db, "SELECT COUNT(*) AS n FROM raffle_rounds WHERE status = 'open' AND open_at > ?", nowS),
+    daily: n(db, "SELECT COUNT(*) AS n FROM raffles WHERE repeat = 'daily' AND status = 'active'"),
+    skipped: raffleAlerts(db, nowS).skipped,
   };
 }
 

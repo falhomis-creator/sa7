@@ -45,6 +45,43 @@ function open(path = '/admin') {
 const header = () => screen.getByRole('banner');
 const navLink = (label: string) => within(screen.getByRole('navigation', { name: 'أقسام الإدارة' })).getByRole('link', { name: new RegExp(`^${label}`) });
 
+describe('the raffles in the header (T141.2, ق-11.126)', () => {
+  it('a raffle that waits for the draw is as loud as a match without a result: a chip to the raffle\'s tab, the menu\'s number, a line on the overview', async () => {
+    current = me({ matches: 1, raffles: 2, raffleSkipped: 1 });
+    open();
+    const chip = await screen.findByRole('link', { name: 'قرعات أُغلق تسجيلها وتنتظر «اسحب الآن»: 2' });
+    expect([chip.textContent, chip.getAttribute('href')]).toEqual(['قرعة تنتظر سحبك: 2', '/admin/cards?tab=raffle']);
+    const skipped = screen.getByRole('link', { name: 'قرعات يومية لم تُفتح جولتها: 1' });
+    expect([skipped.textContent, skipped.getAttribute('href')]).toEqual(['قرعة يومية لم تُفتح: 1', '/admin/cards?tab=raffle']);
+    // the same look as the matches' chip, and right after it
+    const match = screen.getByRole('link', { name: /^مباريات بلا نتيجة/ });
+    expect(chip.className).toBe(match.className);
+    expect(within(header()).getAllByRole('link').map((a) => a.textContent).slice(1, 4)).toEqual(['مباريات تحتاجك: 1', 'قرعة تنتظر سحبك: 2', 'قرعة يومية لم تُفتح: 1']);
+    // the menu counts both on the cards' page; the tab's title counts all
+    expect(navLink('الكروت المجانية').textContent).toBe('الكروت المجانية3');
+    expect(countFor(current, 'cards')).toBe(3);
+    expect(countFor(current, 'matches')).toBe(1);
+    expect(titleWith('لوحة الإدارة', current)).toBe('(4) لوحة الإدارة');
+    const lines = within(await screen.findByRole('list', { name: 'ما ينتظرك' })).getAllByRole('status');
+    const waiting = lines.find((li) => li.textContent?.includes('اسحب الآن')) as HTMLElement;
+    expect(waiting.textContent).toBe('قرعتان أُغلق تسجيلهما وتنتظران «اسحب الآن». افتح الصفحة');
+    expect(within(waiting).getByRole('link', { name: 'افتح الصفحة' }).getAttribute('href')).toBe('/admin/cards?tab=raffle');
+    expect(lines.find((li) => li.textContent?.includes('يومية'))?.textContent).toBe('قرعة يومية لم تُفتح جولتها: المخزون أو السقف اليومي أو الفئة، أو جولة سابقة تنتظر سحبك. افتح الصفحة');
+  });
+
+  it('nothing waits: no chip, no number; one waiting says it in the singular', async () => {
+    current = me({ raffles: 0, raffleSkipped: 0 });
+    expect(alertsOf(current)).toEqual([]);
+    expect(countFor(current, 'cards')).toBe(0);
+    // a backend from before the raffle sends no such counts
+    expect(alertsOf(me())).toEqual([]);
+    const one = alertsOf(me({ raffles: 1 }));
+    expect(one.map((a) => [a.key, a.page, a.query, a.count, a.tone, a.chip])).toEqual([['raffles', 'cards', '?tab=raffle', 1, 'warn', 'قرعة تنتظر سحبك: 1']]);
+    expect(one[0]?.line).toBe('قرعة أُغلق تسجيلها وتنتظر «اسحب الآن».');
+    expect(alertsOf(me({ raffles: 3, raffleSkipped: 2 })).map((a) => a.line)).toEqual(['3 قرعات أُغلق تسجيلها وتنتظر «اسحب الآن».', 'قرعتان يوميتان لم تُفتح جولتاهما: المخزون أو السقف اليومي أو الفئة، أو جولة سابقة تنتظر سحبك.']);
+  });
+});
+
 describe('the header, the menu, the overview', () => {
   it('each thing that waits: a chip to its page, its number in the menu, a line on the overview, the total in the tab', async () => {
     current = me({ reports: 3, requests: 12, channelsDown: 1, pendingSections: 2 }, true);

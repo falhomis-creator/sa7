@@ -15,6 +15,7 @@ import { isCode, parseCodes, SAMPLES_MAX, UPLOAD_MAX_CARDS } from './codes.js';
 import { luckyAdmin, type LuckyAdmin } from './lucky.js';
 import { predictAdmin, type PredictAdmin } from './predict.js';
 import type { Running } from './downloaders.js';
+import { raffleSummary, type RaffleSummary } from './raffle.js';
 import { treasureAdmin, type TreasureAdmin } from './treasure.js';
 import { readCardSettings, type CardSettings } from './settings.js';
 
@@ -148,11 +149,15 @@ export interface Overview {
   treasure: TreasureAdmin;
   /** T129.5: the match prediction. */
   predict: PredictAdmin;
+  /** T141.2: the raffle. */
+  raffle: RaffleSummary;
 }
 
 export function overview(db: Db, nowS: number, running: readonly Running[] = []): Overview {
   // first: a postponed match's round gives its cards back before they are counted
   const predict = predictAdmin(db, nowS);
+  // and a raffle that closed is drawn, a daily one opened, before the cards are counted
+  const raffle = raffleSummary(db, nowS);
   const today = yemenDay(nowS);
   const pools = listPools(db);
   const n = (sql: string, ...args: (string | number)[]) => (db.prepare(sql).get(...args) as { n: number }).n;
@@ -169,6 +174,7 @@ export function overview(db: Db, nowS: number, running: readonly Running[] = [])
     lucky: luckyAdmin(db, nowS),
     treasure: treasureAdmin(db, nowS, running),
     predict,
+    raffle,
   };
 }
 

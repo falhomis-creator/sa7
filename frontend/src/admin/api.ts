@@ -23,7 +23,8 @@ export interface AdminMe {
   backup?: { lastOkAt: string | null; lastRunAt: string | null; lastError: string | null } | null;
   /** newFolders (decision ق-02): NAS folders with media that no library holds, found after the first look. */
   /** matches (decision ق-16): those that wait for a result, or that the source gives another one than the owner's. */
-  alerts: { reports: number; requests: number; channelsDown: number; pendingSections: number; newFolders?: number; matches?: number };
+  /** raffles, raffleSkipped (T141.2, ق-11.126): rounds that wait for the owner's draw; daily raffles whose day was passed over. */
+  alerts: { reports: number; requests: number; channelsDown: number; pendingSections: number; newFolders?: number; matches?: number; raffles?: number; raffleSkipped?: number };
 }
 
 let onUnauthorized: (() => void) | null = null;

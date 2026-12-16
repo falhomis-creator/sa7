@@ -22,6 +22,7 @@ import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import { clientKey, isFromServer } from '../lib/clientKey.js';
 import { AppError } from '../lib/errors.js';
+import { raffleAlerts } from '../cards/raffle.js';
 import { openAlerts } from '../live/health.js';
 import { attentionIds } from '../matches/store.js';
 import { currentValue } from '../settings/save.js';
@@ -303,6 +304,13 @@ export function adminAuthRoutes(app: FastifyInstance, d: AdminDeps): void {
     const matches = attentionIds(d.db, Math.floor(now() / 1000)).length;
     // backup: null while a backup succeeded in the last 48 hours (T114, decision ل8)
     const backup = d.backupAlert?.() ?? null;
-    return { username: req.admin?.username, maintenance, backup, alerts: { reports: openReportTitles(d.db), requests, channelsDown: openAlerts(d.db), pendingSections: pending, newFolders: newFolderCount(d.db), matches } };
+    // raffles: rounds that wait for his «اسحب الآن»; raffleSkipped: daily raffles whose day was passed over (ق-11.126)
+    const raffle = raffleAlerts(d.db, Math.floor(now() / 1000));
+    return {
+      username: req.admin?.username,
+      maintenance,
+      backup,
+      alerts: { reports: openReportTitles(d.db), requests, channelsDown: openAlerts(d.db), pendingSections: pending, newFolders: newFolderCount(d.db), matches, raffles: raffle.waiting, raffleSkipped: raffle.skipped },
+    };
   });
 }

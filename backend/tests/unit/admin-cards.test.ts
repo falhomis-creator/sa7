@@ -88,6 +88,8 @@ describe('the first tab', () => {
         excluded: { devices: 0, addresses: 0 },
       },
       predict: { enabled: false, note: 'توقّع نتيجة المباراة قبل صافرة البداية، وقد تربح كرتاً مجانياً. بالتوفيق!', problem: 'system_off', open: 0, waiting: 0, winnersHours: 24 },
+      // T141.2: the raffle
+      raffle: { enabled: false, winnersHours: 24, problem: 'system_off', open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0 },
     });
   });
 

@@ -4,7 +4,8 @@
 // From GET /api/admin/me, asked every 10 seconds, also while the tab is in the background:
 //   - a chip in the header for each thing that waits, linking to its page: maintenance on, channels
 //     that stopped, titles with open reports, new requests, new libraries to activate, new NAS
-//     folders that no library holds (decision ق-02), matches without a result (decision ق-16)
+//     folders that no library holds (decision ق-02), matches without a result (decision ق-16),
+//     raffles that wait for his draw and daily raffles whose day was passed over (T141.2, ق-11.126)
 //   - the same number beside the page's name in the menu, and a line for each on the overview
 //   - the browser tab's title starts with the total, "(3) لوحة الإدارة…", for a tab left open
 //   - a report or request that arrives while the panel is open is said once (a polite live region,
@@ -17,11 +18,13 @@ import type { AdminMe } from './api';
 
 export const ME_EVERY_MS = 10_000;
 
-export type AlertKey = 'backup' | 'channelsDown' | 'reports' | 'requests' | 'pendingSections' | 'newFolders' | 'matches';
+export type AlertKey = 'backup' | 'channelsDown' | 'reports' | 'requests' | 'pendingSections' | 'newFolders' | 'matches' | 'raffles' | 'raffleSkipped';
 export interface Alert {
   key: AlertKey;
   /** The admin page it belongs to, under /admin; null: none (the backup is done on the server). */
   page: string | null;
+  /** Where in that page, "?tab=raffle"; none: its top. */
+  query?: string;
   count: number;
   /** The chip in the header. */
   chip: string;
@@ -97,6 +100,14 @@ export function alertsOf(me: AdminMe, nowMs: number = Date.now()): Alert[] {
   const matches = a.matches;
   if (matches)
     out.push({ key: 'matches', page: 'matches', count: matches, tone: 'warn', chip: `مباريات تحتاجك: ${matches}`, label: `مباريات بلا نتيجة، أو نتيجتها عند المصدر غير نتيجتك: ${matches}`, line: `${many(matches, 'مباراة تنتظر نتيجتها', 'مباراتان تنتظران نتيجتيهما', 'مباريات تنتظر نتائجها', 'مباراة تنتظر نتيجتها')}، أو أعطى المصدر لها نتيجة غير نتيجتك.` });
+  // T141.2 (ق-11.126): a raffle whose registration closed waits for «اسحب الآن», as loud as a match without a result
+  const raffles = a.raffles;
+  if (raffles)
+    out.push({ key: 'raffles', page: 'cards', query: '?tab=raffle', count: raffles, tone: 'warn', chip: `قرعة تنتظر سحبك: ${raffles}`, label: `قرعات أُغلق تسجيلها وتنتظر «اسحب الآن»: ${raffles}`, line: `${many(raffles, 'قرعة أُغلق تسجيلها وتنتظر', 'قرعتان أُغلق تسجيلهما وتنتظران', 'قرعات أُغلق تسجيلها وتنتظر', 'قرعة أُغلق تسجيلها وتنتظر')} «اسحب الآن».` });
+  // a daily raffle whose round did not open on its last day: no cards enough, no room in the cap, its pool gone, or yesterday's still to draw
+  const skipped = a.raffleSkipped;
+  if (skipped)
+    out.push({ key: 'raffleSkipped', page: 'cards', query: '?tab=raffle', count: skipped, tone: 'warn', chip: `قرعة يومية لم تُفتح: ${skipped}`, label: `قرعات يومية لم تُفتح جولتها: ${skipped}`, line: `${many(skipped, 'قرعة يومية لم تُفتح جولتها', 'قرعتان يوميتان لم تُفتح جولتاهما', 'قرعات يومية لم تُفتح جولاتها', 'قرعة يومية لم تُفتح جولتها')}: المخزون أو السقف اليومي أو الفئة، أو جولة سابقة تنتظر سحبك.` });
   // decision ق-02; a backend from before it sends no such count
   const folders = a.newFolders;
   if (folders)
@@ -104,9 +115,9 @@ export function alertsOf(me: AdminMe, nowMs: number = Date.now()): Alert[] {
   return out;
 }
 
-/** The number beside a page's name in the menu (0: none). */
+/** The number beside a page's name in the menu (0: none): everything that waits on that page. */
 export function countFor(me: AdminMe, page: string): number {
-  return alertsOf(me).find((a) => a.page === page)?.count ?? 0;
+  return alertsOf(me).filter((a) => a.page === page).reduce((s, a) => s + a.count, 0);
 }
 
 /** The tab's title with the total in front: "(3) لوحة الإدارة - …". */
@@ -158,7 +169,7 @@ export function HeaderAlerts({ me }: { me: AdminMe }) {
         ) : (
         <Link
           key={a.key}
-          to={`/admin/${a.page}`}
+          to={`/admin/${a.page}${a.query ?? ''}`}
           aria-label={a.label}
           className={`shrink-0 rounded-full px-3 py-1 text-sm ${TONE[a.tone]} ${fresh.has(a.key) ? 'ring-2 ring-current motion-safe:animate-pulse' : ''}`}
           data-fresh={fresh.has(a.key) || undefined}
@@ -186,7 +197,7 @@ export function OverviewAlerts({ me }: { me: AdminMe }) {
           {a.page !== null && (
             <>
               {' '}
-              <Link to={`/admin/${a.page}`} className="underline underline-offset-4">
+              <Link to={`/admin/${a.page}${a.query ?? ''}`} className="underline underline-offset-4">
                 افتح الصفحة
               </Link>
             </>

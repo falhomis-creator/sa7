@@ -7,6 +7,7 @@
 //   طرق التوزيع      each way of giving cards out, its switch, its pool and its settings: the lucky
 //                    hour (T129.3), the hidden treasure (T129.4), the match prediction's switch (T129.5)
 //   التوقعات         T129.5: the matches opened for predictions (CardRounds.tsx)
+//   القرعة           T141.2: the raffles, once or daily, and their rounds (CardRaffles.tsx)
 //   الإعدادات        the day's cap, and one card per person: on or off, the days, and whether a
 //                    person is the device or the address, or the device alone
 //   سجل الفائزين     who got which card, how, when and from which address; and "where is this card"
@@ -25,6 +26,7 @@ import { ApiError } from '../lib/api';
 import { count, counted, type CountForms } from '../lib/format';
 import { clock12, whenText } from '../lib/cardTime';
 import { adminApi } from './api';
+import { RaffleCard, raffleRule, RaffleTab, type RaffleSummary } from './CardRaffles';
 import { PredictCard, PredictionsTab, predictRule, type PredictAdmin } from './CardRounds';
 import { CARD, CARDS, CARDS_OBJ, chip, Code, CopyCode, DEVICE, INPUT, KEY, MAIN, OVERVIEW_KEY, Problem, said, SOFT } from './cardsUi';
 
@@ -95,11 +97,15 @@ export interface Overview {
   treasure: TreasureAdmin;
   /** T129.5 */
   predict: PredictAdmin;
+  /** T141.2 */
+  raffle: RaffleSummary;
 }
 export interface Batch {
   id: number;
   pool: { id: number; name: string } | null;
   roundId: number | null;
+  /** T141: the raffle's round the cards were pasted for. */
+  raffleRoundId?: number | null;
   label: string | null;
   fileName: string | null;
   lines: number;
@@ -121,7 +127,7 @@ export interface UploadResult {
   invalid: { count: number; samples: { line: number; text: string }[] };
   batch: Batch | null;
 }
-export type Method = 'lucky' | 'treasure' | 'prediction';
+export type Method = 'lucky' | 'treasure' | 'prediction' | 'raffle';
 export interface WinRow {
   id: number;
   code: string;
@@ -130,6 +136,8 @@ export interface WinRow {
   roundId: number | null;
   /** T129.5: the match of a prediction's card, «الهلال × النصر». */
   match: string | null;
+  /** T141: the raffle of a raffle's card, by the name the owner gave it. */
+  raffle?: string | null;
   ip: string;
   device: string;
   deviceTag: string | null;
@@ -148,6 +156,8 @@ export interface CardInfo {
   roundId: number | null;
   /** T129.5: the match it is held or was pasted for. */
   match: string | null;
+  /** T141: the raffle it is held or was pasted for. */
+  raffle?: string | null;
   batch: { id: number; label: string | null; fileName: string | null; createdAt: number };
   win: WinRow | null;
 }
@@ -155,13 +165,16 @@ export interface CardInfo {
 // ---- words ----
 /** After «من» («من سطرين»، «من 5 أسطر»). */
 const LINES_GEN: CountForms = { none: 'لا أسطر', one: 'سطر واحد', two: 'سطرين', few: 'أسطر', many: 'سطراً', unit: 'سطر' };
-export const METHOD: Record<Method, string> = { lucky: 'ساعة الحظ', treasure: 'هدية المشاهدة', prediction: 'توقّع المباراة' };
+export const METHOD: Record<Method, string> = { lucky: 'ساعة الحظ', treasure: 'هدية المشاهدة', prediction: 'توقّع المباراة', raffle: 'القرعة' };
 const STATUS: Record<CardInfo['status'], string> = { available: 'متاح، لم يُصرف', reserved: 'محجوز لمباراة', won: 'مصروف' };
+/** A card that is no pool's: a match's own, or a raffle's own (T141). */
+const ownOf = (c: { raffle?: string | null }): string => (c.raffle != null ? 'خاص بقرعة' : 'خاص بمباراة');
 export const TABS = [
   { value: 'overview', label: 'نظرة عامة' },
   { value: 'pools', label: 'الفئات والرفع' },
   { value: 'methods', label: 'طرق التوزيع' },
   { value: 'predictions', label: 'التوقعات' },
+  { value: 'raffle', label: 'القرعة' },
   { value: 'settings', label: 'الإعدادات' },
   { value: 'wins', label: 'سجل الفائزين' },
 ] as const;
@@ -258,7 +271,7 @@ export const everyDays = (n: number): string => (n === 1 ? 'يوم' : n === 2 ? 
 /** The general rules in one line each, as they stand now. */
 export function rulesText(s: CardSettings): string[] {
   return [
-    s.dailyCap === 0 ? 'السقف اليومي: مفتوح، بلا حد.' : `السقف اليومي: ${counted(s.dailyCap, CARDS)} في اليوم من ساعة الحظ وهدية المشاهدة معاً.`,
+    s.dailyCap === 0 ? 'السقف اليومي: مفتوح، بلا حد.' : `السقف اليومي: ${counted(s.dailyCap, CARDS)} في اليوم من ساعة الحظ وهدية المشاهدة والقرعة معاً.`,
     s.repeatBlock
       ? `منع التكرار: كرت واحد كل ${everyDays(s.repeatDays)} ${s.repeatBy === 'either' ? 'للجهاز أو العنوان، أيهما طابق' : 'للجهاز فقط'}.`
       : 'منع التكرار: معطَّل (يبقى كرت واحد للشخص في ساعة الحظ الواحدة).',
@@ -272,7 +285,7 @@ function OverviewTab({ data, go }: { data: Overview; go: (tab: Tab) => void }) {
     <div className="space-y-5">
       <div className="flex flex-wrap gap-3" role="group" aria-label="الأرقام">
         <Tile label="المتاح" value={t.available} note="في الفئات غير المؤرشفة" />
-        <Tile label="محجوز لمباريات" value={t.reserved} />
+        <Tile label="محجوز لمباريات وقرعات" value={t.reserved} />
         <Tile label="المصروف اليوم" value={t.wonToday} />
         <Tile label="إجمالي المصروف" value={t.wonTotal} />
       </div>
@@ -322,7 +335,7 @@ function OverviewTab({ data, go }: { data: Overview; go: (tab: Tab) => void }) {
         <h2 id="cards-rules" className="font-medium">
           القواعد العامة
         </h2>
-        {[luckyRule(data.lucky), treasureRule(data.treasure), predictRule(data.predict), ...rulesText(data.settings)].map((line) => (
+        {[luckyRule(data.lucky), treasureRule(data.treasure), predictRule(data.predict), raffleRule(data.raffle), ...rulesText(data.settings)].map((line) => (
           <p key={line} className="text-sm text-muted">
             {line}
           </p>
@@ -635,7 +648,7 @@ function BatchRow({ b }: { b: Batch }) {
     <tr className="border-t border-line align-top">
       <td className="px-3 py-2 whitespace-nowrap">{when(b.createdAt)}</td>
       <td className="min-w-44 px-3 py-2">
-        <p className="font-medium">{b.pool?.name ?? 'كروت خاصة بمباراة'}</p>
+        <p className="font-medium">{b.pool?.name ?? (b.raffleRoundId != null ? 'كروت خاصة بقرعة' : 'كروت خاصة بمباراة')}</p>
         {b.label && <p className="text-muted">{b.label}</p>}
         {b.fileName && (
           <p className="text-xs text-faint">
@@ -1106,7 +1119,7 @@ function TreasureCard({ treasure, pools }: { treasure: TreasureAdmin; pools: Poo
   );
 }
 
-function MethodsTab({ data, go }: { data: Overview; go: () => void }) {
+function MethodsTab({ data, go, goRaffle }: { data: Overview; go: () => void; goRaffle: () => void }) {
   // keyed by what is saved: after a save the form starts again from the stored values
   const k = JSON.stringify(data.lucky.settings);
   return (
@@ -1114,6 +1127,7 @@ function MethodsTab({ data, go }: { data: Overview; go: () => void }) {
       <LuckyCard key={k} lucky={data.lucky} pools={data.pools} />
       <TreasureCard key={JSON.stringify(data.treasure.settings)} treasure={data.treasure} pools={data.pools} />
       <PredictCard predict={data.predict} go={go} />
+      <RaffleCard raffle={data.raffle} go={goRaffle} />
     </div>
   );
 }
@@ -1163,7 +1177,7 @@ function SettingsForm({ initial }: { initial: CardSettings }) {
     <form onSubmit={submit} onChange={touched} className="space-y-5" aria-label="الإعدادات العامة للكروت">
       <fieldset className={`${CARD} space-y-3`}>
         <legend className="px-1 font-medium">السقف اليومي</legend>
-        <p className="text-sm text-muted">أقصى ما تصرفه ساعة الحظ وهدية المشاهدة معاً في اليوم الواحد (بتوقيت اليمن). كروت توقّع المباراة خارجه: عددها تحدده لكل مباراة.</p>
+        <p className="text-sm text-muted">أقصى ما تصرفه ساعة الحظ وهدية المشاهدة والقرعة معاً في اليوم الواحد (بتوقيت اليمن). جائزة القرعة تُحجز منه من لحظة فتح جولتها، في يوم إغلاقها. كروت توقّع المباراة خارجه: عددها تحدده لكل مباراة.</p>
         <label className="flex items-center gap-2 text-sm">
           <input type="radio" name="cap" checked={!capOn} onChange={() => setCapOn(false)} />
           مفتوح، بلا سقف
@@ -1182,7 +1196,7 @@ function SettingsForm({ initial }: { initial: CardSettings }) {
 
       <fieldset className={`${CARD} space-y-3`}>
         <legend className="px-1 font-medium">منع تكرار السحب</legend>
-        <p className="text-sm text-muted">من أخذ كرتاً من ساعة الحظ أو هدية المشاهدة لا يأخذ غيره قبل انقضاء المدة، وإن عاد خلالها رأى كرته السابق. كروت توقّع المباراة خارج هذه القاعدة.</p>
+        <p className="text-sm text-muted">من أخذ كرتاً من ساعة الحظ أو هدية المشاهدة أو القرعة لا يأخذ غيره منها قبل انقضاء المدة، وإن عاد خلالها رأى كرته السابق. كروت توقّع المباراة خارج هذه القاعدة.</p>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={block} onChange={(e) => setBlock(e.target.checked)} />
           منع التكرار مفعّل
@@ -1253,10 +1267,11 @@ function WinsTable({ items }: { items: WinRow[] }) {
               <td className="px-3 py-2 whitespace-nowrap">
                 <Code>{w.code}</Code> <CopyCode code={w.code} />
               </td>
-              <td className="px-3 py-2 whitespace-nowrap">{w.pool?.name ?? 'خاص بمباراة'}</td>
+              <td className="px-3 py-2 whitespace-nowrap">{w.pool?.name ?? ownOf(w)}</td>
               <td className="px-3 py-2 whitespace-nowrap">
                 {METHOD[w.method]}
                 {w.match && <span className="block text-xs text-muted">{w.match}</span>}
+                {w.raffle && <span className="block text-xs text-muted">{w.raffle}</span>}
               </td>
               <td className="px-3 py-2 whitespace-nowrap">{when(w.wonAt)}</td>
               <td className="px-3 py-2">
@@ -1307,11 +1322,12 @@ function FindCard() {
           </dd>
           <dt className="text-muted">الحالة</dt>
           <dd className="font-medium">
-            {STATUS[c.status]}
+            {c.status === 'reserved' && c.raffle != null ? 'محجوز لقرعة' : STATUS[c.status]}
             {c.match && <span className="font-normal text-muted"> · {c.match}</span>}
+            {c.raffle && <span className="font-normal text-muted"> · {c.raffle}</span>}
           </dd>
           <dt className="text-muted">الفئة</dt>
-          <dd>{c.pool?.name ?? 'خاص بمباراة'}</dd>
+          <dd>{c.pool?.name ?? ownOf(c)}</dd>
           <dt className="text-muted">الدفعة</dt>
           <dd>
             رُفعت {when(c.batch.createdAt)}
@@ -1499,8 +1515,9 @@ export default function Cards() {
               <Batches />
             </div>
           )}
-          {tab === 'methods' && <MethodsTab data={q.data} go={() => go('predictions')} />}
+          {tab === 'methods' && <MethodsTab data={q.data} go={() => go('predictions')} goRaffle={() => go('raffle')} />}
           {tab === 'predictions' && <PredictionsTab pools={q.data.pools} predict={q.data.predict} />}
+          {tab === 'raffle' && <RaffleTab pools={q.data.pools} />}
           {tab === 'settings' && <SettingsForm initial={q.data.settings} />}
           {tab === 'wins' && <WinsTab pools={q.data.pools} params={params} change={change} />}
         </>

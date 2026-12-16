@@ -19,6 +19,7 @@ import {
   deleteOldRaffleEntries,
   drawRound,
   enter,
+  raffleAlerts,
   raffleEntries,
   raffleLeftover,
   raffleLook,
@@ -981,6 +982,62 @@ describe('what a subscriber is shown (ق-11.121)', () => {
     // while its hours run the daily raffle is its round
     const open = seen(who(1), at(16, '18:30')).find((x) => x.title === 'يومية');
     expect(open).toMatchObject({ state: 'open', roundId: expect.any(Number), key: expect.stringMatching(/^r\d+$/) });
+  });
+});
+
+describe('what the panel is told (ق-11.125, ق-11.126)', () => {
+  it('the header\'s counts: a round that waits for the owner\'s draw, and a daily raffle passed over; never one that draws by itself and will', () => {
+    expect(raffleAlerts(db, T)).toEqual({ waiting: 0, skipped: 0 });
+    const manual = roundOf(once({ title: 'يدوية', draw: 'manual' }));
+    const auto = once({ title: 'تلقائية' });
+    expect(raffleAlerts(db, CLOSE - 1)).toEqual({ waiting: 0, skipped: 0 });
+    // at the close: the one he draws waits; the other is the clock's, seconds away
+    expect(raffleAlerts(db, CLOSE)).toEqual({ waiting: 1, skipped: 0 });
+    // switched off, nothing draws by itself: both wait for him
+    set('cards.raffle.enabled', false);
+    expect(raffleAlerts(db, CLOSE)).toEqual({ waiting: 2, skipped: 0 });
+    set('cards.raffle.enabled', true);
+    set('cards.enabled', false);
+    expect(raffleAlerts(db, CLOSE)).toEqual({ waiting: 2, skipped: 0 });
+    set('cards.enabled', true);
+    raffleTick(db, CLOSE, keep);
+    expect(raffleAlerts(db, CLOSE)).toEqual({ waiting: 1, skipped: 0 });
+    expect(rafflesAdmin(db, CLOSE).alerts.waiting).toBe(1);
+    drawRound(db, manual, CLOSE + 5, 'fares', keep);
+    expect(raffleAlerts(db, CLOSE + 6)).toEqual({ waiting: 0, skipped: 0 });
+    expect(auto.id).toBe(2);
+    // a daily raffle with no cards enough; stopped, it is told no more
+    const d = daily({ title: 'يومية', winners: 30, openTime: '18:00', closeTime: '21:00' }, at(17, '10:00'));
+    raffleTick(db, at(17, '18:00'));
+    expect(raffleAlerts(db, at(17, '18:01'))).toEqual({ waiting: 0, skipped: 1 });
+    changeRaffle(db, d.id, { status: 'stopped' }, at(17, '18:02'));
+    expect(raffleAlerts(db, at(17, '18:03'))).toEqual({ waiting: 0, skipped: 0 });
+  });
+
+  it('the raffle in the overview: its switch, its hours, and how its rounds stand', () => {
+    set('cards.raffle.winners_hours', 12);
+    expect(overview(db, T).raffle).toEqual({ enabled: true, winnersHours: 12, problem: null, open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0 });
+    once({ title: 'مفتوحة' });
+    once({ title: 'تنتظر', draw: 'manual', closeAt: '2026-12-16T13:00' });
+    once({ title: 'لاحقة', openAt: '2026-12-17T08:00', closeAt: '2026-12-17T21:00' });
+    const d = daily({ title: 'يومية', winners: 30, openTime: '13:30', closeTime: '15:00' });
+    // at the very second a registration closes its round waits, and is open no more
+    expect(overview(db, at(16, '13:00') - 1).raffle).toMatchObject({ open: 2, waiting: 0, soon: 1, skipped: 0 });
+    expect(overview(db, at(16, '13:00')).raffle).toMatchObject({ open: 1, waiting: 1, soon: 1, skipped: 0 });
+    expect(overview(db, at(16, '14:00')).raffle).toEqual({ enabled: true, winnersHours: 12, problem: null, open: 1, waiting: 1, soon: 1, daily: 1, skipped: 1 });
+    // the look itself moves the time: a round that closed and draws by itself is drawn before it is counted
+    expect(overview(db, CLOSE).raffle).toMatchObject({ open: 0, waiting: 1, soon: 1 });
+    expect(overview(db, CLOSE).totals.reserved).toBe(4);
+    // at the very second a registration opens its round is open, and "soon" no more
+    expect(overview(db, at(17, '08:00') - 1).raffle).toMatchObject({ open: 0, soon: 1 });
+    expect(overview(db, at(17, '08:00')).raffle).toMatchObject({ open: 1, soon: 0 });
+    // a daily raffle that is stopped goes on no more
+    changeRaffle(db, d.id, { status: 'stopped' }, at(17, '08:01'));
+    expect(overview(db, at(17, '08:02')).raffle).toMatchObject({ daily: 0, skipped: 0 });
+    set('cards.raffle.enabled', false);
+    expect(overview(db, CLOSE).raffle).toMatchObject({ enabled: false, problem: 'off' });
+    set('cards.enabled', false);
+    expect(overview(db, CLOSE).raffle).toMatchObject({ enabled: false, problem: 'system_off' });
   });
 });
 

@@ -74,7 +74,9 @@ function backend(c: Call): Response {
       ...treasureExtra,
     };
     const predict = { enabled: predictOn, problem: !settings.enabled ? 'system_off' : !predictOn ? 'off' : null, ...predictCounts };
-    return json({ today: '2026-12-07', totals, pools, settings, lucky, treasure, predict });
+    // T141.2: the raffle, off and empty here (its own tests are in cards-raffles.test.tsx)
+    const raffle = { enabled: false, winnersHours: 24, problem: !settings.enabled ? 'system_off' : 'off', open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0 };
+    return json({ today: '2026-12-07', totals, pools, settings, lucky, treasure, predict, raffle });
   }
   if (path === '/api/admin/settings' && c.method === 'PUT') {
     const ch = body.changes as Record<string, unknown>;
@@ -207,7 +209,7 @@ describe('the page and its place in /admin', () => {
     expect(ADMIN_PAGES.find((p) => p.path === 'cards')).toMatchObject({ label: 'الكروت المجانية', task: 'T129' });
     const router = await open();
     expect(within(tabs()).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([
-      ['نظرة عامة', 'true'], ['الفئات والرفع', 'false'], ['طرق التوزيع', 'false'], ['التوقعات', 'false'], ['الإعدادات', 'false'], ['سجل الفائزين', 'false'],
+      ['نظرة عامة', 'true'], ['الفئات والرفع', 'false'], ['طرق التوزيع', 'false'], ['التوقعات', 'false'], ['القرعة', 'false'], ['الإعدادات', 'false'], ['سجل الفائزين', 'false'],
     ]);
     goTo('الإعدادات');
     expect(router.state.location.search).toBe('?tab=settings');
@@ -269,7 +271,7 @@ describe('نظرة عامة', () => {
     await open();
     const numbers = screen.getByRole('group', { name: 'الأرقام' });
     expect([...numbers.children].map((t) => [...t.querySelectorAll('p')].slice(0, 2).map((p) => p.textContent))).toEqual([
-      ['المتاح', '1,480'], ['محجوز لمباريات', '5'], ['المصروف اليوم', '12'], ['إجمالي المصروف', '96'],
+      ['المتاح', '1,480'], ['محجوز لمباريات وقرعات', '5'], ['المصروف اليوم', '12'], ['إجمالي المصروف', '96'],
     ]);
     const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1);
     expect(rows.map((r) => [...r.children].map((c) => c.textContent))).toEqual([
@@ -279,7 +281,7 @@ describe('نظرة عامة', () => {
       ['منتهيةمؤرشفة', '0', '0', '9'],
     ]);
     expect(screen.queryByText('كل الفئات مؤرشفة: لا فئة يُسحب منها.')).toBeNull();
-    expect(screen.getByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ وهدية المشاهدة معاً.')).toBeTruthy();
+    expect(screen.getByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ وهدية المشاهدة والقرعة معاً.')).toBeTruthy();
     expect(screen.getByText('منع التكرار: كرت واحد كل 3 أيام للجهاز فقط.')).toBeTruthy();
   });
 
@@ -301,9 +303,9 @@ describe('نظرة عامة', () => {
 describe('the words', () => {
   it('the rules in one line each', () => {
     expect(rulesText(DEFAULTS)).toEqual(['السقف اليومي: مفتوح، بلا حد.', 'منع التكرار: كرت واحد كل 7 أيام للجهاز أو العنوان، أيهما طابق.']);
-    expect(rulesText({ ...DEFAULTS, dailyCap: 1, repeatBlock: false })).toEqual(['السقف اليومي: كرت واحد في اليوم من ساعة الحظ وهدية المشاهدة معاً.', 'منع التكرار: معطَّل (يبقى كرت واحد للشخص في ساعة الحظ الواحدة).']);
-    expect(rulesText({ ...DEFAULTS, dailyCap: 2 })[0]).toBe('السقف اليومي: كرتان في اليوم من ساعة الحظ وهدية المشاهدة معاً.');
-    expect(rulesText({ ...DEFAULTS, dailyCap: 100 })[0]).toBe('السقف اليومي: 100 كرت في اليوم من ساعة الحظ وهدية المشاهدة معاً.');
+    expect(rulesText({ ...DEFAULTS, dailyCap: 1, repeatBlock: false })).toEqual(['السقف اليومي: كرت واحد في اليوم من ساعة الحظ وهدية المشاهدة والقرعة معاً.', 'منع التكرار: معطَّل (يبقى كرت واحد للشخص في ساعة الحظ الواحدة).']);
+    expect(rulesText({ ...DEFAULTS, dailyCap: 2 })[0]).toBe('السقف اليومي: كرتان في اليوم من ساعة الحظ وهدية المشاهدة والقرعة معاً.');
+    expect(rulesText({ ...DEFAULTS, dailyCap: 100 })[0]).toBe('السقف اليومي: 100 كرت في اليوم من ساعة الحظ وهدية المشاهدة والقرعة معاً.');
   });
 
   it('"every N days" as Arabic counts them', () => {
@@ -566,16 +568,19 @@ describe('on a phone', () => {
 describe('سجل الدفعات', () => {
   it('each upload with where its cards stand; the free ones of a wrong upload are taken back after a question', async () => {
     pools = [pool(1, 'عادي 200', { available: 3 })];
-    batches = [batch(2, { label: 'الخاطئة', available: 3, won: 1, added: 4 }), batch(1, { available: 0, won: 3 }), batch(3, { pool: null, roundId: 7, available: 2, fileName: null, createdBy: null })];
+    batches = [batch(2, { label: 'الخاطئة', available: 3, won: 1, added: 4 }), batch(1, { available: 0, won: 3 }), batch(3, { pool: null, roundId: 7, available: 2, fileName: null, createdBy: null }), batch(4, { pool: null, raffleRoundId: 2, available: 4, fileName: null })];
     await open('/admin/cards?tab=pools');
     const log = within(await screen.findByRole('region', { name: 'سجل الدفعات' })).getByRole('table');
     const rows = within(log).getAllByRole('row').slice(1);
     expect(rows[0]?.textContent).toContain('الخاطئة');
     expect(rows[0]?.textContent).toContain('متاح 3 · مصروف 1');
     expect(rows[2]?.textContent).toContain('كروت خاصة بمباراة');
+    expect(rows[3]?.textContent).toContain('كروت خاصة بقرعة');
+    expect(rows[3]?.textContent).not.toContain('بمباراة');
     // nothing to take back from a batch with no free card, nor from a match's own cards
     expect(within(rows[1] as HTMLElement).queryByRole('button')).toBeNull();
     expect(within(rows[2] as HTMLElement).queryByRole('button')).toBeNull();
+    expect(within(rows[3] as HTMLElement).queryByRole('button')).toBeNull();
     fireEvent.click(within(rows[0] as HTMLElement).getByRole('button', { name: /^استرداد المتاح من دفعة/ }));
     expect(within(rows[0] as HTMLElement).getByText(/الكروت التي لم تُصرف من هذه الدفعة \(3\) تُحذف/)).toBeTruthy();
     expect(sent('DELETE', '/api/admin/cards/batches/2/available')).toEqual([]);
@@ -943,7 +948,7 @@ describe('الإعدادات', () => {
     await screen.findByText('حُفظت، وتسري من السحب التالي.');
     expect(sent('PUT', '/api/admin/settings').map((c) => c.body)).toEqual([{ changes: { 'cards.daily_cap': 40, 'cards.repeat_days': 3, 'cards.repeat_by': 'device' } }]);
     goTo('نظرة عامة');
-    await screen.findByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ وهدية المشاهدة معاً.');
+    await screen.findByText('السقف اليومي: 40 كرتاً في اليوم من ساعة الحظ وهدية المشاهدة والقرعة معاً.');
     expect(screen.getByText('منع التكرار: كرت واحد كل 3 أيام للجهاز فقط.')).toBeTruthy();
   });
 

@@ -140,7 +140,7 @@ export interface TierPreview {
 const PASTE_MAX_BYTES = 1_000_000;
 /** The owner's texts (the backend's limit, counted after trimming). */
 export const PREDICT_NOTE_MAX = 300;
-const WINNERS: CountForms = { none: 'لا فائزين', one: 'فائز واحد', two: 'فائزان', few: 'فائزين', many: 'فائزاً', unit: 'فائز' };
+export const WINNERS: CountForms = { none: 'لا فائزين', one: 'فائز واحد', two: 'فائزان', few: 'فائزين', many: 'فائزاً', unit: 'فائز' };
 const PREDICTIONS: CountForms = { none: 'لا توقعات', one: 'توقع واحد', two: 'توقعان', few: 'توقعات', many: 'توقعاً', unit: 'توقع' };
 export const KIND: Record<PredictKind, string> = { score: 'النتيجة بالضبط', outcome: 'الفائز أو التعادل' };
 /** The prize, as the owner reads it in a form: the bigger first. */
@@ -180,10 +180,10 @@ export function pickWords(r: Pick<RoundAdmin, 'home' | 'away' | 'kind'>, p: { ho
   return p.outcome === 'draw' ? 'تعادل' : `فوز ${p.outcome === 'home' ? r.home : r.away}`;
 }
 
-const whole = (v: string, min: number, max: number): number | null => (/^\d{1,6}$/.test(v.trim()) && Number(v) >= min && Number(v) <= max ? Number(v) : null);
+export const whole = (v: string, min: number, max: number): number | null => (/^\d{1,6}$/.test(v.trim()) && Number(v) >= min && Number(v) <= max ? Number(v) : null);
 
 /** A text of the owner's: a box, its count, and whether it is too long. */
-function NoteBox({ id, label, help, value, set }: { id: string; label: string; help: string; value: string; set: (v: string) => void }) {
+export function NoteBox({ id, label, help, value, set }: { id: string; label: string; help: string; value: string; set: (v: string) => void }) {
   const wrong = chars(value) > PREDICT_NOTE_MAX;
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -320,7 +320,7 @@ export function PredictCard({ predict, go }: { predict: PredictAdmin; go: () => 
 }
 
 // ---------------------------------------------------------------- opening a match
-function LookLines({ look, per = 1 }: { look: PastedLook; per?: number }) {
+export function LookLines({ look, per = 1 }: { look: PastedLook; per?: number }) {
   const made = pastedWinners(look.fresh, per);
   return (
     <ul className="space-y-0.5 text-sm" aria-label="فحص الكروت">
@@ -838,15 +838,20 @@ const predictionsKey = (roundId: number) => [...ROUNDS_KEY, roundId, 'prediction
 
 /** A name as the owner sees it (T134, ق-11.109): what was written, the correction shown instead, hidden or not; corrected or hidden here. */
 export function NameCell({ v }: { v: NameView }) {
+  return <NameEditor v={v} url={`/api/admin/cards/predictions/${v.predictionId}`} refresh={ROUNDS_KEY} />;
+}
+
+/** The same for any name the owner may correct or hide (T141.2: a raffle's entry too): `url` takes { shownName?, hidden? }. */
+export function NameEditor({ v, url, refresh }: { v: Pick<NameView, 'name' | 'shownName' | 'hidden'>; url: string; refresh: readonly unknown[] }) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(v.shownName ?? v.name ?? '');
   const id = useId();
   const change = useMutation({
-    mutationFn: (body: { shownName?: string | null; hidden?: boolean }) => adminApi.put<NameView>(`/api/admin/cards/predictions/${v.predictionId}`, body),
+    mutationFn: (body: { shownName?: string | null; hidden?: boolean }) => adminApi.put(url, body),
     onSuccess: () => {
       setEditing(false);
-      void qc.invalidateQueries({ queryKey: ROUNDS_KEY });
+      void qc.invalidateQueries({ queryKey: refresh });
     },
   });
   const fixed = cleanName(text);

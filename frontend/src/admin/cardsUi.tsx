@@ -11,6 +11,8 @@ export const KEY = [ADMIN_KEY, 'cards'] as const;
 export const OVERVIEW_KEY = [...KEY, 'overview'] as const;
 /** T129.5: the rounds of the match prediction. */
 export const ROUNDS_KEY = [...KEY, 'rounds'] as const;
+/** T141.2: the raffles and their rounds. */
+export const RAFFLES_KEY = [...KEY, 'raffles'] as const;
 
 export const CARDS: CountForms = { none: 'لا كروت', one: 'كرت واحد', two: 'كرتان', few: 'كروت', many: 'كرتاً', unit: 'كرت' };
 /** After a verb that takes them («أضف كرتين»). */
