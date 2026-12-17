@@ -252,26 +252,37 @@ describe('entering (ق-11.118, ق-11.119)', () => {
     expect(Object.keys(seen(who(1))[0] ?? {}).sort()).toEqual(['blocked', 'cards', 'closeAt', 'entry', 'key', 'note', 'openAt', 'perWinner', 'roundId', 'state', 'title', 'verdict', 'winnerNames', 'winners']);
   });
 
-  it('the same device or the same address is one person; with "the device alone", two phones on an address are two', () => {
-    const r = roundOf(once());
-    join(who(1), r, 'الأول');
-    // another phone on the first one's address
-    expect(join(who(2, { ip: who(1).ip }), r, 'الثاني')).toMatchObject({ ok: true, created: false });
-    // the same phone on another address
-    expect(join(who(1, { ip: '10.9.77.3' }), r, 'الأول')).toMatchObject({ ok: true, created: false });
-    expect(count('SELECT COUNT(*) AS n FROM raffle_entries')).toBe(1);
-    set('cards.repeat_by', 'device');
-    expect(join(who(2, { ip: who(1).ip }), r, 'الثاني')).toMatchObject({ ok: true, created: true });
-    expect(count('SELECT COUNT(*) AS n FROM raffle_entries')).toBe(2);
+  it('ق-11.138: one entry a device and one an address, whatever the repeat rule is: a private window or a new browser on the same address does not enter again', () => {
+    for (const rule of ['either', 'device'] as const) {
+      set('cards.repeat_by', rule);
+      const r = roundOf(once({ title: `قرعة ${rule}` }));
+      join(who(1), r, 'الأول');
+      // another browser on the first one's address: a private window, a new browser, the data cleared
+      const again = who(2, { ip: who(1).ip });
+      expect(seen(again).find((x) => x.roundId === r), rule).toMatchObject({ entry: { name: 'الأول' }, blocked: null });
+      expect(join(again, r, 'الثاني'), rule).toMatchObject({ ok: true, created: false, raffle: { entry: { name: 'الثاني' } } });
+      // a browser that sends no id, from that address
+      expect(join({ ...who(3, { ip: who(1).ip }), deviceId: null }, r, 'الثالث'), rule).toMatchObject({ ok: true, created: false });
+      // the same phone on another address
+      expect(join(who(1, { ip: '10.9.77.3' }), r, 'الأول'), rule).toMatchObject({ ok: true, created: false });
+      expect(count('SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ?', r), rule).toBe(1);
+      // somebody else, on another address, enters
+      expect(join(who(4), r, 'الرابع'), rule).toMatchObject({ ok: true, created: true });
+      expect(count('SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ?', r), rule).toBe(2);
+      // with the repeat rule switched off altogether: the same
+      set('cards.repeat_block', false);
+      expect(join(who(5, { ip: who(4).ip }), r, 'الخامس'), rule).toMatchObject({ ok: true, created: false });
+      expect(count('SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ?', r), rule).toBe(2);
+      set('cards.repeat_block', true);
+    }
   });
 
-  it('with two entries on one address, a phone is shown its own; "held back" is said only while one can still enter', () => {
-    set('cards.repeat_by', 'device');
+  it('with two entries on one address (made before ق-11.138), a phone is shown its own; "held back" is said only while one can still enter', () => {
     const f = once({ draw: 'manual' });
     const r = roundOf(f);
     join(who(1), r, 'الأول');
-    join(who(2, { ip: who(1).ip }), r, 'الثاني', T + 1);
-    set('cards.repeat_by', 'either');
+    // as the rule "the device alone" let it in before
+    db.prepare("INSERT INTO raffle_entries (round_id, ip, device_id, device, name, entered_at) VALUES (?, ?, ?, 'android', 'الثاني', ?)").run(r, who(1).ip, who(2).deviceId, T + 1);
     expect(seen(who(1))[0]).toMatchObject({ entry: { name: 'الأول' } });
     expect(seen(who(2, { ip: who(1).ip }))[0]).toMatchObject({ entry: { name: 'الثاني' } });
     // a third phone there, with no entry of its own, is the address's first
@@ -494,14 +505,14 @@ describe('the draw (ق-11.114)', () => {
     for (const i of [1, 2, 3]) join(who(i), r, `مشترك ${i}`, T + i);
     // the first wins the lucky hour before the close
     expect(lucky(who(1), T + 100).ok).toBe(true);
-    // the second and the third became one person: two phones on one address, and the rule turned to "the device or the address"
-    set('cards.repeat_by', 'device');
+    // the second and the third are one person: two entries of one address, made before ق-11.138. One chance, the earlier
+    // entry's, whatever the repeat rule is and whatever the lottery's order
     db.prepare('UPDATE raffle_entries SET ip = ? WHERE id = 3').run(who(2).ip);
-    set('cards.repeat_by', 'either');
-    expect(raffleTick(db, CLOSE, keep).drawn).toEqual([{ roundId: r, entrants: 3, eligible: 2, winners: 1, given: 1, returned: 2, leftover: 0 }]);
+    set('cards.repeat_by', 'device');
+    expect(raffleTick(db, CLOSE, () => 0).drawn).toEqual([{ roundId: r, entrants: 3, eligible: 1, winners: 1, given: 1, returned: 2, leftover: 0 }]);
     expect(db.prepare('SELECT id FROM raffle_entries WHERE win_id IS NOT NULL').all()).toEqual([{ id: 2 }]);
     expect(seen(who(1), CLOSE)[0]).toMatchObject({ verdict: 'lost' });
-    expect(rafflesAdmin(db, CLOSE).rounds[0]).toMatchObject({ entrants: 3, eligible: 2 });
+    expect(rafflesAdmin(db, CLOSE).rounds[0]).toMatchObject({ entrants: 3, eligible: 1 });
   });
 
   it('two raffles drawn in one tick: who won the first is not drawn in the second', () => {

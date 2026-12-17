@@ -223,17 +223,20 @@ export function capRoom(db: Db, atS: number): { limit: number; room: number } | 
 }
 
 // ------------------------------------------------------------------ the person
-/** This person's entry in the round: the repeat rule's idea of a person (cards.repeat_by), their own device's first. */
+/**
+ * This person's entry in the round, their own device's first. One entry a device and one an address,
+ * always (ق-11.138): another browser on the same address, a private window or a browser whose data
+ * was cleared is the same person here, whatever cards.repeat_by says. That setting is for who may
+ * win again after a win; a round's registration does not follow it.
+ */
 function mine(db: Db, roundId: number, who: Person): EntryRow | undefined {
-  const mode = readCardSettings(db).repeatBy;
-  const person = who.deviceId === null ? 'ip = ?' : mode === 'either' ? '(device_id = ? OR ip = ?)' : 'device_id = ?';
-  const args = who.deviceId === null ? [who.ip] : mode === 'either' ? [who.deviceId, who.ip] : [who.deviceId];
+  const person = who.deviceId === null ? 'ip = ?' : '(device_id = ? OR ip = ?)';
+  const args = who.deviceId === null ? [who.ip] : [who.deviceId, who.ip];
   return db.prepare(`SELECT * FROM raffle_entries WHERE round_id = ? AND ${person} ORDER BY (device_id IS ?) DESC, id LIMIT 1`).get(roundId, ...args, who.deviceId) as EntryRow | undefined;
 }
 
-/** Two entries are one person's by the repeat rule: two devices on one address become one person when the rule is `either`. */
-const samePerson = (mode: 'either' | 'device', a: Pick<EntryRow, 'ip' | 'device_id'>, b: Pick<EntryRow, 'ip' | 'device_id'>): boolean =>
-  (a.device_id !== null && a.device_id === b.device_id) || ((mode === 'either' || (a.device_id === null && b.device_id === null)) && a.ip === b.ip);
+/** Two entries of a round are one person's when they come from one address (ق-11.138); one device never has two (the table's unique index). */
+const samePerson = (a: Pick<EntryRow, 'ip'>, b: Pick<EntryRow, 'ip'>): boolean => a.ip === b.ip;
 
 const personOf = (e: Pick<EntryRow, 'ip' | 'device_id' | 'device'>): Person => ({ ip: e.ip, deviceId: e.device_id, device: e.device as Person['device'] });
 
@@ -259,16 +262,17 @@ export interface DrawResult {
 }
 
 /**
- * The draw of one open round, inside the caller's transaction (ق-11.114, ق-11.118): those who
- * entered and are not held back by the repeat rule now, one chance a person, in a random order
+ * The draw of one open round, inside the caller's transaction (ق-11.114, ق-11.118, ق-11.138): those
+ * who entered and are not held back by the repeat rule now, one chance a person (of two entries of
+ * one device or one address, made before ق-11.138, the earlier stands), in a random order
  * (Fisher and Yates, crypto.randomInt); the first `winners` take `per_winner` of the round's
  * oldest cards each, all of them or none, each card a row of the winners' log, the first the
  * entry's. A pool's cards nobody won go back to it. Fewer entrants than winners: all of them win.
  */
 function drawTx(db: Db, r: RoundRow, f: RaffleRow, nowS: number, admin: string | null, lottery: Lottery): DrawResult {
-  const s = readCardSettings(db);
   const entries = db.prepare('SELECT * FROM raffle_entries WHERE round_id = ? ORDER BY entered_at, id').all(r.id) as unknown as EntryRow[];
-  const eligible = entries.filter((e) => heldBack(db, personOf(e), nowS) === undefined);
+  const eligible: EntryRow[] = [];
+  for (const e of entries) if (heldBack(db, personOf(e), nowS) === undefined && !eligible.some((k) => samePerson(k, e))) eligible.push(e);
   const take = db.prepare(`SELECT id FROM cards WHERE raffle_round_id = ? AND ${r.pool_id === null ? "pool_id IS NULL AND status = 'available'" : "status = 'reserved'"} ORDER BY id LIMIT ?`);
   const give = db.prepare("UPDATE cards SET status = 'won' WHERE id = ?");
   const write = db.prepare("INSERT INTO card_wins (card_id, method, raffle_round_id, ip, device_id, device, day, won_at, lead_id) VALUES (?, 'raffle', ?, ?, ?, ?, ?, ?, ?) RETURNING id");
@@ -278,8 +282,6 @@ function drawTx(db: Db, r: RoundRow, f: RaffleRow, nowS: number, admin: string |
   let given = 0;
   for (const e of shuffled(eligible, lottery)) {
     if (won.length >= r.winners) break;
-    // one prize a person: two entries that the repeat rule now calls one person (it was changed since they entered)
-    if (won.some((w) => samePerson(s.repeatBy, e, w))) continue;
     const cards = take.all(r.id, r.per_winner) as { id: number }[];
     // all of a winner's cards or none: the round holds winners × per_winner, so this is a guard
     if (cards.length < r.per_winner) break;

@@ -33,11 +33,12 @@ interface Res {
   headers: http.IncomingHttpHeaders;
   body: string;
 }
-function call(port: number, url: string, o: { method?: string; headers?: Record<string, string>; body?: unknown } = {}): Promise<Res> {
+/** `from`: the address the request leaves from (any of 127.0.0.0/8 is this machine's): another subscriber's line. */
+function call(port: number, url: string, o: { method?: string; headers?: Record<string, string>; body?: unknown; from?: string } = {}): Promise<Res> {
   return new Promise((resolve, reject) => {
     const data = o.body === undefined ? undefined : JSON.stringify(o.body);
     const req = http.request(
-      { host: '127.0.0.1', port, path: url, method: o.method ?? 'GET', agent: false, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(data)) } : {}), ...o.headers } },
+      { host: '127.0.0.1', port, path: url, method: o.method ?? 'GET', agent: false, ...(o.from ? { localAddress: o.from } : {}), headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(data)) } : {}), ...o.headers } },
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));
@@ -171,16 +172,34 @@ describe.skipIf(!NGINX)('the free cards with a real nginx and the real backend',
     expect([entered.status, entered.headers['cache-control']]).toEqual([201, 'no-store']);
     expect((await phone('/api/cards/raffle/enter', { method: 'POST', body: { deviceId: device, roundId: round, name: 'x' } })).status).toBe(422);
 
-    expect(json(await admin(`/api/admin/cards/raffle-rounds/${round}/entries`))).toMatchObject({ total: 1, items: [{ name: 'أبو خالد', ip: '127.0.0.1', deviceTag: 'Rf7xZ_' }] });
+    // ق-11.138 (the owner's report, 2026-12-17): a private window, then a new browser, on the same line. Each has an id
+    // of its own; the rule here is "the device alone". Neither enters again: each is shown the entry, and sending changes its name
+    for (const [browser, name] of [['Pv8xZ_0123456789abcdef', 'نافذة خفية'], ['Nw9xZ_0123456789abcdef', 'أبو خالد']] as const) {
+      const again = (url: string, o: { method?: string; body?: unknown } = {}) => call(port, url, { ...o, headers: { 'X-Sa7-Device': browser } });
+      expect(json(await again('/api/cards/raffle')).raffles[0], browser).toMatchObject({ state: 'open', entry: { name: expect.any(String) }, blocked: null });
+      const second = await again('/api/cards/raffle/enter', { method: 'POST', body: { deviceId: browser, roundId: round, name } });
+      expect([second.status, json(second).created, json(second).raffle.entry.name], browser).toEqual([200, false, name]);
+    }
+    // another subscriber, on another line, does enter
+    const line2 = { from: '127.0.0.2', headers: { 'X-Sa7-Device': 'Ln2xZ_0123456789abcdef' } };
+    expect(json(await call(port, '/api/cards/raffle', line2)).raffles[0]).toMatchObject({ entry: null });
+    expect((await call(port, '/api/cards/raffle/enter', { ...line2, method: 'POST', body: { deviceId: 'Ln2xZ_0123456789abcdef', roundId: round, name: 'سالم' } })).status).toBe(201);
+    expect(json(await admin(`/api/admin/cards/raffle-rounds/${round}/entries`))).toMatchObject({ total: 2, items: [{ name: 'أبو خالد', ip: '127.0.0.1', deviceTag: 'Rf7xZ_' }, { name: 'سالم', ip: '127.0.0.2' }] });
     const drawn = await admin(`/api/admin/cards/raffle-rounds/${round}/draw`, 'POST');
-    expect(json(drawn)).toMatchObject({ result: { entrants: 1, eligible: 1, winners: 1, given: 2, returned: 0, leftover: 2 } });
-    expect(json(await phone('/api/cards/raffle')).raffles[0]).toMatchObject({ state: 'drawn', verdict: 'won', cards: [{ code: 'RFL-0001' }, { code: 'RFL-0002' }], winnerNames: ['أبو خالد'] });
-    // another phone (the rule here is "the device alone"): no entry of its own, no card
-    const other = await call(port, '/api/cards/raffle', { headers: { 'X-Sa7-Device': 'Qk3xZ_0123456789abcdef' } });
-    expect(json(other).raffles[0]).toMatchObject({ entry: null, verdict: null, cards: [], winnerNames: ['أبو خالد'] });
-    expect(json(await phone('/api/cards/mine')).items).toMatchObject([{ code: 'RFL-0002', method: 'raffle', raffle: 'قرعة التجربة' }, { code: 'RFL-0001', method: 'raffle' }]);
-    expect(json(await admin(`/api/admin/cards/raffle-rounds/${round}/leftover`, 'POST', { action: 'delete' }))).toMatchObject({ deleted: 2 });
-    expect(json(await admin('/api/admin/cards/wins?method=raffle')).total).toBe(2);
+    expect(json(drawn)).toMatchObject({ result: { entrants: 2, eligible: 2, winners: 2, given: 4, returned: 0, leftover: 0 } });
+    const mineNow = json(await phone('/api/cards/raffle')).raffles[0];
+    expect(mineNow).toMatchObject({ state: 'drawn', verdict: 'won', winnerNames: expect.arrayContaining(['أبو خالد', 'سالم']) });
+    expect(mineNow.cards).toHaveLength(2);
+    const codes = (mineNow.cards as { code: string }[]).map((c) => c.code);
+    // the other browser on the winner's line: the same person's entry; with no card of its own it is shown the winner's again (ق-11.12)
+    const other = await call(port, '/api/cards/raffle', { headers: { 'X-Sa7-Device': 'Pv8xZ_0123456789abcdef' } });
+    expect(json(other).raffles[0]).toMatchObject({ entry: { name: 'أبو خالد' }, verdict: 'won' });
+    expect((json(other).raffles[0].cards as { code: string }[]).map((c) => c.code)).toEqual(codes);
+    // a phone that did not enter, on a third line: the names alone
+    const stranger = await call(port, '/api/cards/raffle', { from: '127.0.0.3', headers: { 'X-Sa7-Device': 'Qk3xZ_0123456789abcdef' } });
+    expect(json(stranger).raffles[0]).toMatchObject({ entry: null, verdict: null, cards: [] });
+    expect((json(await phone('/api/cards/mine')).items as { code: string; method: string; raffle: string }[]).map((c) => [c.code, c.method, c.raffle]).sort()).toEqual(codes.map((c) => [c, 'raffle', 'قرعة التجربة']).sort());
+    expect(json(await admin('/api/admin/cards/wins?method=raffle')).total).toBe(4);
   });
 
   it('without the session nothing answers, and no card number is in nginx\'s access log', async () => {
