@@ -26,11 +26,22 @@
 // alone, or to one who lost while no names are shown, is a single line. A round to come is a single
 // line too: under the result of its raffle («الجولة القادمة: …»), or on its own. Which rounds a phone
 // is told is the server's (raffleLook): this only lays them out.
+//
+// T141.6 (ق-11.145 to ق-11.147; the owner 2026-12-20): the card has a «×». Closed, this browser keeps
+// the rows it showed, each with its state (hideToken: «r7:drawn», «f3:soon»), and the card stays away
+// until news: a registration that opened, a result, or a round called off that was not among them.
+// Then the closing is over and forgotten. A registration that only closed, and a round to come, are
+// not news. Right after the «×» a line stands in the card's place, «أُخفيت القرعة من الرئيسية» with
+// «تراجع», until the home page is left: a slip of the finger must not cost a registration. The
+// hotspot's link (#raffle) opens a closed card: the subscriber asked for it. Closed or not, the look
+// goes on as before (that is how news is known), and a winner's cards are in «كروتي» all the same.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { deviceId } from '../device/store';
+import { CloseIcon } from '../app/icons';
+import { deviceId, raffleHidden, setRaffleHidden } from '../device/store';
+import { useDevice } from '../device/useDevice';
 import { api, ApiError } from '../lib/api';
 import { inSignInWindow } from '../lib/captive';
 import { countdown, whenText } from '../lib/cardTime';
@@ -447,6 +458,15 @@ export function layout(list: SubRaffle[]): { r: SubRaffle; next: SubRaffle | und
   return rows;
 }
 
+/** A row as a closed card remembers it (ق-11.145): the round, or the raffle of a round not opened yet, with its state. */
+export const hideToken = (r: Pick<SubRaffle, 'key' | 'state'>): string => `${r.key}:${r.state}`;
+/** What brings a closed card back: a registration to enter, a result, a round called off. */
+const NEWS: readonly RaffleState[] = ['open', 'drawn', 'cancelled'];
+/** Closed (`hidden`: what it showed then), and nothing of `list` is news since. */
+export function staysHidden(list: Pick<SubRaffle, 'key' | 'state'>[], hidden: string[]): boolean {
+  return hidden.length > 0 && !list.some((r) => NEWS.includes(r.state) && !hidden.includes(hideToken(r)));
+}
+
 export function RaffleCard() {
   const qc = useQueryClient();
   const q = useRaffleLook();
@@ -460,8 +480,22 @@ export function RaffleCard() {
     if (knownWon.current !== null && knownWon.current !== wonIds && wonIds) void qc.invalidateQueries({ queryKey: MY_CARDS_KEY });
     knownWon.current = wonIds;
   }, [d, wonIds, qc]);
-  const phone = useTick(list.some((r) => r.state === 'open'));
-  const shown = list.length > 0;
+  // closed on this phone (read again when another tab closes or opens it)
+  const closed = useDevice(raffleHidden);
+  const hidden = staysHidden(list, closed);
+  // news came to a closed card: the closing is over, and what follows shows as on a phone that never closed
+  const over = closed.length > 0 && !hidden;
+  useEffect(() => {
+    if (over) setRaffleHidden([]);
+  }, [over]);
+  // the hotspot's link asks for the card: a closed one opens, when the page does
+  useEffect(() => {
+    if (window.location.hash === '#raffle') setRaffleHidden([]);
+  }, []);
+  // closed a moment ago, on this visit of the home page: the way back
+  const [justClosed, setJustClosed] = useState(false);
+  const shown = list.length > 0 && !hidden;
+  const phone = useTick(shown && list.some((r) => r.state === 'open'));
   const box = useRef<HTMLElement>(null);
   const went = useRef(false);
   useEffect(() => {
@@ -470,6 +504,24 @@ export function RaffleCard() {
     box.current?.scrollIntoView?.({ block: 'start' });
   }, [shown]);
   if (!d || list.length === 0) return null;
+  if (hidden) {
+    if (!justClosed) return null;
+    return (
+      <div role="status" className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface py-1.5 pe-2 ps-4 text-sm text-muted">
+        <span>أُخفيت القرعة من الرئيسية.</span>
+        <button
+          type="button"
+          onClick={() => {
+            setJustClosed(false);
+            setRaffleHidden([]);
+          }}
+          className="rounded-full px-3 py-2 font-medium text-accent hover:bg-surface-2"
+        >
+          تراجع
+        </button>
+      </div>
+    );
+  }
   // the server's clock now: its time in the answer, plus what passed on this phone since the answer came
   const at = q.dataUpdatedAt;
   const now = Date.parse(d.now) + (Math.max(phone, at) - at);
@@ -480,6 +532,18 @@ export function RaffleCard() {
         <h2 id="raffle-title" className="font-bold">
           القرعة
         </h2>
+        <button
+          type="button"
+          onClick={() => {
+            setJustClosed(true);
+            setRaffleHidden(list.map(hideToken));
+          }}
+          aria-label="إخفاء القرعة من الرئيسية"
+          title="إخفاء"
+          className="-my-2 -me-2 ms-auto grid size-10 shrink-0 place-items-center rounded-full text-muted hover:bg-surface-2 hover:text-ink"
+        >
+          <CloseIcon className="size-5" />
+        </button>
       </div>
       <ul aria-label="القرعات" className="space-y-2.5">
         {layout(list).map(({ r, next }) => (

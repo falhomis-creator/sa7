@@ -1,12 +1,14 @@
 // T129.6 — «كروتي» (FR-1612; decisions ق-11.1, ق-11.23, from ق-11.57): the free cards this phone won,
 // the newest first, each with "نسخ الكرت", for the repeat rule's days or 30, whichever is longer.
 // Shown whatever the switches say. When the server cannot be reached: the copy kept on this phone.
+// T141.6 (ق-11.143): opening this page is looking at its cards: the strip «لديك كرت…» of the home page
+// goes until a card is won after them.
 // T130.2 (ق-11.70): while the hidden treasure is offered, a card with the owner's text about it, or,
 // for a phone left out for downloading, the owner's message and when the treasure comes back.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CardCode } from '../components/CardCode';
-import { keptCards } from '../device/store';
+import { keptCards, markCardsSeen } from '../device/store';
 import { whenText } from '../lib/cardTime';
 import { count } from '../lib/format';
 import { excludedUntilMs, useTreasureLook } from '../lib/treasure';
@@ -18,6 +20,11 @@ export default function MyCards() {
   const [now] = useState(() => Date.now());
   const fromPhone = q.isError;
   const items: Pick<MyCard, 'id' | 'code' | 'method' | 'match' | 'raffle' | 'tier' | 'wonAt'>[] = q.data ? q.data.items : fromPhone ? keptCards(now) : [];
+  // T141.6 (ق-11.143): the cards on this page are looked at; the home page's strip waits for a new one
+  const shownIds = items.map((c) => c.id).join(',');
+  useEffect(() => {
+    if (shownIds) markCardsSeen(shownIds.split(',').map(Number));
+  }, [shownIds]);
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-bold">كروتي</h1>

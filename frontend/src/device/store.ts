@@ -28,6 +28,9 @@
 // T129.6 (decision ق-11.23) adds `cards`: a copy of the free cards this phone won, as «كروتي» last
 // had them from the server (50 at most), each until its days are over. Shown when the server cannot
 // be reached; like the rest, sent nowhere, and gone with "امسح بياناتي".
+// T141.6 (ق-11.143 to ق-11.147) adds what keeps the home page tidy: `cardsSeen`, the numbers of the
+// cards this phone has looked at (the strip «لديك كرت…» stays away for them), and `raffleHidden`,
+// the rounds the card «القرعة» showed when it was closed. Sent nowhere, gone with "امسح بياناتي".
 // What is read from storage is checked piece by piece: something odd there (an older build, a
 // hand, another program) is passed over, never an error on the screen.
 //
@@ -711,6 +714,51 @@ export function keepCards(items: Omit<KeptCard, 'until'>[], keepDays: number, no
   const next = [...fresh, ...keptCards(now).filter((x) => !ids.has(x.id))].filter((x) => Date.parse(x.until) > now).sort((a, b) => Date.parse(b.wonAt) - Date.parse(a.wonAt)).slice(0, KEPT_CARDS_MAX);
   if (JSON.stringify(next) === JSON.stringify(keptCards(now))) return;
   updateDevice((d) => ({ ...d, cards: next }));
+}
+
+// ---------------------------------------------------------------- the home page kept tidy (T141.6, ق-11.143 to ق-11.147)
+// The strip «لديك كرت… في «كروتي»» goes for the cards this phone has looked at: every card on the
+// page «كروتي» when it is opened, and every card it has when the strip is closed. A card won later
+// has a number not kept here, and brings the strip back. The numbers only grow, and the server
+// sends the 50 newest: the highest SEEN_CARDS_MAX kept always hold them.
+export const SEEN_CARDS_MAX = 100;
+
+function seenCardIds(d: DeviceData): number[] {
+  return Array.isArray(d.cardsSeen) ? d.cardsSeen.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && x > 0) : [];
+}
+
+/** This card was looked at on this phone: the home page's strip says nothing of it. */
+export function isCardSeen(id: number): boolean {
+  return seenCardIds(readDevice()).includes(id);
+}
+
+/** Looked at: «كروتي» opened with them on it, or the strip closed. Nothing written when nothing is new. */
+export function markCardsSeen(ids: number[]): void {
+  const known = seenCardIds(readDevice());
+  const fresh = ids.filter((id) => Number.isInteger(id) && id > 0 && !known.includes(id));
+  if (!fresh.length) return;
+  updateDevice((d) => ({ ...d, cardsSeen: [...new Set([...seenCardIds(d), ...fresh])].sort((a, b) => a - b).slice(-SEEN_CARDS_MAX) }));
+}
+
+// The card «القرعة» closed on the home page: the rounds it showed, each with its state
+// («r7:drawn», «f3:soon»). RaffleCard.tsx decides from them when it comes back.
+export const RAFFLE_HIDDEN_MAX = 60;
+const RAFFLE_TOKEN = /^[a-z]\d{1,12}:[a-z]{1,12}$/;
+
+/** What the card showed when it was closed; empty: not closed. */
+export function raffleHidden(): string[] {
+  const h = readDevice().raffleHidden;
+  return Array.isArray(h) ? h.filter((x): x is string => typeof x === 'string' && RAFFLE_TOKEN.test(x)).slice(-RAFFLE_HIDDEN_MAX) : [];
+}
+
+/** Exactly these rows are what the closed card showed; none: the card is not closed. Nothing written when nothing changed. */
+export function setRaffleHidden(tokens: string[]): void {
+  const next = [...new Set(tokens.filter((t) => RAFFLE_TOKEN.test(t)))].slice(-RAFFLE_HIDDEN_MAX);
+  if (JSON.stringify(next) === JSON.stringify(raffleHidden())) return;
+  updateDevice((d) => {
+    const { raffleHidden: _gone, ...rest } = d;
+    return (next.length ? { ...rest, raffleHidden: next } : rest) as DeviceData;
+  });
 }
 
 // ---------------------------------------------------------------- the hidden treasure (T130.2, ق-11.70)
