@@ -19,6 +19,13 @@
 //
 // The hotspot's link (/?src=hs#raffle) lands here: the card is #raffle, and the page goes down to
 // it once when it shows.
+//
+// T141.5 (ق-11.139 to ق-11.142, the owner's report of 2026-12-19: three big cards after a draw): the
+// card stays light. The announcement and the prize are the open registration's alone. A result is
+// its name, this phone's line and the winners (six, then «عرض الكل (N)»); one told to its winner
+// alone, or to one who lost while no names are shown, is a single line. A round to come is a single
+// line too: under the result of its raffle («الجولة القادمة: …»), or on its own. Which rounds a phone
+// is told is the server's (raffleLook): this only lays them out.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
@@ -38,6 +45,8 @@ export type RaffleState = 'soon' | 'open' | 'waiting' | 'drawn' | 'cancelled';
 export interface SubRaffle {
   /** The round, for the entry; null: a daily raffle whose next round has not opened yet. */
   roundId: number | null;
+  /** The raffle the round is of: its next round goes under its result. */
+  raffleId: number;
   key: string;
   title: string;
   /** The owner's announcement; null: none. */
@@ -55,7 +64,7 @@ export interface SubRaffle {
   verdict: 'won' | 'lost' | null;
   /** This phone's cards of the raffle, the first first; empty: none here. */
   cards: { id: number; code: string; wonAt: string }[];
-  /** The winners by name, while the owner shows them. */
+  /** The winners by name, while the owner shows them and for the newest result of its raffle; empty: a result told to this phone alone. */
   winnerNames: string[];
 }
 export type RaffleLook = { status: 'hidden' } | { status: 'active'; now: string; raffles: SubRaffle[] };
@@ -65,6 +74,9 @@ export const RAFFLE_KEY = ['cards', 'raffle'] as const;
 /** How often the look is asked again: while a round this phone entered waits for its draw; otherwise. */
 export const WAITING_EVERY_MS = 30_000;
 export const IDLE_EVERY_MS = 5 * 60_000;
+
+/** The winners' names shown before «عرض الكل (N)». */
+export const NAMES_SHOWN = 6;
 
 const WINNERS: CountForms = { none: 'لا فائزين', one: 'فائز واحد', two: 'فائزان', few: 'فائزين', many: 'فائزاً', unit: 'فائز' };
 /** «5 فائزين · كرتان لكل فائز»: the prize; never how many entered. */
@@ -159,6 +171,7 @@ function RaffleAction({ r, now }: { r: SubRaffle; now: number }) {
         </button>
       </div>
     );
+  // held back (said only where a round's line is: a round to come is one line, NextLine, and says nothing of it)
   else if (r.blocked)
     body = (
       <div className="space-y-2 text-sm">
@@ -315,6 +328,125 @@ function Announcement({ text }: { text: string | null }) {
   );
 }
 
+/** The winners by name: the first NAMES_SHOWN, then all of them on «عرض الكل (N)». */
+function WinnerNames({ names }: { names: string[] }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? names : names.slice(0, NAMES_SHOWN);
+  return (
+    <div className="space-y-1 rounded-lg bg-ok/10 px-3 py-2 text-sm">
+      <p className="font-medium">
+        <span aria-hidden>🏆 </span>الفائزون في القرعة
+      </p>
+      <ul aria-label="الفائزون في القرعة" className="flex flex-wrap gap-x-3 gap-y-1">
+        {shown.map((n, i) => (
+          <li key={`${i}-${n}`} className="min-w-0 [overflow-wrap:anywhere]">
+            <bdi>{n}</bdi>
+          </li>
+        ))}
+      </ul>
+      {!all && names.length > NAMES_SHOWN && (
+        <button type="button" onClick={() => setAll(true)} className="text-accent underline underline-offset-4">
+          عرض الكل ({names.length})
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** A round to come, in one line: under its raffle's result, or on its own with its name. */
+function NextLine({ r, now, own }: { r: SubRaffle; now: number; own: boolean }) {
+  return (
+    <p className="flex items-start gap-1.5 text-sm text-muted">
+      <span aria-hidden>🗓️</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">
+        {own ? (
+          <>
+            «<bdi className="font-medium text-ink">{r.title}</bdi>»:{' '}
+          </>
+        ) : (
+          'الجولة القادمة: '
+        )}
+        يبدأ التسجيل {whenText(r.openAt, now)}
+      </span>
+    </p>
+  );
+}
+
+/** One round on the card. `next`: its raffle's round to come, said under it. */
+function RaffleItem({ r, next, now }: { r: SubRaffle; next: SubRaffle | undefined; now: number }) {
+  const nextLine = next && <NextLine r={next} now={now} own={false} />;
+  // a result told to this phone alone (its winner; one who lost while no names are shown), and a cancelled round: one line
+  if ((r.state === 'drawn' && r.winnerNames.length === 0) || r.state === 'cancelled')
+    return (
+      <li aria-label={r.title} className="min-w-0 space-y-1.5 rounded-xl border border-line bg-surface px-3 py-2">
+        <p className="text-sm text-muted [overflow-wrap:anywhere]">
+          <bdi className="font-bold text-ink">{r.title}</bdi> · {whenText(r.closeAt, now)}
+        </p>
+        <RaffleAction r={r} now={now} />
+        {nextLine}
+      </li>
+    );
+  if (r.state === 'soon')
+    return (
+      <li aria-label={r.title} className="min-w-0 rounded-xl border border-line bg-surface px-3 py-2">
+        <NextLine r={r} now={now} own />
+      </li>
+    );
+  const left = Date.parse(r.closeAt) - now;
+  return (
+    <li aria-label={r.title} className="min-w-0 space-y-2.5 rounded-xl border border-line bg-surface p-3">
+      <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
+        <h3 dir="auto" className="min-w-0 flex-1 basis-40 text-lg font-bold leading-snug [overflow-wrap:anywhere]">
+          {r.title}
+        </h3>
+        <span className={`mt-1 shrink-0 rounded-full px-2 py-0.5 text-xs ${CHIP[r.state]}`}>{STATE[r.state]}</span>
+      </div>
+      {/* the announcement and the prize are the open registration's alone */}
+      {r.state === 'open' && (
+        <>
+          <Announcement text={r.note} />
+          <p className="text-sm">
+            <span aria-hidden>🎁 </span>
+            <span className="text-muted">الجائزة: </span>
+            <span className="font-medium">{prizeText(r)}</span>
+          </p>
+          <p className="text-sm">
+            <span className="text-muted">يُغلق التسجيل {whenText(r.closeAt, now)}</span>
+            {left > 0 && (
+              <span className="text-accent">
+                {' '}
+                · بعد{' '}
+                <span dir="ltr" className="font-mono">
+                  {countdown(left)}
+                </span>
+              </span>
+            )}
+          </p>
+        </>
+      )}
+      {r.state === 'waiting' && <p className="text-sm text-muted">أُغلق التسجيل {whenText(r.closeAt, now)}: بانتظار السحب.</p>}
+      <RaffleAction r={r} now={now} />
+      {r.winnerNames.length > 0 && <WinnerNames names={r.winnerNames} />}
+      {nextLine}
+    </li>
+  );
+}
+
+/**
+ * The card's rows in the server's order (ق-11.142): a round to come of a raffle whose other round is
+ * on the card goes under that round, the first of it shown; the rest stand on their own. (A raffle has
+ * one round to come at most, and none while its registration is open.)
+ */
+export function layout(list: SubRaffle[]): { r: SubRaffle; next: SubRaffle | undefined }[] {
+  const rows = list.filter((r) => r.state !== 'soon').map((r) => ({ r, next: undefined as SubRaffle | undefined }));
+  for (const s of list.filter((r) => r.state === 'soon')) {
+    const host = rows.find((x) => x.r.raffleId === s.raffleId);
+    if (host) host.next = s;
+    else rows.push({ r: s, next: undefined });
+  }
+  return rows;
+}
+
 export function RaffleCard() {
   const qc = useQueryClient();
   const q = useRaffleLook();
@@ -349,63 +481,10 @@ export function RaffleCard() {
           القرعة
         </h2>
       </div>
-      <ul aria-label="القرعات" className="space-y-3">
-        {list.map((r) => {
-          const left = Date.parse(r.closeAt) - now;
-          return (
-            <li key={r.key} aria-label={r.title} className="min-w-0 space-y-2.5 rounded-xl border border-line bg-surface p-3">
-              <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
-                <h3 dir="auto" className="min-w-0 flex-1 basis-40 text-lg font-bold leading-snug [overflow-wrap:anywhere]">
-                  {r.title}
-                </h3>
-                <span className={`mt-1 shrink-0 rounded-full px-2 py-0.5 text-xs ${CHIP[r.state]}`}>{STATE[r.state]}</span>
-              </div>
-              <Announcement text={r.note} />
-              {r.state !== 'cancelled' && (
-                <p className="text-sm">
-                  <span aria-hidden>🎁 </span>
-                  <span className="text-muted">الجائزة: </span>
-                  <span className="font-medium">{prizeText(r)}</span>
-                </p>
-              )}
-              {r.state === 'soon' && (
-                <p className="text-sm text-muted">
-                  يبدأ التسجيل {whenText(r.openAt, now)}، ويُغلق {whenText(r.closeAt, now)}.
-                </p>
-              )}
-              {r.state === 'open' && (
-                <p className="text-sm">
-                  <span className="text-muted">يُغلق التسجيل {whenText(r.closeAt, now)}</span>
-                  {left > 0 && (
-                    <span className="text-accent">
-                      {' '}
-                      · بعد{' '}
-                      <span dir="ltr" className="font-mono">
-                        {countdown(left)}
-                      </span>
-                    </span>
-                  )}
-                </p>
-              )}
-              {r.state === 'waiting' && <p className="text-sm text-muted">أُغلق التسجيل {whenText(r.closeAt, now)}: بانتظار السحب.</p>}
-              {r.winnerNames.length > 0 && (
-                <div className="space-y-1 rounded-lg bg-ok/10 px-3 py-2 text-sm">
-                  <p className="font-medium">
-                    <span aria-hidden>🏆 </span>الفائزون في القرعة
-                  </p>
-                  <ul aria-label="الفائزون في القرعة" className="flex flex-wrap gap-x-3 gap-y-1">
-                    {r.winnerNames.map((n, i) => (
-                      <li key={`${i}-${n}`} className="min-w-0 [overflow-wrap:anywhere]">
-                        <bdi>{n}</bdi>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              <RaffleAction r={r} now={now} />
-            </li>
-          );
-        })}
+      <ul aria-label="القرعات" className="space-y-2.5">
+        {layout(list).map(({ r, next }) => (
+          <RaffleItem key={r.key} r={r} next={next} now={now} />
+        ))}
       </ul>
     </section>
   );

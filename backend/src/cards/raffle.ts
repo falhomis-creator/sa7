@@ -52,8 +52,10 @@ export const WINNERS_MAX = 10_000;
 export const PER_WINNER_MAX = 10;
 /** A raffle opened once closes at most this far ahead. */
 export const AHEAD_MAX_S = 60 * 86_400;
-/** A drawn round stays on the card of those who entered this long. */
+/** A drawn round stays on the card of its winner this long (ق-11.139). */
 export const SHOWN_AFTER_S = 2 * 86_400;
+/** One who entered and did not win is told so at least this long after the draw, when the winners are not named so long (ق-11.140). */
+export const LOSER_TOLD_S = 6 * 3600;
 /** A cancelled round is told to those who entered this long. */
 export const CANCELLED_SHOWN_S = 86_400;
 /** A round not open yet is shown to subscribers from this long before it opens. */
@@ -435,6 +437,8 @@ export interface RaffleMine {
 export interface SubRaffle {
   /** The round, for the entry; null: a daily raffle whose next round has not opened yet. */
   roundId: number | null;
+  /** The raffle the round is of: a daily raffle's next round goes under its result (ق-11.142). */
+  raffleId: number;
   /** The same while the round is the same: for the phone's list. */
   key: string;
   title: string;
@@ -459,7 +463,11 @@ export interface SubRaffle {
    * won, not the numbers.
    */
   cards: { id: number; code: string; wonAt: string }[];
-  /** After the draw, for the owner's hours: the winners as they are shown, without the hidden ones. */
+  /**
+   * After the draw, the winners as they are shown, without the hidden ones: for the owner's hours
+   * (cards.raffle.winners_hours), and only for the newest drawn round of its raffle (ق-11.139). Empty
+   * otherwise: the round is then told to its winner and to those it still owes an answer alone.
+   */
   winnerNames: string[];
 }
 
@@ -478,10 +486,17 @@ function blockedOf(db: Db, who: Person, closeAt: number, nowS: number): SubRaffl
   return { earlier: { code: shown.code, method: shown.method, wonAt: iso(shown.wonAt) }, againAt: iso(h.againAt) };
 }
 
-function subRound(db: Db, f: RaffleRow, r: RoundRow, who: Person, nowS: number): SubRaffle {
+/** A newer round of the same raffle has ended: a drawn one hides an older result; a drawn or a cancelled one, an older cancelled round (ق-11.139). */
+function laterEnded(db: Db, r: RoundRow): boolean {
+  const ended = r.status === 'drawn' ? "('drawn')" : "('drawn', 'cancelled')";
+  return db.prepare(`SELECT 1 FROM raffle_rounds WHERE raffle_id = ?1 AND status IN ${ended} AND (close_at > ?2 OR (close_at = ?2 AND id > ?3)) LIMIT 1`).get(r.raffle_id, r.close_at, r.id) !== undefined;
+}
+
+/** `named`: the winners' names may be told (the owner's hours, and the newest drawn round of its raffle). */
+function subRound(db: Db, f: RaffleRow, r: RoundRow, who: Person, nowS: number, newest = true): SubRaffle {
   const state = stateOf(r, nowS);
   const e = mine(db, r.id, who);
-  const named = r.status === 'drawn' && r.winners_visible_until !== null && nowS < r.winners_visible_until;
+  const named = newest && r.status === 'drawn' && r.winners_visible_until !== null && nowS < r.winners_visible_until;
   const cards: SubRaffle['cards'] = [];
   if (e?.win_id != null)
     for (const w of winsOf(db, e.win_id)) {
@@ -490,6 +505,7 @@ function subRound(db: Db, f: RaffleRow, r: RoundRow, who: Person, nowS: number):
     }
   return {
     roundId: r.id,
+    raffleId: f.id,
     key: `r${r.id}`,
     title: f.title,
     note: f.note,
@@ -508,14 +524,18 @@ function subRound(db: Db, f: RaffleRow, r: RoundRow, who: Person, nowS: number):
   };
 }
 
-const ORDER: Record<RoundState, number> = { open: 0, waiting: 1, soon: 2, drawn: 3, cancelled: 4 };
+/** The order on the card (ق-11.142): what can be entered, what waits for its draw, the results, then what comes later. */
+const ORDER: Record<RoundState, number> = { open: 0, waiting: 1, drawn: 2, cancelled: 3, soon: 4 };
 
 /**
- * GET /api/cards/raffle (ق-11.121): the rounds whose registration is open or about to open (within
- * SOON_S) or waits for its draw, for everybody; a drawn round while its winners are named, and for
- * those who entered it for SHOWN_AFTER_S; a cancelled one for those who entered, for a day. And a
- * daily raffle between two rounds, with the time its next registration opens, while its pool
- * could give the prize.
+ * GET /api/cards/raffle (ق-11.121, ق-11.139, ق-11.140): the rounds whose registration is open or
+ * about to open (within SOON_S) or waits for its draw, for everybody. A drawn round for everybody,
+ * with its winners' names, while the owner shows them (cards.raffle.winners_hours) and no newer
+ * round of its raffle was drawn; after that for its winner alone (on his device or his address),
+ * for SHOWN_AFTER_S, without names; for one who entered and lost, while it is shown to everybody or
+ * for LOSER_TOLD_S, as long as no newer round was drawn. A cancelled one for those who entered, for a
+ * day, while no newer round of its raffle ended. And a daily raffle between two rounds, with the
+ * time its next registration opens, while its pool could give the prize.
  */
 export function raffleLook(db: Db, nowS: number, who: Person): RaffleLook {
   if (raffleProblem(db) !== null) return { status: 'hidden' };
@@ -531,10 +551,15 @@ export function raffleLook(db: Db, nowS: number, who: Person): RaffleLook {
     .all(nowS) as unknown as RoundRow[];
   const raffles: SubRaffle[] = [];
   for (const r of rounds) {
-    const s = subRound(db, getRaffle(db, r.raffle_id), r, who, nowS);
-    const named = r.winners_visible_until !== null && nowS < r.winners_visible_until;
-    if (r.status === 'drawn' && !named && !s.entry) continue;
-    if (r.status === 'cancelled' && !s.entry) continue;
+    const ended = r.status === 'drawn' || r.status === 'cancelled';
+    const later = ended && laterEnded(db, r);
+    const s = subRound(db, getRaffle(db, r.raffle_id), r, who, nowS, !later);
+    if (r.status === 'drawn') {
+      const forAll = s.winnerNames.length > 0;
+      const told = s.verdict === 'won' || forAll || (s.verdict === 'lost' && !later && nowS < (r.closed_at as number) + LOSER_TOLD_S);
+      if (!told) continue;
+    }
+    if (r.status === 'cancelled' && (!s.entry || later)) continue;
     raffles.push(s);
   }
   for (const f of db.prepare("SELECT * FROM raffles WHERE repeat = 'daily' AND status = 'active' ORDER BY id").all() as unknown as RaffleRow[]) {
@@ -543,6 +568,7 @@ export function raffleLook(db: Db, nowS: number, who: Person): RaffleLook {
     if (w.open || whyNotOpen(db, f, w) !== null) continue;
     raffles.push({
       roundId: null,
+      raffleId: f.id,
       key: `f${f.id}`,
       title: f.title,
       note: f.note,
@@ -558,7 +584,9 @@ export function raffleLook(db: Db, nowS: number, who: Person): RaffleLook {
       winnerNames: [],
     });
   }
-  raffles.sort((a, b) => ORDER[a.state] - ORDER[b.state] || (a.closeAt < b.closeAt ? -1 : a.closeAt > b.closeAt ? 1 : 0));
+  // the nearest close first; of the results, the newest first
+  const ended = (s: RoundState) => s === 'drawn' || s === 'cancelled';
+  raffles.sort((a, b) => ORDER[a.state] - ORDER[b.state] || (a.closeAt < b.closeAt ? -1 : a.closeAt > b.closeAt ? 1 : 0) * (ended(a.state) ? -1 : 1));
   return { status: 'active', now: iso(nowS), raffles };
 }
 
