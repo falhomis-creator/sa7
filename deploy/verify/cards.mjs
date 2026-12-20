@@ -5,6 +5,8 @@
 // after it, the raffles and their rounds, their books, and what a phone and the hotspot are told.
 //   node deploy\verify\cards.mjs [--port 80]
 //
+// T141.7: migration 024_raffle_excluded, the raffle's own repeat days, and that who was left out of
+// a draw is written only at a draw and never won it; the raffles' answer to a phone says nothing of it.
 // It reads and asks only: it draws no card, opens no box, sends no prediction, enters no raffle,
 // changes no setting.
 // What it leaves behind:
@@ -89,6 +91,7 @@ const DEFAULTS = {
   'cards.predict.enabled': false,
   'cards.raffle.enabled': false,
   'cards.raffle.winners_hours': 24,
+  'cards.raffle.repeat_days': 3,
 };
 const lans = Object.values(os.networkInterfaces())
   .flat()
@@ -197,9 +200,14 @@ function database() {
     return false;
   }
   pass('Migration 023_raffles (T141)', `applied ${at(23)}`);
-  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-0(1[345678]|23)\.db$/.test(f)).sort() : [];
+  if (!at(24)) {
+    fail('Migration 024_raffle_excluded (T141.7)', 'not applied: git pull, then deploy.ps1, then run this again');
+    return false;
+  }
+  pass('Migration 024_raffle_excluded (T141.7)', `applied ${at(24)}`);
+  const copies = fs.existsSync(BACKUPS) ? fs.readdirSync(BACKUPS).filter((f) => /before-0(1[345678]|2[34])\.db$/.test(f)).sort() : [];
   if (copies.length) pass('The copy before migrating', `data\\backups\\${copies.at(-1)}`);
-  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db to -018.db or -023.db: was the database new?');
+  else warn('The copy before migrating', 'no data\\backups\\*-before-013.db to -018.db, -023.db or -024.db: was the database new?');
   // T141 (ق-11.112): 023 rebuilt cards, card_batches and card_wins with their rows; nothing may point at a row that is gone
   const broken = db.prepare('PRAGMA foreign_key_check').all();
   if (broken.length) fail('Every reference whole after 023', `${broken.length} row(s) pointing at a row that is gone (${[...new Set(broken.map((b) => `${b.table} -> ${b.parent}`))].join(', ')}): send me logs\\verify\\cards.json`);
@@ -223,7 +231,11 @@ function database() {
   const hourNow = Math.floor(nowS() / 3600);
   info('Downloads per hour (015)', `${n('SELECT count(*) AS n FROM download_hours WHERE hour > ?', hourNow - 24)} row(s) in the last 24 hours, ${n('SELECT count(*) AS n FROM download_hours')} kept in all (9 days at most)`);
   info('The match prediction', on('cards.predict.enabled'));
-  info('The raffle (T141)', `${on('cards.raffle.enabled')}; a drawn raffle's winners are named on the home page for ${setting('cards.raffle.winners_hours')} hour(s)`);
+  const sitOut = setting('cards.raffle.repeat_days');
+  info(
+    'The raffle (T141)',
+    `${on('cards.raffle.enabled')}; a drawn raffle's winners are named on the home page for ${setting('cards.raffle.winners_hours')} hour(s); ${sitOut === 0 ? 'nobody is left out of a draw for having won (0 days)' : `a raffle's winner is left out of the draws for ${sitOut} day(s), silently (T141.7)`}`,
+  );
   if (setting('cards.enabled') !== true) info('Nothing shows to subscribers', 'the general switch is off (the state after deploy): the checklist says when to turn it on');
   if (!env.SA7_GRANT_SECRET) warn('SA7_GRANT_SECRET', 'not in .env: a treasure box showing when the backend restarts cannot be opened after it');
   else pass('SA7_GRANT_SECRET', 'in .env: a treasure box survives a restart of the backend');
@@ -333,6 +345,11 @@ function raffleBooks() {
   const tooMany = n("SELECT count(*) AS n FROM raffle_rounds r WHERE (SELECT count(*) FROM raffle_entries e WHERE e.round_id = r.id AND e.win_id IS NOT NULL) > r.winners");
   const noEntry = n("SELECT count(*) AS n FROM card_wins w WHERE w.method = 'raffle' AND w.lead_id IS NULL AND NOT EXISTS (SELECT 1 FROM raffle_entries e WHERE e.win_id = w.id) AND EXISTS (SELECT 1 FROM raffle_entries e WHERE e.round_id = w.raffle_round_id)");
   const wonEarly = n("SELECT count(*) AS n FROM raffle_entries e JOIN raffle_rounds r ON r.id = e.round_id WHERE e.win_id IS NOT NULL AND r.status <> 'drawn'");
+  // T141.7 (ق-11.152): who was left out is written at the draw alone, and never won it
+  const outAndWon = n('SELECT count(*) AS n FROM raffle_entries WHERE excluded = 1 AND win_id IS NOT NULL');
+  const outEarly = n("SELECT count(*) AS n FROM raffle_entries e JOIN raffle_rounds r ON r.id = e.round_id WHERE e.excluded = 1 AND r.status <> 'drawn'");
+  if (outAndWon || outEarly) fail('Left out of a draw (T141.7)', `${outAndWon} entry(ies) left out that won all the same, ${outEarly} marked in a round that is not drawn: send me logs\\verify\\cards.json`);
+  else pass('Left out of a draw (T141.7)', `${n('SELECT count(*) AS n FROM raffle_entries WHERE excluded = 1')} entry(ies) left out of their draws, none of them a winner`);
   if (heldWrong || twoOpen || shortWinners || tooMany || noEntry || wonEarly)
     fail(
       'The raffle\'s books (T141)',
@@ -416,7 +433,7 @@ async function asPhone() {
     // T131: the matches, each with its prizes; never how the cards are drawn (ق-11.99)
     ['/api/cards/predict', (j) => j?.status === 'hidden' || (Array.isArray(j?.matches) && 'note' in j && !/"draw":|lottery/.test(JSON.stringify(j)))],
     // T141: the raffles; never how many entered (ق-11.121), never a pool or how it is drawn
-    ['/api/cards/raffle', (j) => j?.status === 'hidden' || (j?.status === 'active' && typeof j.now === 'string' && Array.isArray(j.raffles) && !/"entrants"|"eligible"|"pool|"draw"/.test(JSON.stringify(j)))],
+    ['/api/cards/raffle', (j) => j?.status === 'hidden' || (j?.status === 'active' && typeof j.now === 'string' && Array.isArray(j.raffles) && !/"entrants"|"eligible"|"excluded"|"blocked"|"pool|"draw"/.test(JSON.stringify(j)))],
     ['/api/cards/mine', (j) => Array.isArray(j?.items) && typeof j?.keepDays === 'number'],
   ]) {
     const r = await req(`${phone}${p}`, { headers: h });

@@ -75,7 +75,7 @@ function backend(c: Call): Response {
     };
     const predict = { enabled: predictOn, problem: !settings.enabled ? 'system_off' : !predictOn ? 'off' : null, ...predictCounts };
     // T141.2: the raffle, off and empty here (its own tests are in cards-raffles.test.tsx)
-    const raffle = { enabled: false, winnersHours: 24, problem: !settings.enabled ? 'system_off' : 'off', open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0 };
+    const raffle = { enabled: false, winnersHours: 24, repeatDays: 3, problem: !settings.enabled ? 'system_off' : 'off', open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0 };
     return json({ today: '2026-12-07', totals, pools, settings, lucky, treasure, predict, raffle });
   }
   if (path === '/api/admin/settings' && c.method === 'PUT') {

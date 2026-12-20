@@ -35,6 +35,8 @@ export interface RaffleSummary {
   enabled: boolean;
   /** cards.raffle.winners_hours */
   winnersHours: number;
+  /** cards.raffle.repeat_days: the days a raffle's winner is left out of the draws, silently; 0: never (ق-11.148) */
+  repeatDays: number;
   problem: 'system_off' | 'off' | null;
   open: number;
   waiting: number;
@@ -65,7 +67,9 @@ export interface RaffleRound {
   pool: { id: number; name: string } | null;
   cards: { held: number; given: number; leftover: number };
   entrants: number;
+  /** Who the draw takes in, and who it leaves out for a raffle won lately (ق-11.151): as the round stands before the draw, as it was after it; null: cancelled. */
   eligible: number | null;
+  excluded: number | null;
   closedAt: string | null;
   closedBy: string | null;
   winnersUntil: string | null;
@@ -92,7 +96,7 @@ export interface RaffleAdmin {
   createdBy: string | null;
 }
 export interface RafflesAdmin {
-  settings: { enabled: boolean; winnersHours: number };
+  settings: { enabled: boolean; winnersHours: number; repeatDays: number };
   problem: 'system_off' | 'off' | null;
   cap: { limit: number; room: number } | null;
   raffles: RaffleAdmin[];
@@ -109,6 +113,8 @@ export interface EntryAdmin {
   deviceTag: string | null;
   enteredAt: string;
   won: boolean;
+  /** Left out of the draw for a raffle won lately (ق-11.151). The owner's alone: nothing of it reaches the phone. */
+  excluded: boolean;
 }
 export interface CreateLook {
   need: number;
@@ -125,6 +131,14 @@ export const TITLE_MAX = 60;
 const ROUNDS: CountForms = { none: 'لا جولات', one: 'جولة واحدة', two: 'جولتان', few: 'جولات', many: 'جولة', unit: 'جولة' };
 /** Why a daily raffle's round did not open, in a few words (the four reasons of ق-11.120). */
 export const SKIP: Record<SkipReason, string> = { stock: 'المخزون لا يكفي الجائزة', cap: 'لا يتسع لها باقي السقف اليومي', pool: 'فئة الكروت مؤرشفة أو محذوفة', waiting: 'جولة سابقة تنتظر سحبك' };
+const ELIGIBLE: CountForms = { none: 'لا أحد مؤهل', one: 'مؤهل واحد', two: 'مؤهلَين', few: 'مؤهلين', many: 'مؤهلاً', unit: 'مؤهل' };
+export const REPEAT_DAYS_MAX = 365;
+/** What the raffle's repeat days do, in one sentence (ق-11.148): the card of «طرق التوزيع» and the tab's line say the same. */
+export function repeatText(days: number): string {
+  if (days === 0) return 'الاستثناء الصامت موقوف: كل المسجّلين مؤهلون للسحب، ولو فازوا أمس.';
+  const span = days === 1 ? 'في اليوم التالي' : days === 2 ? 'في اليومين التاليين' : `في الأيام الـ${count(days)} التالية`;
+  return `الاستثناء الصامت: من فاز في قرعة يسجّل كغيره، ولا يدخل سحب القرعات التي تُغلق يوم فوزه أو ${span}.`;
+}
 const ENTRANTS: CountForms = { none: 'لا مسجّلين', one: 'مسجّل واحد', two: 'مسجّلان', few: 'مسجّلين', many: 'مسجّلاً', unit: 'مسجّل' };
 export const STATE: Record<RoundState, string> = { soon: 'لم يبدأ التسجيل', open: 'التسجيل مفتوح', waiting: 'بانتظار السحب', drawn: 'سُحبت', cancelled: 'أُلغيت' };
 const DRAW: Record<RaffleDraw, string> = { auto: 'تلقائي عند إغلاق التسجيل', manual: 'يدوي: ينتظر ضغطك على «اسحب الآن»' };
@@ -238,6 +252,57 @@ function RaffleHours({ hours }: { hours: number }) {
   );
 }
 
+/**
+ * «مدة الاستثناء الصامت لفائز القرعة» (cards.raffle.repeat_days, ق-11.148): the raffle's own days,
+ * apart from the general «منع التكرار». Who won a raffle enters the next ones like anybody and is
+ * left out at their draws for these days; a phone is told nothing of it.
+ */
+function RaffleRepeatDays({ days }: { days: number }) {
+  const qc = useQueryClient();
+  const [value, setValue] = useState(String(days));
+  const [ok, setOk] = useState(false);
+  const id = useId();
+  const n = whole(value, 0, REPEAT_DAYS_MAX);
+  const save = useMutation({
+    mutationFn: () => adminApi.put('/api/admin/settings', { changes: { 'cards.raffle.repeat_days': n } }),
+    onSuccess: () => {
+      setOk(true);
+      refresh(qc);
+    },
+  });
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (n !== null && n !== days && !save.isPending) save.mutate();
+      }}
+      onChange={() => setOk(false)}
+      className="space-y-1"
+    >
+      <label htmlFor={id} className="block text-sm">
+        مدة الاستثناء الصامت لفائز القرعة (بالأيام)
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <input id={id} inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value)} aria-invalid={n === null} aria-describedby={`${id}-help`} className={`${INPUT} w-24`} />
+        <button type="submit" disabled={n === null || n === days || save.isPending} className={SOFT}>
+          {save.isPending ? 'يُحفظ…' : 'احفظ الأيام'}
+        </button>
+        {ok && (
+          <span role="status" className="text-sm text-ok">
+            حُفظت.
+          </span>
+        )}
+      </div>
+      <p id={`${id}-help`} className="text-xs text-muted">
+        من فاز في قرعة يسجّل في القرعات التالية كغيره، لكنه لا يدخل سحب القرعات التي تُغلق خلال هذه الأيام بعد يوم فوزه (بتقويم اليمن)، ولا يُقال له شيء: يقرأ بعد السحب «لم تفز هذه المرة». المدة خاصة
+        بالقرعة ومستقلة عن «منع التكرار» العام في الإعدادات، ولا يُحسب فيها إلا الفوز في قرعة سابقة. 0: بلا استثناء، والكل مؤهل. عدد المستثنين وأسماؤهم في تبويب «القرعة» لك وحدك.
+      </p>
+      {n === null && <Problem>{`المدة عدد صحيح من 0 إلى ${count(REPEAT_DAYS_MAX)} يوماً.`}</Problem>}
+      {save.isError && <Problem>{said(save.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
+    </form>
+  );
+}
+
 export function RaffleCard({ raffle, go }: { raffle: RaffleSummary; go: () => void }) {
   const qc = useQueryClient();
   const save = useMutation({
@@ -264,6 +329,7 @@ export function RaffleCard({ raffle, go }: { raffle: RaffleSummary; go: () => vo
       {problem && <p className="text-sm text-warn">{problem}</p>}
       {save.isError && <Problem>{said(save.error, 'تعذّر الحفظ، حاول مرة أخرى.')}</Problem>}
       <RaffleHours hours={raffle.winnersHours} />
+      <RaffleRepeatDays days={raffle.repeatDays} />
       <button type="button" onClick={go} className={SOFT}>
         إلى القرعة
       </button>
@@ -786,6 +852,11 @@ function Entries({ round: r, now }: { round: RaffleRound; now: number }) {
                   <td className="py-1.5">
                     <NameEditor key={`${e.name}-${e.shownName}-${e.hidden}`} v={e} url={`/api/admin/cards/raffle-entries/${e.entryId}`} refresh={RAFFLES_KEY} />
                     {e.won && <span className="text-xs text-ok">فاز</span>}
+                    {e.excluded && (
+                      <span title="فاز في قرعة خلال مدة الاستثناء الصامت: لا يدخل هذا السحب، ولا يظهر له شيء" className="rounded bg-warn/15 px-1.5 py-0.5 text-xs text-warn">
+                        مستثنى بالتكرار
+                      </span>
+                    )}
                   </td>
                   <td className="py-1.5">{whenText(e.enteredAt, now)}</td>
                   <td className="py-1.5">
@@ -809,7 +880,7 @@ function Entries({ round: r, now }: { round: RaffleRound; now: number }) {
 
 /** A drawn round's winners: their names (corrected or hidden here), their cards, where they entered from. */
 function RaffleWinners({ round: r, now }: { round: RaffleRound; now: number }) {
-  if (r.winnersList.length === 0) return <p className="text-sm text-muted">{r.entrants === 0 ? 'لم يسجّل أحد: لا فائز، ورجعت الجائزة كلها.' : 'لم يفز أحد: كل المسجّلين منعهم منع التكرار.'}</p>;
+  if (r.winnersList.length === 0) return <p className="text-sm text-muted">{r.entrants === 0 ? 'لم يسجّل أحد: لا فائز، ورجعت الجائزة كلها.' : 'لم يفز أحد: كل المسجّلين مستثنون بالتكرار.'}</p>;
   return (
     <div className="relative overflow-x-auto">
       <table className="w-full min-w-[34rem] text-sm">
@@ -939,6 +1010,10 @@ function RoundCard({ round: r, raffle: f, pools, now, problem }: { round: Raffle
   const cancel = useMutation({ mutationFn: () => adminApi.post(`/api/admin/cards/raffle-rounds/${r.id}/cancel`), onSuccess: () => refresh(qc) });
   const live = r.state === 'soon' || r.state === 'open' || r.state === 'waiting';
   const manual = f?.draw === 'manual';
+  // who the draw takes in and who it leaves out (ق-11.151); the rest of the entries are second ones of an address, or were kept out by the rule before T141.7
+  // (an answer of the backend before T141.7, met while it is being replaced, has no such numbers: the entrants alone are said)
+  const judged = typeof r.eligible === 'number' && typeof r.excluded === 'number' ? { eligible: r.eligible, excluded: r.excluded, other: r.entrants - r.eligible - r.excluded } : null;
+  const among = judged ? `${counted(judged.eligible, ELIGIBLE)}${judged.excluded > 0 ? ` · المستثنون بالتكرار: ${count(judged.excluded)}` : ''}` : counted(r.entrants, ENTRANTS);
   return (
     <article aria-label={`${r.title}، ${dayText(r.day)}`} className={`${CARD} space-y-3 ${r.state === 'waiting' ? 'border-warn' : ''}`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -963,10 +1038,21 @@ function RoundCard({ round: r, raffle: f, pools, now, problem }: { round: Raffle
           </>
         )}
         <dt className="text-muted">المسجّلون</dt>
-        <dd>
-          {counted(r.entrants, ENTRANTS)}
-          {r.eligible !== null && r.eligible !== r.entrants && <span className="text-muted"> · دخل القرعة {count(r.eligible)} (الباقون منعهم منع التكرار)</span>}
-        </dd>
+        <dd>{counted(r.entrants, ENTRANTS)}</dd>
+        {judged && r.entrants > 0 && (
+          <>
+            <dt className="text-muted">{r.state === 'drawn' ? 'دخلوا السحب' : 'المؤهلون للسحب'}</dt>
+            <dd>
+              {count(judged.eligible)}
+              {judged.other > 0 && <span className="text-muted"> · {count(judged.other)} لم يُحسب (تسجيل ثانٍ من العنوان نفسه، أو قاعدة منع التكرار السابقة)</span>}
+            </dd>
+            <dt className="text-muted">مستثنون بالتكرار</dt>
+            <dd>
+              {count(judged.excluded)}
+              {judged.excluded > 0 && <span className="text-muted"> · فازوا في قرعة خلال مدة الاستثناء، ولا يظهر لهم شيء</span>}
+            </dd>
+          </>
+        )}
       </dl>
 
       {r.state === 'waiting' && (
@@ -984,7 +1070,7 @@ function RoundCard({ round: r, raffle: f, pools, now, problem }: { round: Raffle
             <Confirm
               main={r.state === 'waiting'}
               label="اسحب الآن"
-              sure={r.state === 'open' ? `تأكيد: ينتهي التسجيل الآن ويُسحب بين ${counted(r.entrants, ENTRANTS)}` : `تأكيد السحب بين ${counted(r.entrants, ENTRANTS)}`}
+              sure={r.state === 'open' ? `تأكيد: ينتهي التسجيل الآن ويُسحب بين ${among}` : `تأكيد السحب بين ${among}`}
               busy={draw.isPending}
               act={() => draw.mutate()}
             />
@@ -1042,6 +1128,9 @@ export function RaffleTab({ pools }: { pools: PoolChoice[] }) {
           ))}
         </section>
       )}
+      <p role="status" aria-label="الاستثناء الصامت" className="text-sm text-muted">
+        {repeatText(d.settings.repeatDays)} تُعدَّل المدة من «طرق التوزيع».
+      </p>
       {d.cap && <p role="status" aria-label="السقف اليومي" className="text-sm text-muted">{`السقف اليومي ${count(d.cap.limit)} كرتاً: بقي منه اليوم ${count(d.cap.room)}، بعد ما صُرف وما هو محجوز لقرعات تُغلق اليوم.`}</p>}
 
       <section aria-labelledby="raffle-new" className={`${CARD} space-y-3`}>

@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { hoursText, prizeText, raffleProblemText, raffleRule, skipText, stockText, type EntryAdmin, type RaffleAdmin, type RaffleRound, type RafflesAdmin, type RaffleSummary } from '../src/admin/CardRaffles';
+import { hoursText, prizeText, raffleProblemText, raffleRule, repeatText, skipText, stockText, type EntryAdmin, type RaffleAdmin, type RaffleRound, type RafflesAdmin, type RaffleSummary } from '../src/admin/CardRaffles';
 import type { CardSettings, Pool, WinRow } from '../src/admin/Cards';
 import { routes } from '../src/app/router';
 import { makeQueryClient } from '../src/lib/queryClient';
@@ -21,7 +21,14 @@ const SETTINGS: CardSettings = { enabled: true, dailyCap: 0, repeatBlock: true, 
 const pool = (id: number, name: string, more: Partial<Pool> = {}): Pool => ({ id, name, sortOrder: id, archived: false, available: 0, reserved: 0, won: 0, createdAt: S, ...more });
 const pools = [pool(1, 'عادي 200', { available: 40 }), pool(2, 'مميز 500', { available: 2 }), pool(3, 'قديمة', { archived: true, available: 9 })];
 
-const round = (id: number, more: Partial<RaffleRound> = {}): RaffleRound => ({
+/** A round as the server sends it: who the draw takes in is who entered less who is left out, unless said; a cancelled round has neither number. */
+const round = (id: number, more: Partial<RaffleRound> = {}): RaffleRound => {
+  const r = roundAs(id, more);
+  if (r.state === 'cancelled') return { ...r, eligible: more.eligible ?? null, excluded: more.excluded ?? null };
+  const excluded = more.excluded ?? 0;
+  return { ...r, excluded, eligible: more.eligible ?? r.entrants - (excluded ?? 0) };
+};
+const roundAs = (id: number, more: Partial<RaffleRound> = {}): RaffleRound => ({
   id,
   raffleId: id,
   title: 'قرعة الخميس',
@@ -35,6 +42,7 @@ const round = (id: number, more: Partial<RaffleRound> = {}): RaffleRound => ({
   cards: { held: 10, given: 0, leftover: 0 },
   entrants: 0,
   eligible: null,
+  excluded: null,
   closedAt: null,
   closedBy: null,
   winnersUntil: null,
@@ -64,7 +72,7 @@ const raffle = (id: number, more: Partial<RaffleAdmin> = {}): RaffleAdmin => ({
 });
 const daily = (id: number, more: Partial<RaffleAdmin> = {}): RaffleAdmin => raffle(id, { title: 'قرعة اليوم', repeat: 'daily', openTime: '08:00', closeTime: '21:00', daysOfStock: 4, next: { openAt: at(17, '08:00'), closeAt: at(17, '21:00') }, ...more });
 const winner = (entryId: number, name: string, codes: string[], more: Partial<RaffleRound['winnersList'][number]> = {}) => ({ entryId, name, shownName: null, hidden: false, codes, ip: `10.9.${entryId}.3`, device: 'android', enteredAt: at(16, '10:00'), ...more });
-const entry = (entryId: number, name: string, more: Partial<EntryAdmin> = {}): EntryAdmin => ({ entryId, name, shownName: null, hidden: false, ip: `10.9.${entryId}.3`, device: 'android', deviceTag: 'device', enteredAt: at(16, '10:00'), won: false, ...more });
+const entry = (entryId: number, name: string, more: Partial<EntryAdmin> = {}): EntryAdmin => ({ entryId, name, shownName: null, hidden: false, ip: `10.9.${entryId}.3`, device: 'android', deviceTag: 'device', enteredAt: at(16, '10:00'), won: false, excluded: false, ...more });
 
 interface Call {
   method: string;
@@ -80,7 +88,7 @@ let wins: WinRow[];
 let override: (c: Call) => Response | null;
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'X-Sa7-Build': 'dev' } });
 const refuse = (status: number, code: string, message: string) => json({ error: { code, message, details: null } }, status);
-const empty = (): RafflesAdmin => ({ settings: { enabled: true, winnersHours: 24 }, problem: null, cap: null, raffles: [], rounds: [], alerts: { waiting: 0, skipped: [] } });
+const empty = (): RafflesAdmin => ({ settings: { enabled: true, winnersHours: 24, repeatDays: 3 }, problem: null, cap: null, raffles: [], rounds: [], alerts: { waiting: 0, skipped: [] } });
 const LOOK = { lines: 5, fresh: 4, duplicates: { inFile: 1, existing: 0, samples: [] }, invalid: { count: 0, samples: [] } };
 
 function backend(c: Call): Response {
@@ -104,6 +112,7 @@ function backend(c: Call): Response {
     const ch = b.changes as Record<string, unknown>;
     if ('cards.raffle.enabled' in ch) summary = { ...summary, enabled: ch['cards.raffle.enabled'] === true, problem: ch['cards.raffle.enabled'] === true ? null : 'off' };
     if ('cards.raffle.winners_hours' in ch) summary = { ...summary, winnersHours: ch['cards.raffle.winners_hours'] as number };
+    if ('cards.raffle.repeat_days' in ch) summary = { ...summary, repeatDays: ch['cards.raffle.repeat_days'] as number };
     return json({ applied: [], reloaded: false, values: {} });
   }
   if (path === '/api/admin/cards/raffles' && c.method === 'GET') return json(data);
@@ -130,7 +139,7 @@ function backend(c: Call): Response {
     }
     const next: RaffleRound =
       act[2] === 'draw'
-        ? { ...r, state: 'drawn', closedAt: iso(S), closedBy: 'fares', eligible: r.entrants, winnersUntil: iso(S + 24 * 3600), cards: { held: 0, given: 2, leftover: 0 }, winnersList: [winner(1, 'أبو خالد', ['K-01', 'K-02'])] }
+        ? { ...r, state: 'drawn', closedAt: iso(S), closedBy: 'fares', winnersUntil: iso(S + 24 * 3600), cards: { held: 0, given: 2, leftover: 0 }, winnersList: [winner(1, 'أبو خالد', ['K-01', 'K-02'])] }
         : act[2] === 'cancel'
           ? { ...r, state: 'cancelled', closedAt: iso(S), closedBy: 'fares', cards: { held: 0, given: 0, leftover: 0 } }
           : { ...r, cards: { ...r.cards, leftover: 0 } };
@@ -163,7 +172,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   calls = [];
   data = empty();
-  summary = { enabled: true, winnersHours: 24, problem: null, open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0 };
+  summary = { enabled: true, winnersHours: 24, repeatDays: 3, problem: null, open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0 };
   settings = SETTINGS;
   entriesOf = {};
   wins = [];
@@ -197,6 +206,13 @@ async function open(path = '/admin/cards?tab=raffle') {
 }
 const sent = (method: string, path: string) => calls.filter((c) => c.method === method && c.url.split('?')[0] === path);
 const article = (name: string | RegExp) => screen.findByRole('article', { name });
+/** The round's numbers as its card lists them: the label, and what stands beside it. */
+const numbers = (card: ReturnType<typeof within>): Record<string, string> => {
+  const dl = card.getByText('المسجّلون').closest('dl') as HTMLElement;
+  const out: Record<string, string> = {};
+  for (const dt of Array.from(dl.querySelectorAll('dt'))) if (['المسجّلون', 'المؤهلون للسحب', 'دخلوا السحب', 'مستثنون بالتكرار'].includes(dt.textContent ?? '')) out[dt.textContent ?? ''] = dt.nextElementSibling?.textContent ?? '';
+  return out;
+};
 const setup = async () => {
   fireEvent.click(screen.getByRole('button', { name: 'افتح قرعة' }));
   return within(await screen.findByRole('form', { name: 'قرعة جديدة' }));
@@ -208,12 +224,18 @@ describe('the words', () => {
     expect(raffleProblemText('system_off')).toBe('الزر العام موقوف: لا يرى المشتركون القرعة، ولا تُفتح جولة ولا تُسحب، حتى تشغّله من أعلى الصفحة.');
     expect(raffleProblemText('off')).toBe('القرعة موقوفة: لا يراها المشتركون، ولا تُفتح جولة ولا تُسحب، حتى تشغّلها من «طرق التوزيع».');
     expect(raffleProblemText(null)).toBeNull();
-    const s = (more: Partial<RaffleSummary> = {}): RaffleSummary => ({ enabled: true, winnersHours: 24, problem: null, open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0, ...more });
+    const s = (more: Partial<RaffleSummary> = {}): RaffleSummary => ({ enabled: true, winnersHours: 24, repeatDays: 3, problem: null, open: 0, waiting: 0, soon: 0, daily: 0, skipped: 0, ...more });
     expect(raffleRule(s({ enabled: false, open: 3 }))).toBe('القرعة: موقوفة.');
     expect(raffleRule(s())).toBe('القرعة: لا قرعة مفتوحة الآن.');
     expect(raffleRule(s({ open: 2, waiting: 1, daily: 1 }))).toBe('القرعة: تسجيلها مفتوح 2، وتنتظر السحب 1، واليومية المستمرة 1.');
     expect(raffleRule(s({ soon: 1 }))).toBe('القرعة: تسجيلها مفتوح 0، وتنتظر السحب 0، واليومية المستمرة 0.');
     expect(raffleRule(s({ open: 1 }))).toBe('القرعة: تسجيلها مفتوح 1، وتنتظر السحب 0، واليومية المستمرة 0.');
+    // the raffle's own repeat days (ق-11.148), in the days as they are counted
+    expect(repeatText(0)).toBe('الاستثناء الصامت موقوف: كل المسجّلين مؤهلون للسحب، ولو فازوا أمس.');
+    expect(repeatText(1)).toBe('الاستثناء الصامت: من فاز في قرعة يسجّل كغيره، ولا يدخل سحب القرعات التي تُغلق يوم فوزه أو في اليوم التالي.');
+    expect(repeatText(2)).toBe('الاستثناء الصامت: من فاز في قرعة يسجّل كغيره، ولا يدخل سحب القرعات التي تُغلق يوم فوزه أو في اليومين التاليين.');
+    expect(repeatText(3)).toBe('الاستثناء الصامت: من فاز في قرعة يسجّل كغيره، ولا يدخل سحب القرعات التي تُغلق يوم فوزه أو في الأيام الـ3 التالية.');
+    expect(repeatText(30)).toBe('الاستثناء الصامت: من فاز في قرعة يسجّل كغيره، ولا يدخل سحب القرعات التي تُغلق يوم فوزه أو في الأيام الـ30 التالية.');
     expect(raffleRule(s({ waiting: 1 }))).toBe('القرعة: تسجيلها مفتوح 0، وتنتظر السحب 1، واليومية المستمرة 0.');
     expect(raffleRule(s({ daily: 1 }))).toBe('القرعة: تسجيلها مفتوح 0، وتنتظر السحب 0، واليومية المستمرة 1.');
   });
@@ -305,6 +327,56 @@ describe('the card in "طرق التوزيع"', () => {
     expect(card.queryByText('حُفظت.')).toBeNull();
     fireEvent.click(card.getByRole('button', { name: 'احفظ المدة' }));
     await waitFor(() => expect(sent('PUT', '/api/admin/settings')[1]?.body).toEqual({ changes: { 'cards.raffle.winners_hours': 0 } }));
+  });
+
+  it('T141.7: «مدة الاستثناء الصامت لفائز القرعة» says what it is and that it is the raffle\'s own; saved as cards.raffle.repeat_days, 0 to 365, 0 for nobody; the hours beside it are not touched', async () => {
+    await open('/admin/cards?tab=methods');
+    const card = within(screen.getByRole('region', { name: 'القرعة' }));
+    const box = card.getByLabelText('مدة الاستثناء الصامت لفائز القرعة (بالأيام)') as HTMLInputElement;
+    expect(box.value).toBe('3');
+    expect(box.getAttribute('inputmode')).toBe('numeric');
+    const help = (document.getElementById(box.getAttribute('aria-describedby') as string)?.textContent ?? '').replace(/\s+/g, ' ');
+    expect(help).toContain('من فاز في قرعة يسجّل في القرعات التالية كغيره، لكنه لا يدخل سحب القرعات التي تُغلق خلال هذه الأيام بعد يوم فوزه (بتقويم اليمن)، ولا يُقال له شيء: يقرأ بعد السحب «لم تفز هذه المرة».');
+    expect(help).toContain('المدة خاصة بالقرعة ومستقلة عن «منع التكرار» العام في الإعدادات، ولا يُحسب فيها إلا الفوز في قرعة سابقة.');
+    expect(help).toContain('0: بلا استثناء، والكل مؤهل.');
+    expect(help).toContain('عدد المستثنين وأسماؤهم في تبويب «القرعة» لك وحدك.');
+    const save = card.getByRole('button', { name: 'احفظ الأيام' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    for (const bad of ['366', '-1', '1.5', '', 'ثلاثة']) {
+      type(box, bad);
+      expect(save.disabled, bad).toBe(true);
+      expect(box.getAttribute('aria-invalid'), bad).toBe('true');
+      expect(card.getByText('المدة عدد صحيح من 0 إلى 365 يوماً.')).toBeTruthy();
+    }
+    // the same number again is nothing to save
+    type(box, '3');
+    expect(save.disabled).toBe(true);
+    fireEvent.submit(box.closest('form') as HTMLFormElement);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent('PUT', '/api/admin/settings')).toEqual([]);
+    expect(card.queryByText(/المدة عدد صحيح من 0 إلى 365/)).toBeNull();
+    type(box, '365');
+    fireEvent.click(save);
+    await waitFor(() => expect(sent('PUT', '/api/admin/settings').map((c) => c.body)).toEqual([{ changes: { 'cards.raffle.repeat_days': 365 } }]));
+    expect(await card.findByText('حُفظت.')).toBeTruthy();
+    // 0 is a choice: nobody left out
+    type(card.getByLabelText(/مدة الاستثناء الصامت/), '0');
+    expect(card.queryByText('حُفظت.')).toBeNull();
+    fireEvent.click(card.getByRole('button', { name: 'احفظ الأيام' }));
+    await waitFor(() => expect(sent('PUT', '/api/admin/settings')[1]?.body).toEqual({ changes: { 'cards.raffle.repeat_days': 0 } }));
+    // the names' hours stand as they were, with their own button
+    expect((card.getByLabelText(/مدة عرض أسماء الفائزين/) as HTMLInputElement).value).toBe('24');
+    expect((card.getByRole('button', { name: 'احفظ المدة' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('T141.7: a save refused is said, and nothing is called saved', async () => {
+    await open('/admin/cards?tab=methods');
+    const card = within(screen.getByRole('region', { name: 'القرعة' }));
+    override = (c) => (c.method === 'PUT' && c.url === '/api/admin/settings' ? refuse(422, 'VALIDATION', 'قيمة غير مقبولة.') : null);
+    type(card.getByLabelText(/مدة الاستثناء الصامت/), '9');
+    fireEvent.click(card.getByRole('button', { name: 'احفظ الأيام' }));
+    expect(await card.findByText('قيمة غير مقبولة.')).toBeTruthy();
+    expect(card.queryByText('حُفظت.')).toBeNull();
   });
 });
 
@@ -626,12 +698,12 @@ describe('the rounds', () => {
     expect(card.getByText(/محجوز لها 10 كروت/)).toBeTruthy();
     fireEvent.click(card.getByRole('button', { name: 'اسحب الآن' }));
     expect(sent('POST', '/api/admin/cards/raffle-rounds/1/draw')).toEqual([]);
-    fireEvent.click(card.getByRole('button', { name: 'تأكيد السحب بين 12 مسجّلاً' }));
+    fireEvent.click(card.getByRole('button', { name: 'تأكيد السحب بين 12 مؤهلاً' }));
     await waitFor(() => expect(sent('POST', '/api/admin/cards/raffle-rounds/1/draw')).toHaveLength(1));
     const drawn = within(await screen.findByRole('region', { name: 'انتهت' }));
     const done = within(drawn.getByRole('article', { name: 'قرعة الخميس، 16 ديسمبر' }));
     expect(done.getByText(/سُحبت اليوم 12:00 م بيد fares · صُرف كرتان\./)).toBeTruthy();
-    expect(done.queryByText(/منعهم منع التكرار/)).toBeNull();
+    expect(done.queryByText(/لم يُحسب|فازوا في قرعة/)).toBeNull();
     expect(done.queryByText(/محجوز لها/)).toBeNull();
     const table = within(done.getByRole('table', { name: 'الفائزون في قرعة الخميس' }));
     expect(table.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['الاسم', 'الكروت', 'العنوان والجهاز', 'سجّل']);
@@ -662,7 +734,7 @@ describe('the rounds', () => {
     expect(card.queryByRole('alert')).toBeNull();
     override = (c) => (c.url.endsWith('/draw') ? refuse(409, 'CONFLICT', 'القرعة موقوفة من طرق التوزيع: شغّلها ثم اسحب.') : null);
     fireEvent.click(card.getByRole('button', { name: 'اسحب الآن' }));
-    fireEvent.click(card.getByRole('button', { name: 'تأكيد: ينتهي التسجيل الآن ويُسحب بين 3 مسجّلين' }));
+    fireEvent.click(card.getByRole('button', { name: 'تأكيد: ينتهي التسجيل الآن ويُسحب بين 3 مؤهلين' }));
     expect((await card.findByRole('alert')).textContent).toBe('القرعة موقوفة من طرق التوزيع: شغّلها ثم اسحب.');
     override = () => null;
     fireEvent.click(card.getByRole('button', { name: 'إلغاء القرعة' }));
@@ -694,14 +766,14 @@ describe('the rounds', () => {
     await waitFor(() => expect(sent('PUT', '/api/admin/cards/raffles/1')[0]?.body).toEqual({ note: 'نص جديد' }));
   });
 
-  it('a drawn one: who the rule kept out is said; a name corrected or hidden; the names\' hours for this round, or hidden now', async () => {
+  it('a drawn one (before T141.7: who was kept out is not known by name); a name corrected or hidden; the names\' hours for this round, or hidden now', async () => {
     const drawn = round(1, { state: 'drawn', entrants: 9, eligible: 7, closedAt: at(16, '11:00'), closedBy: null, winnersUntil: at(17, '11:00'), cards: { held: 0, given: 4, leftover: 0 }, winnersList: [winner(1, 'أبو خالد', ['K-01', 'K-02']), winner(2, 'سالم', ['K-03', 'K-04'], { shownName: 'سالم ع.', hidden: true })] });
     data = { ...empty(), raffles: [raffle(1, { status: 'done' })], rounds: [drawn] };
     await open();
     const card = within(await article('قرعة الخميس، 16 ديسمبر'));
     expect(card.getByText(/سُحبت اليوم 11:00 ص تلقائياً · صُرف 4 كروت\./)).toBeTruthy();
     expect(card.getByText('9 مسجّلين')).toBeTruthy();
-    expect(card.getByText('· دخل القرعة 7 (الباقون منعهم منع التكرار)')).toBeTruthy();
+    expect(numbers(card)).toEqual({ 'المسجّلون': '9 مسجّلين', 'دخلوا السحب': '7 · 2 لم يُحسب (تسجيل ثانٍ من العنوان نفسه، أو قاعدة منع التكرار السابقة)', 'مستثنون بالتكرار': '0' });
     expect(card.getByText('مخفي من الرئيسية')).toBeTruthy();
     expect(card.queryByRole('form', { name: 'تعديل قرعة الخميس' })).toBeNull();
     const rows = within(card.getByRole('table', { name: 'الفائزون في قرعة الخميس' })).getAllByRole('row');
@@ -747,6 +819,85 @@ describe('the rounds', () => {
     await waitFor(() => expect(sent('POST', '/api/admin/cards/raffle-rounds/1/leftover').at(-1)?.body).toEqual({ action: 'delete' }));
   });
 
+  it('T141.7: every round not drawn says how many the draw takes in and how many it leaves out, and «اسحب الآن» asks with the same numbers; the tab says the days', async () => {
+    const waiting = round(1, { state: 'waiting', entrants: 40, excluded: 3, closeAt: at(16, '11:00') });
+    const open2 = round(2, { raffleId: 2, title: 'قرعة مفتوحة', entrants: 12 });
+    const soon = round(3, { raffleId: 3, title: 'قرعة قادمة', state: 'soon', openAt: at(17, '08:00'), closeAt: at(17, '21:00') });
+    const allOut = round(4, { raffleId: 4, title: 'قرعة الفائزين', entrants: 2, excluded: 2 });
+    const twice = round(5, { raffleId: 5, title: 'قرعة قديمة', entrants: 5, excluded: 1, eligible: 3 });
+    data = { ...empty(), raffles: [raffle(1, { draw: 'manual', current: waiting }), raffle(2), raffle(3), raffle(4), raffle(5)], rounds: [waiting, open2, soon, allOut, twice], alerts: { waiting: 1, skipped: [] } };
+    await open();
+    expect(screen.getByRole('status', { name: 'الاستثناء الصامت' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'الاستثناء الصامت: من فاز في قرعة يسجّل كغيره، ولا يدخل سحب القرعات التي تُغلق يوم فوزه أو في الأيام الـ3 التالية. تُعدَّل المدة من «طرق التوزيع».',
+    );
+    let card = within(await article('قرعة الخميس، 16 ديسمبر'));
+    expect(numbers(card)).toEqual({ 'المسجّلون': '40 مسجّلاً', 'المؤهلون للسحب': '37', 'مستثنون بالتكرار': '3 · فازوا في قرعة خلال مدة الاستثناء، ولا يظهر لهم شيء' });
+    fireEvent.click(card.getByRole('button', { name: 'اسحب الآن' }));
+    expect(card.getByRole('button', { name: 'تأكيد السحب بين 37 مؤهلاً · المستثنون بالتكرار: 3' })).toBeTruthy();
+    // nobody left out: said as a number, without more
+    card = within(await article('قرعة مفتوحة، 16 ديسمبر'));
+    expect(numbers(card)).toEqual({ 'المسجّلون': '12 مسجّلاً', 'المؤهلون للسحب': '12', 'مستثنون بالتكرار': '0' });
+    fireEvent.click(card.getByRole('button', { name: 'اسحب الآن' }));
+    expect(card.getByRole('button', { name: 'تأكيد: ينتهي التسجيل الآن ويُسحب بين 12 مؤهلاً' })).toBeTruthy();
+    // nobody entered yet: only that
+    card = within(await article('قرعة قادمة، 16 ديسمبر'));
+    expect(numbers(card)).toEqual({ 'المسجّلون': 'لا مسجّلين' });
+    // everybody who entered is left out: the owner sees it before he draws
+    card = within(await article('قرعة الفائزين، 16 ديسمبر'));
+    expect(numbers(card)).toMatchObject({ 'المؤهلون للسحب': '0', 'مستثنون بالتكرار': '2 · فازوا في قرعة خلال مدة الاستثناء، ولا يظهر لهم شيء' });
+    fireEvent.click(card.getByRole('button', { name: 'اسحب الآن' }));
+    expect(card.getByRole('button', { name: 'تأكيد: ينتهي التسجيل الآن ويُسحب بين لا أحد مؤهل · المستثنون بالتكرار: 2' })).toBeTruthy();
+    // a second entry of an address is neither: said apart
+    card = within(await article('قرعة قديمة، 16 ديسمبر'));
+    expect(numbers(card)).toEqual({ 'المسجّلون': '5 مسجّلين', 'المؤهلون للسحب': '3 · 1 لم يُحسب (تسجيل ثانٍ من العنوان نفسه، أو قاعدة منع التكرار السابقة)', 'مستثنون بالتكرار': '1 · فازوا في قرعة خلال مدة الاستثناء، ولا يظهر لهم شيء' });
+  });
+
+  it('T141.7: after the draw the numbers are as they were at it; a cancelled round has none; the days switched off are said so in the tab', async () => {
+    const drawn = round(1, { state: 'drawn', entrants: 40, excluded: 3, closedAt: at(16, '11:00'), closedBy: 'fares', winnersUntil: at(17, '11:00'), cards: { held: 0, given: 2, leftover: 0 }, winnersList: [winner(1, 'أبو خالد', ['K-01', 'K-02'])] });
+    const cancelled = round(2, { raffleId: 2, title: 'قرعة ملغاة', state: 'cancelled', entrants: 4, closedAt: at(16, '10:00'), closedBy: 'fares' });
+    data = { ...empty(), settings: { enabled: true, winnersHours: 24, repeatDays: 0 }, raffles: [raffle(1, { status: 'done' }), raffle(2, { status: 'done' })], rounds: [drawn, cancelled] };
+    await open();
+    expect(screen.getByRole('status', { name: 'الاستثناء الصامت' }).textContent?.replace(/\s+/g, ' ').trim()).toBe('الاستثناء الصامت موقوف: كل المسجّلين مؤهلون للسحب، ولو فازوا أمس. تُعدَّل المدة من «طرق التوزيع».');
+    expect(numbers(within(await article('قرعة الخميس، 16 ديسمبر')))).toEqual({ 'المسجّلون': '40 مسجّلاً', 'دخلوا السحب': '37', 'مستثنون بالتكرار': '3 · فازوا في قرعة خلال مدة الاستثناء، ولا يظهر لهم شيء' });
+    expect(numbers(within(await article('قرعة ملغاة، 16 ديسمبر')))).toEqual({ 'المسجّلون': '4 مسجّلين' });
+  });
+
+  it('T141.7: an answer of the backend before it (met while the server is being replaced) has no such numbers: the entrants alone are said and asked about', async () => {
+    const { excluded: _none, ...old } = { ...round(1, { state: 'waiting', entrants: 12, closeAt: at(16, '11:00') }), eligible: null };
+    data = { ...empty(), raffles: [raffle(1, { draw: 'manual' })], rounds: [old as RaffleRound], alerts: { waiting: 1, skipped: [] } };
+    await open();
+    const card = within(await article('قرعة الخميس، 16 ديسمبر'));
+    expect(numbers(card)).toEqual({ 'المسجّلون': '12 مسجّلاً' });
+    fireEvent.click(card.getByRole('button', { name: 'اسحب الآن' }));
+    expect(card.getByRole('button', { name: 'تأكيد السحب بين 12 مسجّلاً' })).toBeTruthy();
+    expect(card.queryByText(/NaN|undefined/)).toBeNull();
+    cleanup();
+    // its drawn round said who the lottery took in, and no more; and half of the two numbers is none
+    const { excluded: _gone, ...drawnOld } = round(2, { state: 'drawn', entrants: 9, eligible: 7, closedAt: at(16, '11:00'), winnersUntil: at(17, '11:00') });
+    data = { ...empty(), raffles: [raffle(2, { status: 'done' }), raffle(3)], rounds: [drawnOld as RaffleRound, { ...round(3, { raffleId: 3, title: 'قرعة ثالثة', entrants: 4 }), eligible: null }] };
+    await open();
+    expect(numbers(within(await article('قرعة الخميس، 16 ديسمبر')))).toEqual({ 'المسجّلون': '9 مسجّلين' });
+    expect(numbers(within(await article('قرعة ثالثة، 16 ديسمبر')))).toEqual({ 'المسجّلون': '4 مسجّلين' });
+    expect(document.body.textContent).not.toMatch(/NaN|undefined/);
+  });
+
+  it('T141.7: in the list of who entered, the one left out carries «مستثنى بالتكرار», and nobody else does', async () => {
+    const open1 = round(1, { entrants: 3, excluded: 1 });
+    data = { ...empty(), raffles: [raffle(1, { current: open1 })], rounds: [open1] };
+    entriesOf = { 1: [entry(1, 'أبو خالد', { excluded: true }), entry(2, 'سالم'), entry(3, 'منى', { won: true })] };
+    await open();
+    const card = within(await article('قرعة الخميس، 16 ديسمبر'));
+    const details = card.getByText('المسجّلون وأسماؤهم (3)').closest('details') as HTMLDetailsElement;
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    const rows = within(await card.findByRole('table', { name: 'المسجّلون في قرعة الخميس' })).getAllByRole('row');
+    const tag = within(rows[1] as HTMLElement).getByText('مستثنى بالتكرار');
+    expect(tag.getAttribute('title')).toBe('فاز في قرعة خلال مدة الاستثناء الصامت: لا يدخل هذا السحب، ولا يظهر له شيء');
+    expect(within(rows[2] as HTMLElement).queryByText('مستثنى بالتكرار')).toBeNull();
+    expect(within(rows[3] as HTMLElement).queryByText('مستثنى بالتكرار')).toBeNull();
+    expect(rows[3]?.textContent).toContain('فاز');
+  });
+
   it('who entered: asked only when opened, the owner\'s alone; a name hidden from there', async () => {
     const open1 = round(1, { entrants: 2 });
     data = { ...empty(), raffles: [raffle(1, { current: open1 })], rounds: [open1] };
@@ -775,12 +926,12 @@ describe('the rounds', () => {
     data = {
       ...empty(),
       raffles: [f],
-      rounds: [round(5, { raffleId: 3, title: 'قرعة اليوم', state: 'soon', day: '2026-12-17' }), round(4, { raffleId: 3, title: 'قرعة اليوم', state: 'drawn', day: '2026-12-15', entrants: 2, eligible: 0, closedAt: at(15, '21:00'), winnersUntil: at(16, '21:00') })],
+      rounds: [round(5, { raffleId: 3, title: 'قرعة اليوم', state: 'soon', day: '2026-12-17' }), round(4, { raffleId: 3, title: 'قرعة اليوم', state: 'drawn', day: '2026-12-15', entrants: 2, eligible: 0, excluded: 2, closedAt: at(15, '21:00'), winnersUntil: at(16, '21:00') })],
     };
     await open();
     expect(screen.getAllByRole('region').map((s) => s.getAttribute('aria-label')).filter(Boolean)).toEqual(['القرعات اليومية', 'لم يبدأ تسجيلها', 'انتهت']);
     expect(within(await article('قرعة اليوم، 17 ديسمبر')).getByText('جولة 17 ديسمبر')).toBeTruthy();
-    expect(within(await article('قرعة اليوم، 15 ديسمبر')).getByText('لم يفز أحد: كل المسجّلين منعهم منع التكرار.')).toBeTruthy();
+    expect(within(await article('قرعة اليوم، 15 ديسمبر')).getByText('لم يفز أحد: كل المسجّلين مستثنون بالتكرار.')).toBeTruthy();
   });
 });
 

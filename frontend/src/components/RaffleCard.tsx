@@ -4,8 +4,9 @@
 // Each raffle the server tells of: its name and the owner's announcement, large and as he wrote
 // them (his lines kept, emoji and all, never HTML, wrapping inside a 390px phone), the prize, when
 // its registration closes with the time left on the server's clock, and this phone's line: the
-// way in («سجّل في القرعة»), its entry and the name given, why it cannot enter (a card won lately,
-// ق-11.118), or how it ended. After the draw, the winners by name for as long as the owner shows
+// way in («سجّل في القرعة»), its entry and the name given, or how it ended. Nobody is told they
+// cannot enter for a card won lately (T141.7, ق-11.149): everybody enters, and who entered and did
+// not win reads «لم تفز هذه المرة», whatever the reason. After the draw, the winners by name for as long as the owner shows
 // them. Never how many entered (ق-11.121): the server does not send it and nothing here counts.
 //
 // The way in is a window (CardDialog): «اسمك» (2 to 40 letters, the name kept in this browser for
@@ -46,7 +47,7 @@ import { api, ApiError } from '../lib/api';
 import { inSignInWindow } from '../lib/captive';
 import { countdown, whenText } from '../lib/cardTime';
 import { counted, type CountForms } from '../lib/format';
-import { CARDS, MY_CARDS_KEY, type CardMethod } from '../lib/myCards';
+import { CARDS, MY_CARDS_KEY } from '../lib/myCards';
 import { cleanName, keepName, NAME_MAX, NAME_MIN, nameOk, readName } from '../lib/predictorName';
 import { CaptiveSheet } from './CaptiveNotice';
 import { CardCodes } from './CardCode';
@@ -69,8 +70,6 @@ export interface SubRaffle {
   perWinner: number;
   /** This phone's entry: the name given. */
   entry: { name: string; enteredAt: string } | null;
-  /** Kept out by the repeat rule past the close (ق-11.118): the card it has, and when it may enter again. */
-  blocked: { earlier: { code: string | null; method: CardMethod; wonAt: string }; againAt: string } | null;
   /** After the draw, for those who entered. */
   verdict: 'won' | 'lost' | null;
   /** This phone's cards of the raffle, the first first; empty: none here. */
@@ -79,7 +78,7 @@ export interface SubRaffle {
   winnerNames: string[];
 }
 export type RaffleLook = { status: 'hidden' } | { status: 'active'; now: string; raffles: SubRaffle[] };
-export type EnterAnswer = { ok: true; created: boolean; raffle: SubRaffle } | { ok: false; reason: 'gone' | 'not_open' | 'closed' | 'repeat'; raffle: SubRaffle | null };
+export type EnterAnswer = { ok: true; created: boolean; raffle: SubRaffle } | { ok: false; reason: 'gone' | 'not_open' | 'closed'; raffle: SubRaffle | null };
 
 export const RAFFLE_KEY = ['cards', 'raffle'] as const;
 /** How often the look is asked again: while a round this phone entered waits for its draw; otherwise. */
@@ -99,7 +98,6 @@ const REFUSED: Record<Exclude<EnterAnswer, { ok: true }>['reason'], string> = {
   gone: 'انتهت هذه القرعة.',
   not_open: 'لم يبدأ التسجيل في هذه القرعة بعد.',
   closed: 'أُغلق التسجيل في هذه القرعة.',
-  repeat: 'ربحت كرتاً مجانياً مؤخراً، فلا يُفتح لك التسجيل في هذه القرعة.',
 };
 
 /** How soon to ask again: often only while a round this phone entered waits for its draw. */
@@ -182,16 +180,6 @@ function RaffleAction({ r, now }: { r: SubRaffle; now: number }) {
         </button>
       </div>
     );
-  // held back (said only where a round's line is: a round to come is one line, NextLine, and says nothing of it)
-  else if (r.blocked)
-    body = (
-      <div className="space-y-2 text-sm">
-        <p className="text-muted">
-          {r.blocked.earlier.code ? `ربحت كرتاً مجانياً ${whenText(r.blocked.earlier.wonAt, now)}` : `صُرف كرت لهذا الخط ${whenText(r.blocked.earlier.wonAt, now)}`}، فلا يُفتح لك التسجيل في هذه القرعة. يحق لك دخول قرعة جديدة من {whenText(r.blocked.againAt, now)}.
-        </p>
-        {r.blocked.earlier.code && <ToMyCards />}
-      </div>
-    );
   // a registration that is open always has its round (a daily raffle between two rounds is «قريباً»)
   else if (r.state === 'open')
     body = (
@@ -212,7 +200,7 @@ function RaffleAction({ r, now }: { r: SubRaffle; now: number }) {
     );
   // won on this line by another phone that has cards of its own: its number is not shown here (ق-11.12)
   else if (r.state === 'drawn' && won) body = <p className="text-sm text-muted">{r.perWinner > 1 ? 'فاز هذا الخط في القرعة، وصُرفت كروته لجهازه.' : 'فاز هذا الخط في القرعة، وصُرف كرته لجهازه.'}</p>;
-  else if (r.state === 'drawn' && r.verdict === 'lost') body = <p className="text-sm text-muted">لم يحالفك الحظ هذه المرة. بالتوفيق في القرعة القادمة.</p>;
+  else if (r.state === 'drawn' && r.verdict === 'lost') body = <p className="text-sm text-muted">لم تفز هذه المرة. بالتوفيق في القرعة القادمة.</p>;
   if (!body) return null;
   return (
     <>

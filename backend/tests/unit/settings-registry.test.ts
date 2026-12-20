@@ -19,7 +19,7 @@ import { readTreasureSettings } from '../../src/cards/treasure.js';
 import { readPredictEnabled, readPredictNote } from '../../src/cards/predict.js';
 import { readHotspotSettings } from '../../src/hotspot/promo.js';
 import { readRateSettings } from '../../src/playback/rate.js';
-import { readRaffleEnabled, readRaffleHours } from '../../src/cards/raffle.js';
+import { readRaffleEnabled, readRaffleHours, readRaffleRepeatDays } from '../../src/cards/raffle.js';
 import { crossCheck, REGISTRY, SETTINGS } from '../../src/settings/registry.js';
 import { readStreamPolicy } from '../../src/stream/authorize.js';
 import type { CatalogSync } from '../../src/jellyfin/sync.js';
@@ -137,6 +137,7 @@ describe('the readers take what the registry lets through, and nothing else', ()
     // T141.1: the raffle
     'cards.raffle.enabled': (db) => readRaffleEnabled(db),
     'cards.raffle.winners_hours': (db) => readRaffleHours(db),
+    'cards.raffle.repeat_days': (db) => readRaffleRepeatDays(db),
     // T135.1 (ق-12): «نافذة الهوتسبوت»
     'hotspot.promo.enabled': (db) => readHotspotSettings(db).enabled,
     'hotspot.promo.note': (db) => readHotspotSettings(db).note,

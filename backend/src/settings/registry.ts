@@ -155,6 +155,8 @@ export const SETTINGS: readonly SettingDef[] = Object.freeze([
   // T141.1: the raffle (cards/raffle.ts reads them): its switch, and how long a drawn round's winners are named (ق-11.119)
   def('cards.raffle.enabled', false, bool),
   def('cards.raffle.winners_hours', 24, int(0, 720), { min: 0, max: 720, unit: 'hours' }),
+  // T141.7 (ق-11.148): the days a raffle's winner is left out of the raffles' draws, silently; the raffle's own, apart from cards.repeat_days; 0: nobody
+  def('cards.raffle.repeat_days', 3, int(0, 365), { min: 0, max: 365, unit: 'days' }),
   // T135.1 (ق-12): «نافذة الهوتسبوت», the file the MikroTik pages read (hotspot/promo.ts reads them)
   def('hotspot.promo.enabled', true, bool),
   def('hotspot.promo.note', 'أفلام ومسلسلات وقنوات مباشرة في انتظارك داخل «استراحة نت صح».', text(0, 200, true), { min: 0, max: 200 }),

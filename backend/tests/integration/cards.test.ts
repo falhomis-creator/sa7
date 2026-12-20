@@ -176,7 +176,7 @@ describe.skipIf(!NGINX)('the free cards with a real nginx and the real backend',
     // of its own; the rule here is "the device alone". Neither enters again: each is shown the entry, and sending changes its name
     for (const [browser, name] of [['Pv8xZ_0123456789abcdef', 'نافذة خفية'], ['Nw9xZ_0123456789abcdef', 'أبو خالد']] as const) {
       const again = (url: string, o: { method?: string; body?: unknown } = {}) => call(port, url, { ...o, headers: { 'X-Sa7-Device': browser } });
-      expect(json(await again('/api/cards/raffle')).raffles[0], browser).toMatchObject({ state: 'open', entry: { name: expect.any(String) }, blocked: null });
+      expect(json(await again('/api/cards/raffle')).raffles[0], browser).toMatchObject({ state: 'open', entry: { name: expect.any(String) } });
       const second = await again('/api/cards/raffle/enter', { method: 'POST', body: { deviceId: browser, roundId: round, name } });
       expect([second.status, json(second).created, json(second).raffle.entry.name], browser).toEqual([200, false, name]);
     }

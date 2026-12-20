@@ -30,6 +30,12 @@ export const yemenDay = (s: number): string => iso(s).slice(0, 10);
 /** "21:45": the kickoff on the Yemen clock (the contract's kickoffLocal). */
 export const kickoffLocal = (s: number): string => iso(s).slice(11, 16);
 
+/** The Yemen calendar day a moment falls on, as a number that grows by one each day: two days are compared by it. */
+export const yemenDayNumber = (s: number): number => Math.floor((s + YEMEN_OFFSET_S) / DAY_S);
+
+/** The first second of the Yemen calendar day of that number, in UTC seconds. */
+export const yemenDayStart = (dayNumber: number): number => dayNumber * DAY_S - YEMEN_OFFSET_S;
+
 /** Today on the Yemen calendar, as [from, to) in UTC seconds. */
 export function yemenDayRange(nowS: number): { from: number; to: number } {
   const from = Math.floor((nowS + YEMEN_OFFSET_S) / DAY_S) * DAY_S - YEMEN_OFFSET_S;

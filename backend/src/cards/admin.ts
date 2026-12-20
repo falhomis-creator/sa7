@@ -181,7 +181,7 @@ export function cardAdminRoutes(app: FastifyInstance, d: CardAdminDeps): void {
   });
   app.post<{ Params: { id: string } }>('/api/admin/cards/raffle-rounds/:id/draw', async (req) => {
     const r = drawRound(db, raffleRound(req.params.id), nowS(), who(req), d.lottery);
-    req.log.info({ admin: who(req), round: r.result.roundId, entrants: r.result.entrants, eligible: r.result.eligible, winners: r.result.winners, given: r.result.given, returned: r.result.returned, leftover: r.result.leftover }, 'raffle drawn');
+    req.log.info({ admin: who(req), round: r.result.roundId, entrants: r.result.entrants, eligible: r.result.eligible, excluded: r.result.excluded, winners: r.result.winners, given: r.result.given, returned: r.result.returned, leftover: r.result.leftover }, 'raffle drawn');
     return r;
   });
   app.post<{ Params: { id: string } }>('/api/admin/cards/raffle-rounds/:id/cancel', async (req) => {

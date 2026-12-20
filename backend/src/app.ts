@@ -250,7 +250,7 @@ export function buildApp(d: AppDeps): FastifyInstance {
       everyMs: d.cards.raffleEveryMs,
       ...(d.cards.lottery ? { lottery: d.cards.lottery } : {}),
       // counts and row ids only: never a card's number, never a name (ق-11.24)
-      onTick: (t) => app.log.info({ opened: t.opened, drawn: t.drawn.map((x) => ({ round: x.roundId, entrants: x.entrants, eligible: x.eligible, winners: x.winners, given: x.given, returned: x.returned })), skipped: t.skipped }, 'raffle clock'),
+      onTick: (t) => app.log.info({ opened: t.opened, drawn: t.drawn.map((x) => ({ round: x.roundId, entrants: x.entrants, eligible: x.eligible, excluded: x.excluded, winners: x.winners, given: x.given, returned: x.returned })), skipped: t.skipped }, 'raffle clock'),
       onError: (e) => app.log.warn({ err: e instanceof Error ? e.message : String(e) }, 'raffle clock failed'),
     });
     app.addHook('onReady', async () => clock.start());

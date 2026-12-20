@@ -406,7 +406,7 @@ describe('the raffle (T141.1): the subscriber\'s routes and the owner\'s, throug
 
     // the owner alone sees how many entered, and their names
     const admin = (await owner('GET', '/api/admin/cards/raffles')).json();
-    expect(admin).toMatchObject({ settings: { enabled: true, winnersHours: 24 }, problem: null, cap: null, rounds: [{ id: 1, entrants: 2, state: 'open' }], alerts: { waiting: 0, skipped: [] } });
+    expect(admin).toMatchObject({ settings: { enabled: true, winnersHours: 24, repeatDays: 3 }, problem: null, cap: null, rounds: [{ id: 1, entrants: 2, eligible: 2, excluded: 0, state: 'open' }], alerts: { waiting: 0, skipped: [] } });
     expect((await owner('GET', '/api/admin/cards/raffle-rounds/1/entries')).json()).toMatchObject({ total: 2, items: [{ entryId: 1, name: 'خالد اليمني', ip: '10.9.1.3', deviceTag: 'device', won: false }, { entryId: 2, name: 'سالم', deviceTag: null }] });
     expect((await owner('PUT', '/api/admin/cards/raffle-entries/1', { shownName: 'خالد' })).json()).toMatchObject({ entryId: 1, name: 'خالد اليمني', shownName: 'خالد', hidden: false });
     expect((await owner('PUT', '/api/admin/cards/raffles/1', { note: 'نص جديد' })).json()).toMatchObject({ id: 1, note: 'نص جديد' });
@@ -430,6 +430,41 @@ describe('the raffle (T141.1): the subscriber\'s routes and the owner\'s, throug
     for (const line of ['raffle opened', 'raffle entered', 'raffle name changed', 'raffle changed', 'raffle drawn', 'raffle winners shown until', 'raffle leftover cards']) expect(logged, line).toContain(line);
     for (const secret of ['SECRET-0', 'خالد', 'سالم']) expect(logged, secret).not.toContain(secret);
     expect(logged).not.toContain(dev(1));
+  });
+
+  it('T141.7: who won a raffle lately enters like anybody and is left out at the draw; no answer to a phone tells of it; the owner is told how many and who, and the log the count alone', async () => {
+    const enterAs = (ip: string, d: string | null, roundId: number, name: string) => enterR(ip, { ...(d ? { deviceId: d } : {}), roundId, name });
+    // the first raffle: its only entrant wins (its round closes on the 8th)
+    await owner('POST', '/api/admin/cards/raffles', { ...open, perWinner: 1, commit: true });
+    await enterAs('10.9.1.3', dev(1), 1, 'خالد');
+    expect((await owner('POST', '/api/admin/cards/raffle-rounds/1/draw')).json()).toMatchObject({ result: { entrants: 1, eligible: 1, excluded: 0, winners: 1 } });
+    // the second closes a day later: inside the 3 days nothing changed in the settings
+    await owner('POST', '/api/admin/cards/raffles', { ...open, title: 'قرعة الجمعة', perWinner: 1, closeAt: '2026-12-09T21:00', commit: true });
+    const second = await enterAs('10.9.1.3', dev(1), 2, 'خالد');
+    expect([second.statusCode, second.json()]).toMatchObject([201, { ok: true, created: true, raffle: { roundId: 2, state: 'open', entry: { name: 'خالد' }, verdict: null } }]);
+    expect((await enterAs('10.9.2.3', dev(2), 2, 'سالم')).statusCode).toBe(201);
+    const told = async () => [(await lookR('10.9.1.3', dev(1))).body, (await lookR('10.9.2.3', dev(2))).body, second.body].join(' ');
+    expect(await told()).not.toMatch(/exclu|blocked|eligible|repeat|againAt/i);
+    // the owner: the numbers as the round stands, and who
+    expect((await owner('GET', '/api/admin/cards/raffles')).json().rounds.find((x: { id: number }) => x.id === 2)).toMatchObject({ state: 'open', entrants: 2, eligible: 1, excluded: 1 });
+    expect((await owner('GET', '/api/admin/cards/raffle-rounds/2/entries')).json().items).toMatchObject([{ name: 'خالد', excluded: true }, { name: 'سالم', excluded: false }]);
+    expect((await owner('GET', '/api/admin/cards')).json().raffle).toMatchObject({ repeatDays: 3 });
+    // the days are a setting like the others: saved, read back, refused out of its range
+    for (const bad of [-1, 366, 1.5, '3', null]) expect((await owner('PUT', '/api/admin/settings', { changes: { 'cards.raffle.repeat_days': bad } })).statusCode, String(bad)).toBe(422);
+    expect((await owner('PUT', '/api/admin/settings', { changes: { 'cards.raffle.repeat_days': 0 } })).statusCode).toBe(200);
+    expect((await owner('GET', '/api/admin/cards/raffles')).json()).toMatchObject({ settings: { repeatDays: 0 }, rounds: [{ id: 2, eligible: 2, excluded: 0 }, { id: 1 }] });
+    expect((await owner('PUT', '/api/admin/settings', { changes: { 'cards.raffle.repeat_days': 2 } })).statusCode).toBe(200);
+    // the draw, by the lottery of the test that takes the first who entered: he is not in it
+    logged = '';
+    const drawn = await owner('POST', '/api/admin/cards/raffle-rounds/2/draw');
+    expect([drawn.statusCode, drawn.json()]).toMatchObject([200, { result: { roundId: 2, entrants: 2, eligible: 1, excluded: 1, winners: 1, given: 1 }, round: { state: 'drawn', entrants: 2, eligible: 1, excluded: 1, winnersList: [{ name: 'سالم' }] } }]);
+    expect((await owner('GET', '/api/admin/cards/raffle-rounds/2/entries')).json().items).toMatchObject([{ name: 'خالد', excluded: true, won: false }, { name: 'سالم', excluded: false, won: true }]);
+    // his phone reads what a phone that entered and did not win reads
+    expect((await lookR('10.9.1.3', dev(1))).json().raffles.find((x: { roundId: number }) => x.roundId === 2)).toMatchObject({ state: 'drawn', verdict: 'lost', cards: [], winnerNames: ['سالم'] });
+    expect(await told()).not.toMatch(/exclu|blocked|eligible|repeat|againAt/i);
+    // the log: the count, no name, no card
+    expect(logged).toMatch(/"entrants":2,"eligible":1,"excluded":1/);
+    for (const secret of ['SECRET-0', 'خالد', 'سالم', dev(1)]) expect(logged, secret).not.toContain(secret);
   });
 
   it('a daily raffle; cancelling; ids that are not numbers; bodies that do not fit', async () => {
@@ -468,7 +503,7 @@ describe('the raffle (T141.1): the subscriber\'s routes and the owner\'s, throug
     expect(await alerts()).toMatchObject({ raffles: 0, raffleSkipped: 1 });
     clock = Date.parse('2026-12-07T18:02:00Z');
     expect(await alerts()).toMatchObject({ raffles: 1, raffleSkipped: 1 });
-    expect((await owner('GET', '/api/admin/cards')).json().raffle).toEqual({ enabled: true, winnersHours: 24, problem: null, open: 0, waiting: 1, soon: 0, daily: 1, skipped: 1 });
+    expect((await owner('GET', '/api/admin/cards')).json().raffle).toEqual({ enabled: true, winnersHours: 24, repeatDays: 3, problem: null, open: 0, waiting: 1, soon: 0, daily: 1, skipped: 1 });
     expect((await owner('POST', '/api/admin/cards/raffle-rounds/1/draw')).statusCode).toBe(200);
     expect(await alerts()).toMatchObject({ raffles: 0, raffleSkipped: 1 });
   });

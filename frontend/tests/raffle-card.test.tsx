@@ -38,7 +38,6 @@ const raffle = (more: Partial<SubRaffle> = {}): SubRaffle => ({
   winners: 5,
   perWinner: 2,
   entry: null,
-  blocked: null,
   verdict: null,
   cards: [],
   winnerNames: [],
@@ -306,7 +305,6 @@ describe('the way in', () => {
       ['closed', 'أُغلق التسجيل في هذه القرعة.'],
       ['not_open', 'لم يبدأ التسجيل في هذه القرعة بعد.'],
       ['gone', 'انتهت هذه القرعة.'],
-      ['repeat', 'ربحت كرتاً مجانياً مؤخراً، فلا يُفتح لك التسجيل في هذه القرعة.'],
     ] as const) {
       enter = () => json({ ok: false, reason, raffle: null });
       openHome();
@@ -361,29 +359,22 @@ describe('what a raffle says to this phone', () => {
     expect(daily.queryByRole('button')).toBeNull();
   });
 
-  it('kept out by a card won lately (ق-11.118): when it was won and from when a raffle may be entered again, with the way to «كروتي»; a card of this line\'s other phone: no number, no link', async () => {
-    look = () => json(active([raffle({ blocked: { earlier: { code: '48217731', method: 'lucky', wonAt: at('21:10', 14) }, againAt: at('21:10', 21) } })]));
+  it('nobody is kept out for a card won lately (T141.7, ق-11.149): the way in is there, and nothing is said, also when an answer of the server before it still says «blocked»', async () => {
+    const old = { blocked: { earlier: { code: '48217731', method: 'raffle', wonAt: at('21:10', 14) }, againAt: at('21:10', 21) } };
+    look = () => json(active([{ ...raffle(), ...old }]));
     openHome();
-    let li = await item();
-    expect(li.getByText('ربحت كرتاً مجانياً 14 ديسمبر 9:10 م، فلا يُفتح لك التسجيل في هذه القرعة. يحق لك دخول قرعة جديدة من 21 ديسمبر 9:10 م.')).toBeTruthy();
-    expect(li.getByRole('link', { name: 'افتح كروتي' }).getAttribute('href')).toBe('/my-cards');
-    expect(li.queryByRole('button', { name: 'سجّل في القرعة' })).toBeNull();
-    // the card's number is not written in the raffle's card: it is in «كروتي»
-    expect((await screen.findByRole('region', { name: 'القرعة' })).textContent).not.toContain('48217731');
-    cleanup();
-    look = () => json(active([raffle({ blocked: { earlier: { code: null, method: 'raffle', wonAt: at('21:10', 14) }, againAt: at('21:10', 21) } })]));
-    openHome();
-    li = await item();
-    expect(li.getByText('صُرف كرت لهذا الخط 14 ديسمبر 9:10 م، فلا يُفتح لك التسجيل في هذه القرعة. يحق لك دخول قرعة جديدة من 21 ديسمبر 9:10 م.')).toBeTruthy();
+    const li = await item();
+    expect(li.getByRole('button', { name: 'سجّل في القرعة' })).toBeTruthy();
+    const all = (await screen.findByRole('region', { name: 'القرعة' })).textContent ?? '';
+    expect(all).not.toMatch(/ربحت كرتاً|صُرف كرت|فلا يُفتح|يحق لك|48217731/);
     expect(li.queryByRole('link')).toBeNull();
-    cleanup();
-    // a round to come stays one line: being held back is said when its registration opens (ق-11.141)
-    look = () => json(active([raffle({ state: 'soon', openAt: at('20:00'), blocked: { earlier: { code: '48217731', method: 'lucky', wonAt: at('21:10', 14) }, againAt: at('21:10', 21) } })]));
-    openHome();
-    li = await item();
-    expect(li.queryByText(/ربحت كرتاً/)).toBeNull();
-    expect(li.queryByRole('link')).toBeNull();
-    expect(li.getByText(/يبدأ التسجيل اليوم 8:00 م/)).toBeTruthy();
+    // he enters like anybody
+    enter = () => json({ ok: true, created: true, raffle: raffle({ entry: { name: 'فارس', enteredAt: at('12:00') } }) }, 201);
+    fireEvent.click(li.getByRole('button', { name: 'سجّل في القرعة' }));
+    const sheet = within(await screen.findByRole('dialog', { name: 'سجّل في القرعة' }));
+    fireEvent.change(sheet.getByLabelText('اسمك'), { target: { value: 'فارس' } });
+    fireEvent.click(sheet.getByRole('button', { name: 'سجّلني في القرعة' }));
+    expect((await sheet.findByRole('status')).textContent).toContain('تم تسجيلك في القرعة باسم «فارس».');
   });
 
   it('closed and waiting for the draw: said; to the one who entered, with his name', async () => {
@@ -410,7 +401,7 @@ describe('what a raffle says to this phone', () => {
     expect(names.map((n) => n.textContent)).toEqual(['أبو خالد', 'سالم ع.', 'Ali <i>x</i>']);
     expect(names[2]?.querySelector('i')).toBeNull();
     expect(li.queryByRole('button')).toBeNull();
-    expect(li.queryByText(/لم يحالفك|مبروك/)).toBeNull();
+    expect(li.queryByText(/لم تفز|لم يحالفك|مبروك/)).toBeNull();
     expect(li.queryByText(/أُغلق التسجيل|يُغلق التسجيل|يبدأ التسجيل/)).toBeNull();
     // drawn with no name shown (the owner's hours are over, or he hid them): no winners' box
     cleanup();
@@ -418,7 +409,7 @@ describe('what a raffle says to this phone', () => {
     openHome();
     const lost = await item();
     expect(lost.queryByRole('list', { name: 'الفائزون في القرعة' })).toBeNull();
-    expect(lost.getByText('لم يحالفك الحظ هذه المرة. بالتوفيق في القرعة القادمة.')).toBeTruthy();
+    expect(lost.getByText('لم تفز هذه المرة. بالتوفيق في القرعة القادمة.')).toBeTruthy();
   });
 
   it('the winner: «مبروك» opens his cards, each with "نسخ الكرت"; shown, they count as seen; «افتح كروتي» from the card and from the window', async () => {
@@ -568,14 +559,14 @@ describe('a light card after the draw (T141.5; ق-11.139 to ق-11.142, the owner
     const li = await item('🎉 قرعة اليوم اليومية');
     expect(within(li.getByRole('list', { name: 'الفائزون في القرعة' })).getAllByRole('listitem')).toHaveLength(6);
     expect(li.queryByRole('button')).toBeNull();
-    expect(li.getByText('لم يحالفك الحظ هذه المرة. بالتوفيق في القرعة القادمة.')).toBeTruthy();
+    expect(li.getByText('لم تفز هذه المرة. بالتوفيق في القرعة القادمة.')).toBeTruthy();
   });
 
   it('a result told to this phone alone (no names): one line; one who lost while no names are shown is told so in it', async () => {
     look = () => json(active([tonight({ winnerNames: [], entry: { name: 'ياسر', enteredAt: at('10:00', 18) }, verdict: 'lost' })], SERVER_NIGHT));
     openHome();
     const el = await itemEl('🎉 قرعة اليوم اليومية');
-    expect(el.textContent).toBe('🎉 قرعة اليوم اليومية · اليوم 9:00 ملم يحالفك الحظ هذه المرة. بالتوفيق في القرعة القادمة.');
+    expect(el.textContent).toBe('🎉 قرعة اليوم اليومية · اليوم 9:00 ملم تفز هذه المرة. بالتوفيق في القرعة القادمة.');
     expect(within(el).queryByRole('heading')).toBeNull();
   });
 
