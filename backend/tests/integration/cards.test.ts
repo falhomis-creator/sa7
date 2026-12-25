@@ -172,33 +172,54 @@ describe.skipIf(!NGINX)('the free cards with a real nginx and the real backend',
     expect([entered.status, entered.headers['cache-control']]).toEqual([201, 'no-store']);
     expect((await phone('/api/cards/raffle/enter', { method: 'POST', body: { deviceId: device, roundId: round, name: 'x' } })).status).toBe(422);
 
-    // ق-11.138 (the owner's report, 2026-12-17): a private window, then a new browser, on the same line. Each has an id
-    // of its own; the rule here is "the device alone". Neither enters again: each is shown the entry, and sending changes its name
-    for (const [browser, name] of [['Pv8xZ_0123456789abcdef', 'نافذة خفية'], ['Nw9xZ_0123456789abcdef', 'أبو خالد']] as const) {
+    // The owner's three reports together (2026-12-17, 2026-12-24, 2026-12-25), as T141.8 answers them. On the phone's own
+    // line come a private window and then another browser (or the next subscriber the hotspot gives the address to, or a
+    // phone behind the same router: the server cannot tell them apart). Each has an id of its own, so each is somebody:
+    // it is not shown the first one's name, it enters with its own, and it cannot change another's.
+    const others = [['Pv8xZ_0123456789abcdef', 'نافذة خفية'], ['Nw9xZ_0123456789abcdef', 'زبون ثانٍ']] as const;
+    for (const [browser, name] of others) {
       const again = (url: string, o: { method?: string; body?: unknown } = {}) => call(port, url, { ...o, headers: { 'X-Sa7-Device': browser } });
-      expect(json(await again('/api/cards/raffle')).raffles[0], browser).toMatchObject({ state: 'open', entry: { name: expect.any(String) } });
+      expect(json(await again('/api/cards/raffle')).raffles[0], browser).toMatchObject({ state: 'open', entry: null });
       const second = await again('/api/cards/raffle/enter', { method: 'POST', body: { deviceId: browser, roundId: round, name } });
-      expect([second.status, json(second).created, json(second).raffle.entry.name], browser).toEqual([200, false, name]);
+      expect([second.status, json(second).created, json(second).raffle.entry.name], browser).toEqual([201, true, name]);
     }
-    // another subscriber, on another line, does enter
+    expect(json(await phone('/api/cards/raffle')).raffles[0]).toMatchObject({ state: 'open', entry: { name: 'أبو خالد' } });
+    // another subscriber, on another line
     const line2 = { from: '127.0.0.2', headers: { 'X-Sa7-Device': 'Ln2xZ_0123456789abcdef' } };
     expect(json(await call(port, '/api/cards/raffle', line2)).raffles[0]).toMatchObject({ entry: null });
     expect((await call(port, '/api/cards/raffle/enter', { ...line2, method: 'POST', body: { deviceId: 'Ln2xZ_0123456789abcdef', roundId: round, name: 'سالم' } })).status).toBe(201);
-    expect(json(await admin(`/api/admin/cards/raffle-rounds/${round}/entries`))).toMatchObject({ total: 2, items: [{ name: 'أبو خالد', ip: '127.0.0.1', deviceTag: 'Rf7xZ_' }, { name: 'سالم', ip: '127.0.0.2' }] });
+    // the owner's list: four entries, two addresses; the three of one address are marked
+    expect(json(await admin(`/api/admin/cards/raffle-rounds/${round}/entries`))).toMatchObject({ total: 4, items: [{ name: 'أبو خالد', ip: '127.0.0.1', deviceTag: 'Rf7xZ_', shared: true }, { shared: true }, { shared: true }, { name: 'سالم', ip: '127.0.0.2', shared: false }] });
+    // two prizes: one an address, though the first address entered three times
     const drawn = await admin(`/api/admin/cards/raffle-rounds/${round}/draw`, 'POST');
-    expect(json(drawn)).toMatchObject({ result: { entrants: 2, eligible: 2, winners: 2, given: 4, returned: 0, leftover: 0 } });
-    const mineNow = json(await phone('/api/cards/raffle')).raffles[0];
-    expect(mineNow).toMatchObject({ state: 'drawn', verdict: 'won', winnerNames: expect.arrayContaining(['أبو خالد', 'سالم']) });
-    expect(mineNow.cards).toHaveLength(2);
-    const codes = (mineNow.cards as { code: string }[]).map((c) => c.code);
-    // the other browser on the winner's line: the same person's entry; with no card of its own it is shown the winner's again (ق-11.12)
-    const other = await call(port, '/api/cards/raffle', { headers: { 'X-Sa7-Device': 'Pv8xZ_0123456789abcdef' } });
-    expect(json(other).raffles[0]).toMatchObject({ entry: { name: 'أبو خالد' }, verdict: 'won' });
-    expect((json(other).raffles[0].cards as { code: string }[]).map((c) => c.code)).toEqual(codes);
+    expect(json(drawn)).toMatchObject({ result: { entrants: 4, eligible: 2, winners: 2, given: 4, returned: 0, leftover: 0 } });
+    // on the first line exactly one of the three won (the lottery chose which), and it alone reads the cards
+    const seenBy: { device: string; verdict: string; codes: string[]; body: string }[] = [];
+    for (const d of [device, ...others.map((o) => o[0])]) {
+      const answer = await call(port, '/api/cards/raffle', { headers: { 'X-Sa7-Device': d } });
+      const r0 = json(answer).raffles[0];
+      seenBy.push({ device: d, verdict: r0.verdict, codes: (r0.cards as { code: string }[]).map((c) => c.code), body: answer.body });
+    }
+    const winner = seenBy.filter((x) => x.verdict === 'won');
+    expect(winner).toHaveLength(1);
+    const codes = winner[0]?.codes ?? [];
+    expect(codes).toHaveLength(2);
+    for (const x of seenBy.filter((y) => y.verdict !== 'won')) {
+      expect([x.verdict, x.codes], x.device).toEqual(['lost', []]);
+      for (const c of codes) expect(x.body, x.device).not.toContain(c);
+    }
+    // a browser that keeps no id, on the winner's line: nothing of the win
+    const noId = await call(port, '/api/cards/raffle');
+    expect(json(noId).raffles[0]).toMatchObject({ entry: null, verdict: null, cards: [] });
+    for (const c of codes) expect(noId.body).not.toContain(c);
     // a phone that did not enter, on a third line: the names alone
     const stranger = await call(port, '/api/cards/raffle', { from: '127.0.0.3', headers: { 'X-Sa7-Device': 'Qk3xZ_0123456789abcdef' } });
     expect(json(stranger).raffles[0]).toMatchObject({ entry: null, verdict: null, cards: [] });
-    expect((json(await phone('/api/cards/mine')).items as { code: string; method: string; raffle: string }[]).map((c) => [c.code, c.method, c.raffle]).sort()).toEqual(codes.map((c) => [c, 'raffle', 'قرعة التجربة']).sort());
+    // «كروتي» of each phone on the first line: the winner's two cards, and nobody else's anything
+    for (const x of seenBy) {
+      const mine = (json(await call(port, '/api/cards/mine', { headers: { 'X-Sa7-Device': x.device } })).items as { code: string; method: string; raffle: string }[]).map((c) => [c.code, c.method, c.raffle]).sort();
+      expect(mine, x.device).toEqual(x.verdict === 'won' ? codes.map((c) => [c, 'raffle', 'قرعة التجربة']).sort() : []);
+    }
     expect(json(await admin('/api/admin/cards/wins?method=raffle')).total).toBe(4);
   });
 

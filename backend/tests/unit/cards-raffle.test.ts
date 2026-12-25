@@ -28,6 +28,7 @@ import {
   raffleLook,
   raffleProblem,
   rafflesAdmin,
+  ADDRESS_ENTRIES_MAX,
   raffleTick,
   RaffleClock,
   REPEAT_DAYS_DEFAULT,
@@ -258,49 +259,55 @@ describe('entering (ق-11.118, ق-11.119)', () => {
     expect(Object.keys(seen(who(1))[0] ?? {}).sort()).toEqual(['cards', 'closeAt', 'entry', 'key', 'note', 'openAt', 'perWinner', 'raffleId', 'roundId', 'state', 'title', 'verdict', 'winnerNames', 'winners']);
   });
 
-  it('ق-11.138: one entry a device and one an address, whatever the repeat rule is: a private window or a new browser on the same address does not enter again', () => {
+  it('T141.8 (ق-11.155): one entry a device; another phone on the same address is somebody else: it sees no entry, enters with its own name, and cannot touch the first one\'s', () => {
     for (const rule of ['either', 'device'] as const) {
       set('cards.repeat_by', rule);
       const r = roundOf(once({ title: `قرعة ${rule}` }));
-      join(who(1), r, 'الأول');
-      // another browser on the first one's address: a private window, a new browser, the data cleared
-      const again = who(2, { ip: who(1).ip });
-      expect(seen(again).find((x) => x.roundId === r), rule).toMatchObject({ entry: { name: 'الأول' } });
-      expect(join(again, r, 'الثاني'), rule).toMatchObject({ ok: true, created: false, raffle: { entry: { name: 'الثاني' } } });
-      // a browser that sends no id, from that address
-      expect(join({ ...who(3, { ip: who(1).ip }), deviceId: null }, r, 'الثالث'), rule).toMatchObject({ ok: true, created: false });
-      // the same phone on another address
-      expect(join(who(1, { ip: '10.9.77.3' }), r, 'الأول'), rule).toMatchObject({ ok: true, created: false });
-      expect(count('SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ?', r), rule).toBe(1);
-      // somebody else, on another address, enters
-      expect(join(who(4), r, 'الرابع'), rule).toMatchObject({ ok: true, created: true });
+      join(who(1), r, 'الزبون الأول');
+      // the owner's report of 2026-12-24: the second customer, on the address the first one had
+      const second = who(2, { ip: who(1).ip });
+      expect(seen(second).find((x) => x.roundId === r), rule).toMatchObject({ state: 'open', entry: null });
+      expect(join(second, r, 'الزبون الثاني'), rule).toMatchObject({ ok: true, created: true, raffle: { entry: { name: 'الزبون الثاني' } } });
+      // each reads its own name, and the first one's is as he wrote it
+      expect(seen(who(1)).find((x) => x.roundId === r)?.entry?.name, rule).toBe('الزبون الأول');
+      expect(seen(second).find((x) => x.roundId === r)?.entry?.name, rule).toBe('الزبون الثاني');
+      // sent again by a phone: its own name changes, and nothing else
+      expect(join(second, r, 'أبو سالم', T + 5), rule).toMatchObject({ ok: true, created: false, raffle: { entry: { name: 'أبو سالم', enteredAt: iso(T) } } });
+      expect(db.prepare('SELECT name FROM raffle_entries WHERE round_id = ? ORDER BY id').all(r), rule).toEqual([{ name: 'الزبون الأول' }, { name: 'أبو سالم' }]);
+      // the same phone on another address is the same phone
+      expect(join(who(1, { ip: '10.9.77.3' }), r, 'الزبون الأول'), rule).toMatchObject({ ok: true, created: false });
+      expect(seen(who(1, { ip: '10.9.77.3' })).find((x) => x.roundId === r)?.entry?.name, rule).toBe('الزبون الأول');
       expect(count('SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ?', r), rule).toBe(2);
-      // with the repeat rule switched off altogether: the same
-      set('cards.repeat_block', false);
-      expect(join(who(5, { ip: who(4).ip }), r, 'الخامس'), rule).toMatchObject({ ok: true, created: false });
-      expect(count('SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ?', r), rule).toBe(2);
-      set('cards.repeat_block', true);
     }
   });
 
-  it('with two entries on one address (made before ق-11.138), a phone is shown its own', () => {
-    const f = once({ draw: 'manual' });
-    const r = roundOf(f);
-    join(who(1), r, 'الأول');
-    // as the rule "the device alone" let it in before
-    db.prepare("INSERT INTO raffle_entries (round_id, ip, device_id, device, name, entered_at) VALUES (?, ?, ?, 'android', 'الثاني', ?)").run(r, who(1).ip, who(2).deviceId, T + 1);
-    expect(seen(who(1))[0]).toMatchObject({ entry: { name: 'الأول' } });
-    expect(seen(who(2, { ip: who(1).ip }))[0]).toMatchObject({ entry: { name: 'الثاني' } });
-    // a third phone there, with no entry of its own, is the address's first
-    expect(seen(who(3, { ip: who(1).ip }))[0]).toMatchObject({ entry: { name: 'الأول' } });
+  it('a browser that keeps no id is its address, among the entries made without one: it is not a phone that has an id, and a phone with an id is not it', () => {
+    const r = roundOf(once());
+    const noId: Person = { ...who(1), deviceId: null };
+    expect(join(noId, r, 'بلا معرّف')).toMatchObject({ ok: true, created: true });
+    expect(join(noId, r, 'بلا معرّف ٢')).toMatchObject({ ok: true, created: false, raffle: { entry: { name: 'بلا معرّف ٢' } } });
+    // a phone with an id on that address: no entry of its own yet, and it does not take that one
+    expect(seen(who(1))[0]).toMatchObject({ entry: null });
+    expect(join(who(1), r, 'بمعرّف')).toMatchObject({ ok: true, created: true });
+    expect(seen(noId)[0]?.entry?.name).toBe('بلا معرّف ٢');
+    expect(db.prepare('SELECT device_id, name FROM raffle_entries ORDER BY id').all()).toEqual([{ device_id: null, name: 'بلا معرّف ٢' }, { device_id: dev(1), name: 'بمعرّف' }]);
+    // a browser without an id on another address is another one; on an address where only phones with ids entered, it has no entry
+    expect(seen({ ...who(2), deviceId: null })[0]).toMatchObject({ entry: null });
+    join(who(3), r, 'الثالث');
+    expect(seen({ ...who(3), deviceId: null })[0]).toMatchObject({ entry: null });
   });
 
-  it('a browser that keeps no id is its address; it takes its id when it has one', () => {
+  it('an address may have ADDRESS_ENTRIES_MAX entries in a round and no more: the next phone there is refused, a name is still changed, and another address or round is not touched', () => {
+    expect(ADDRESS_ENTRIES_MAX).toBe(30);
     const r = roundOf(once());
-    expect(join(who(1, { deviceId: null }), r)).toMatchObject({ ok: true, created: true });
-    expect(join(who(1, { deviceId: null }), r)).toMatchObject({ ok: true, created: false });
-    expect(join(who(1), r)).toMatchObject({ ok: true, created: false });
-    expect(one<{ device_id: string }>('SELECT device_id FROM raffle_entries').device_id).toBe(dev(1));
+    const at1 = (i: number) => who(100 + i, { ip: who(1).ip });
+    for (let i = 0; i < ADDRESS_ENTRIES_MAX; i++) expect(join(at1(i), r, `مشترك ${i}`).ok, String(i)).toBe(true);
+    expect(() => join(at1(99), r, 'زائد')).toThrowError(expect.objectContaining({ code: 'RATE_LIMITED', status: 429, publicMessage: 'تسجيلات كثيرة من هذه الشبكة في هذه القرعة.' }));
+    expect(join(at1(3), r, 'اسم آخر')).toMatchObject({ ok: true, created: false });
+    expect(join(who(2), r, 'من عنوان آخر')).toMatchObject({ ok: true, created: true });
+    const other = roundOf(once({ title: 'قرعة أخرى' }));
+    expect(join(at1(99), other, 'في قرعة أخرى')).toMatchObject({ ok: true, created: true });
+    expect(count('SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ? AND ip = ?', r, who(1).ip)).toBe(ADDRESS_ENTRIES_MAX);
   });
 
   it('only while the registration is open by the server\'s clock, and while the raffles run', () => {
@@ -357,16 +364,20 @@ describe('the draw (ق-11.114)', () => {
     expect(seen(who(1), CLOSE)[0]).toMatchObject({ state: 'drawn', verdict: 'won', cards: [{ id: 1, code: 'K-01', wonAt: iso(CLOSE) }, { id: 2, code: 'K-02', wonAt: iso(CLOSE) }], winnerNames: ['مشترك 1', 'مشترك 2'] });
     expect(seen(who(3), CLOSE)[0]).toMatchObject({ state: 'drawn', verdict: 'lost', cards: [], winnerNames: ['مشترك 1', 'مشترك 2'] });
     expect(seen(who(9), CLOSE)[0]).toMatchObject({ state: 'drawn', entry: null, verdict: null, cards: [], winnerNames: ['مشترك 1', 'مشترك 2'] });
-    // the rule of every card (ق-11.12): the winner's phone on another address, and a browser not seen before on its address
-    // (its data was cleared), see the cards; a phone with cards of its own on that address is told it won, not the numbers
+    // T141.8 (ق-11.154, ق-11.155; the owner's report of 2026-12-25, «نفس الكرت وصل لثلاثة فائزين»): the cards are the winning
+    // phone's, wherever it is; whoever else comes on the winner's address is told nothing of the win and is shown no number
     expect(seen(who(1, { ip: '10.9.60.3' }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-01' }, { code: 'K-02' }] });
-    expect(seen(who(8, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-01' }, { code: 'K-02' }] });
-    expect(seen(who(1, { deviceId: null }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-01' }, { code: 'K-02' }] });
-    expect(seen(who(2, { ip: who(1).ip, deviceId: null }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-01' }, { code: 'K-02' }] });
+    for (const other of [who(8, { ip: who(1).ip }), who(1, { deviceId: null }), who(2, { ip: who(1).ip, deviceId: null }), who(3, { ip: who(1).ip })]) {
+      const told = seen(other, CLOSE)[0] as SubRaffle;
+      expect(JSON.stringify(told), other.deviceId ?? 'no id').not.toMatch(/K-0\d/);
+      expect(told.verdict === 'won', other.deviceId ?? 'no id').toBe(false);
+    }
+    expect(seen(who(8, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ entry: null, verdict: null, cards: [] });
+    // another winner on the first one's address is himself there too
     expect(seen(who(2, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: 'K-03' }, { code: 'K-04' }] });
     db.raw.exec("INSERT INTO cards (code, pool_id, batch_id, status) VALUES ('M-09', 2, 2, 'won')");
     db.prepare("INSERT INTO card_wins (card_id, method, ip, device_id, device, day, won_at) SELECT id, 'treasure', '10.9.50.3', ?, 'ios', '2026-11-01', 5 FROM cards WHERE code = 'M-09'").run(dev(8));
-    expect(seen(who(8, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [] });
+    expect(seen(who(8, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ entry: null, verdict: null, cards: [] });
     // the owner's page counts who entered and who the lottery took in
     expect(rafflesAdmin(db, CLOSE).rounds[0]).toMatchObject({ entrants: 3, eligible: 3 });
   });
@@ -466,20 +477,64 @@ describe('the draw (ق-11.114)', () => {
     expect(one<{ day: string; won_at: number }>('SELECT day, won_at FROM card_wins')).toEqual({ day: '2026-12-17', won_at: at(17, '03:00') });
   });
 
-  it('two entries of one address (made before ق-11.138) are one person at the draw: one chance, the earlier entry\'s; a card of another way keeps nobody out', () => {
+  it('T141.8 (ق-11.156): one chance an address, however many entries it has: three private windows of one phone are one chance, and one of them stands for the address, chosen by the lottery; a card of another way keeps nobody out', () => {
     const r = roundOf(once({ winners: 3 }));
-    for (const i of [1, 2, 3]) join(who(i), r, `مشترك ${i}`, T + i);
-    // the first wins the lucky hour before the close: the raffle does not look at it (ق-11.150)
-    expect(lucky(who(1), T + 100).ok).toBe(true);
-    // the second and the third are one person, whatever the rule of the person is and whatever the lottery's order
-    db.prepare('UPDATE raffle_entries SET ip = ? WHERE id = 3').run(who(2).ip);
+    // the first address enters three times (a phone, a private window, another browser); two more subscribers once each
+    join(who(1), r, 'الأول', T + 1);
+    join(who(11, { ip: who(1).ip }), r, 'الأول خفي', T + 2);
+    join(who(12, { ip: who(1).ip }), r, 'الأول متصفح', T + 3);
+    join(who(2), r, 'الثاني', T + 4);
+    join(who(3), r, 'الثالث', T + 5);
+    // the second wins the lucky hour before the close: the raffle does not look at it (ق-11.150)
+    expect(lucky(who(2), T + 100).ok).toBe(true);
     set('cards.repeat_by', 'device');
     set('cards.raffle.repeat_days', 7);
-    expect(rafflesAdmin(db, CLOSE - 1).rounds[0]).toMatchObject({ entrants: 3, eligible: 2, excluded: 0 });
-    expect(raffleTick(db, CLOSE, () => 0).drawn).toEqual([{ roundId: r, entrants: 3, eligible: 2, excluded: 0, winners: 2, given: 2, returned: 1, leftover: 0 }]);
-    expect(db.prepare('SELECT id FROM raffle_entries WHERE win_id IS NOT NULL ORDER BY id').all()).toEqual([{ id: 1 }, { id: 2 }]);
-    expect(seen(who(3, { ip: '10.9.33.3' }), CLOSE)[0]).toMatchObject({ verdict: 'lost' });
-    expect(rafflesAdmin(db, CLOSE).rounds[0]).toMatchObject({ entrants: 3, eligible: 2, excluded: 0 });
+    expect(rafflesAdmin(db, CLOSE - 1).rounds[0]).toMatchObject({ entrants: 5, eligible: 3, excluded: 0 });
+    // the owner's list marks the entries that share an address, and those alone
+    expect(raffleEntries(db, r).items.map((e) => [e.name, e.shared])).toEqual([['الأول', true], ['الأول خفي', true], ['الأول متصفح', true], ['الثاني', false], ['الثالث', false]]);
+    expect(changeEntryName(db, 2, { hidden: false })).toMatchObject({ shared: true });
+    expect(changeEntryName(db, 4, { hidden: false })).toMatchObject({ shared: false });
+    // three prizes, five entries, three addresses: every address wins one, and the first address one only
+    const asked: number[] = [];
+    const lottery = (k: number) => {
+      asked.push(k);
+      return k - 1;
+    };
+    expect(raffleTick(db, CLOSE, lottery).drawn).toEqual([{ roundId: r, entrants: 5, eligible: 3, excluded: 0, winners: 3, given: 3, returned: 0, leftover: 0 }]);
+    // the lottery was asked once for the address of three (which of them), then for the order of the three chances
+    expect(asked).toEqual([3, 3, 2]);
+    expect(db.prepare('SELECT name FROM raffle_entries WHERE win_id IS NOT NULL ORDER BY id').all()).toEqual([{ name: 'الأول متصفح' }, { name: 'الثاني' }, { name: 'الثالث' }]);
+    expect(count("SELECT COUNT(*) AS n FROM card_wins WHERE method = 'raffle' AND ip = ?", who(1).ip)).toBe(1);
+    // the windows that did not stand for the address read what anybody who did not win reads; only the one that won has the card
+    expect(seen(who(1), CLOSE)[0]).toMatchObject({ verdict: 'lost', cards: [] });
+    expect(seen(who(11, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ verdict: 'lost', cards: [] });
+    expect(seen(who(12, { ip: who(1).ip }), CLOSE)[0]).toMatchObject({ verdict: 'won', cards: [{ code: expect.stringMatching(/^K-/) }] });
+    expect(rafflesAdmin(db, CLOSE).rounds[0]).toMatchObject({ entrants: 5, eligible: 3, excluded: 0 });
+  });
+
+  it('T141.8: more entries do not make an address likelier to win: over many draws, an address with five entries wins as often as each address with one', () => {
+    const wins = { many: 0, a: 0, b: 0, c: 0 };
+    let seed = 7;
+    // a small generator of its own, so the test is the same every time
+    const lottery = (k: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return Math.floor((seed / 2147483648) * k);
+    };
+    const ROUNDS = 400;
+    for (let i = 0; i < ROUNDS; i++) {
+      db.raw.exec("DELETE FROM raffle_entries; DELETE FROM card_wins; UPDATE cards SET status = 'available', raffle_round_id = NULL WHERE pool_id = 1; DELETE FROM raffle_rounds; DELETE FROM raffles;");
+      const r = roundOf(once({ winners: 1 }));
+      for (let k = 0; k < 5; k++) join(who(40 + k, { ip: '10.9.40.3' }), r, `نافذة ${k}`, T + k);
+      join(who(1), r, 'ألف', T + 6);
+      join(who(2), r, 'باء', T + 7);
+      join(who(3), r, 'جيم', T + 8);
+      drawRound(db, r, CLOSE, 'fares', lottery);
+      const ip = one<{ ip: string }>('SELECT ip FROM raffle_entries WHERE win_id IS NOT NULL').ip;
+      wins[ip === '10.9.40.3' ? 'many' : ip === who(1).ip ? 'a' : ip === who(2).ip ? 'b' : 'c']++;
+    }
+    // a quarter each (100 of 400), give or take; by entries it would be five in eight (250)
+    for (const [k, v] of Object.entries(wins)) expect(v, k).toBeGreaterThan(70);
+    for (const [k, v] of Object.entries(wins)) expect(v, k).toBeLessThan(130);
   });
 
   it('its own cards nobody won wait for the owner: into a pool, or out of the database', () => {
@@ -1060,6 +1115,7 @@ describe('winning again: left out at the draw, silently (T141.7; ق-11.148 to ق
     expect(adminRound(r, now)).toMatchObject({ state: 'open', entrants: 3, eligible: 2, excluded: 1 });
     const list = () => raffleEntries(db, r).items.map((e) => [e.name, e.excluded, e.won]);
     expect(list()).toEqual([['مشترك 1', true, false], ['مشترك 2', false, false], ['مشترك 3', false, false]]);
+    expect(raffleEntries(db, r).items.map((e) => e.shared)).toEqual([false, false, false]);
     // nothing is written before the draw
     expect(flagged(r)).toEqual([]);
     // a name corrected: the answer carries the same mark
@@ -1152,7 +1208,7 @@ describe('the names (ق-11.119)', () => {
     for (const i of [1, 2, 3]) join(who(i), r, `مشترك ${i}`, T + i);
     expect(raffleEntries(db, r)).toEqual({
       total: 3,
-      items: [1, 2, 3].map((i) => ({ entryId: i, name: `مشترك ${i}`, shownName: null, hidden: false, ip: `10.9.${i}.3`, device: 'android', deviceTag: dev(i).slice(0, 6), enteredAt: iso(T + i), won: false, excluded: false })),
+      items: [1, 2, 3].map((i) => ({ entryId: i, name: `مشترك ${i}`, shownName: null, hidden: false, ip: `10.9.${i}.3`, device: 'android', deviceTag: dev(i).slice(0, 6), enteredAt: iso(T + i), won: false, excluded: false, shared: false })),
     });
     expect(changeEntryName(db, 1, { shownName: '  أبو   خالد ' })).toMatchObject({ entryId: 1, name: 'مشترك 1', shownName: 'أبو خالد', hidden: false });
     expect(changeEntryName(db, 2, { hidden: true })).toMatchObject({ entryId: 2, hidden: true });
@@ -1264,8 +1320,8 @@ describe('a light card after the draw (T141.5; ق-11.139 to ق-11.142, the owner
     const winner = seen(who(1), at(17, '21:05'));
     expect(titles(winner)).toEqual([[`r${r2.id}`, 'drawn', null, 3], [`r${r1}`, 'drawn', 'won', 0], [`f${f.id}`, 'soon', null, 0]]);
     expect(winner[1]?.cards).toHaveLength(1);
-    // another browser on his address is him (ق-11.138), and is shown the card (ق-11.12)
-    expect(seen(who(30, { ip: who(1).ip }), at(17, '21:05'))[1]).toMatchObject({ key: `r${r1}`, verdict: 'won', winnerNames: [] });
+    // another phone on his address is not him (ق-11.155): it sees what anybody who did not enter sees
+    expect(seen(who(30, { ip: who(1).ip }), at(17, '21:05')).map((x) => x.key)).toEqual([`r${r2.id}`, `f${f.id}`]);
     // 48 hours after yesterday's draw: gone for him too
     expect(seen(who(1), at(18, '20:59')).some((x) => x.key === `r${r1}`)).toBe(true);
     expect(seen(who(1), at(18, '21:00')).some((x) => x.key === `r${r1}`)).toBe(false);

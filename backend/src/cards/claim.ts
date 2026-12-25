@@ -91,13 +91,16 @@ export function earlierDraw(db: Db, who: Person, sinceS: number, mode: 'either' 
 }
 
 /**
- * ق-11.12: the card is shown again to the device that won it, and to a browser not seen before on
- * the winner's address (its data was cleared). A device that has cards of its own sees that a card
- * went to this address, not its number.
+ * ق-11.12 as ق-11.154 left it (T141.8): the card's number is shown again to the device that won
+ * it, and to nobody else. Anybody else on the winner's address is told that a card went to this
+ * address, not its number (`code` null). It used to be shown also to a browser "not seen before"
+ * on that address, for a winner who cleared his browser's data; on a hotspot an address passes
+ * from one subscriber to the next, and a router shares one among a household, so that showed one
+ * card to several people (the owner's report of 2026-12-25: «نفس الكرت وصل لثلاثة فائزين»). A
+ * win without a device's id (a browser that keeps none) is its address's, as before.
  */
-export function shownAgain(db: Db, who: Person, e: EarlierRow): Earlier {
-  const others = e.device_id !== who.deviceId && db.prepare('SELECT 1 FROM card_wins WHERE device_id = ? LIMIT 1').get(who.deviceId) !== undefined;
-  return { method: e.method, wonAt: e.won_at, code: others ? null : e.code };
+export function shownAgain(who: Person, e: Pick<EarlierRow, 'method' | 'won_at' | 'device_id' | 'code'>): Earlier {
+  return { method: e.method, wonAt: e.won_at, code: e.device_id === who.deviceId ? e.code : null };
 }
 
 /**
@@ -123,11 +126,11 @@ export function claimCard(db: Db, i: ClaimInput): ClaimResult {
     // the person first: whoever comes back sees the card they have, even when nothing is left
     if (s.repeatBlock) {
       const e = earlierDraw(db, i.who, i.nowS - s.repeatDays * DAY_S + 1, s.repeatBy, null);
-      if (e) return no('repeat', shownAgain(db, i.who, e), e.won_at + s.repeatDays * DAY_S);
+      if (e) return no('repeat', shownAgain(i.who, e), e.won_at + s.repeatDays * DAY_S);
     }
     if (i.oncePerPersonSince !== undefined) {
       const e = earlierDraw(db, i.who, i.oncePerPersonSince, s.repeatBy, i.method);
-      if (e) return no('repeat', shownAgain(db, i.who, e));
+      if (e) return no('repeat', shownAgain(i.who, e));
     }
 
     const pool = i.poolId === null ? undefined : (db.prepare('SELECT archived FROM card_pools WHERE id = ?').get(i.poolId) as { archived: number } | undefined);

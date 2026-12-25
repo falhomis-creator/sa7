@@ -243,19 +243,25 @@ export function capRoom(db: Db, atS: number): { limit: number; room: number } | 
 
 // ------------------------------------------------------------------ the person
 /**
- * This person's entry in the round, their own device's first. One entry a device and one an address,
- * always (ق-11.138): another browser on the same address, a private window or a browser whose data
- * was cleared is the same person here, whatever cards.repeat_by says. That setting is for who may
- * win again after a win; a round's registration does not follow it.
+ * This device's entry in the round (T141.8, ق-11.155; it replaces ق-11.138's "or the address"):
+ * the entry made with the id this browser keeps, and no other. A browser that keeps no id is known
+ * by its address, among the entries made without one. An address is nobody's own on a hotspot: it
+ * passes from one subscriber to the next, and a router shares one among several phones. While the
+ * address stood for the person, the second subscriber on it read «أنت مسجّل باسم» the first, could
+ * change that name, and after the draw was shown the first one's card (the owner's reports of
+ * 2026-12-24 and 2026-12-25). What stops one person entering many times from one phone is the
+ * draw, not the registration: one chance an address (standing).
  */
 function mine(db: Db, roundId: number, who: Person): EntryRow | undefined {
-  const person = who.deviceId === null ? 'ip = ?' : '(device_id = ? OR ip = ?)';
-  const args = who.deviceId === null ? [who.ip] : [who.deviceId, who.ip];
-  return db.prepare(`SELECT * FROM raffle_entries WHERE round_id = ? AND ${person} ORDER BY (device_id IS ?) DESC, id LIMIT 1`).get(roundId, ...args, who.deviceId) as EntryRow | undefined;
+  return (
+    who.deviceId === null
+      ? db.prepare('SELECT * FROM raffle_entries WHERE round_id = ? AND device_id IS NULL AND ip = ?').get(roundId, who.ip)
+      : db.prepare('SELECT * FROM raffle_entries WHERE round_id = ? AND device_id = ?').get(roundId, who.deviceId)
+  ) as EntryRow | undefined;
 }
 
-/** Two entries of a round are one person's when they come from one address (ق-11.138); one device never has two (the table's unique index). */
-const samePerson = (a: Pick<EntryRow, 'ip'>, b: Pick<EntryRow, 'ip'>): boolean => a.ip === b.ip;
+/** The most entries one address may have in a round: far more than a household behind a router, far fewer than a script would make. */
+export const ADDRESS_ENTRIES_MAX = 30;
 
 /**
  * Who of the round's entrants won a raffle lately (ق-11.148 to ق-11.150): the entries whose person
@@ -282,13 +288,24 @@ function excludedOf(db: Db, r: Pick<RoundRow, 'id' | 'close_at'>): Set<number> {
     .all(r.id, yemenDayStart(yemenDayNumber(r.close_at) - days)) as { id: number }[];
   return new Set(rows.map((x) => x.id));
 }
-/** Who the lottery takes in and who it leaves out, as the round stands: one chance a person (of two entries of one address, made before ق-11.138, the earlier stands). */
-function standing(db: Db, r: Pick<RoundRow, 'id' | 'close_at'>): { entries: EntryRow[]; eligible: EntryRow[]; excluded: Set<number> } {
+/**
+ * Who the lottery takes in and who it leaves out, as the round stands (ق-11.156): **one chance an
+ * address**, however many entries it has. `chances` are the addresses that have an entry not left
+ * out by the raffle's repeat days, each with those entries, in the order they first entered. A
+ * private window, a second browser or cleared data makes a new entry and no new chance; and two
+ * subscribers who really share an address in one round share its chance.
+ */
+function standing(db: Db, r: Pick<RoundRow, 'id' | 'close_at'>): { entries: EntryRow[]; chances: EntryRow[][]; excluded: Set<number> } {
   const entries = db.prepare('SELECT * FROM raffle_entries WHERE round_id = ? ORDER BY entered_at, id').all(r.id) as unknown as EntryRow[];
   const excluded = excludedOf(db, r);
-  const eligible: EntryRow[] = [];
-  for (const e of entries) if (!excluded.has(e.id) && !eligible.some((k) => samePerson(k, e))) eligible.push(e);
-  return { entries, eligible, excluded };
+  const byAddress = new Map<string, EntryRow[]>();
+  for (const e of entries) {
+    if (excluded.has(e.id)) continue;
+    const group = byAddress.get(e.ip);
+    if (group) group.push(e);
+    else byAddress.set(e.ip, [e]);
+  }
+  return { entries, chances: [...byAddress.values()], excluded };
 }
 
 // ------------------------------------------------------------------ the draw
@@ -307,15 +324,17 @@ export interface DrawResult {
 
 /**
  * The draw of one open round, inside the caller's transaction (ق-11.114, ق-11.138, ق-11.148): those
- * who entered and did not win a raffle within the raffle's repeat days (excludedOf), one chance a
- * person, in a random order (Fisher and Yates, crypto.randomInt); the first `winners` take
+ * who entered and did not win a raffle within the raffle's repeat days (excludedOf), one chance an
+ * address (of several entries of one address, one stands for it, chosen by the lottery), in a random order (Fisher and Yates, crypto.randomInt); the first `winners` take
  * `per_winner` of the round's oldest cards each, all of them or none, each card a row of the
  * winners' log, the first the entry's. A pool's cards nobody won go back to it. Fewer in the lottery
  * than winners: all of them win, and who was left out never does. Who was left out is written on
  * their entry, for the owner's list alone.
  */
 function drawTx(db: Db, r: RoundRow, f: RaffleRow, nowS: number, admin: string | null, lottery: Lottery): DrawResult {
-  const { entries, eligible, excluded } = standing(db, r);
+  const { entries, chances, excluded } = standing(db, r);
+  // the address's chance goes to one of its entries, by the lottery too: not to whoever entered first
+  const eligible = chances.map((group) => group[group.length === 1 ? 0 : lottery(group.length)] as EntryRow);
   const out = db.prepare('UPDATE raffle_entries SET excluded = 1 WHERE id = ?');
   for (const id of excluded) out.run(id);
   const take = db.prepare(`SELECT id FROM cards WHERE raffle_round_id = ? AND ${r.pool_id === null ? "pool_id IS NULL AND status = 'available'" : "status = 'reserved'"} ORDER BY id LIMIT ?`);
@@ -526,7 +545,7 @@ function subRound(db: Db, f: RaffleRow, r: RoundRow, who: Person, nowS: number, 
   const cards: SubRaffle['cards'] = [];
   if (e?.win_id != null)
     for (const w of winsOf(db, e.win_id)) {
-      const shown = shownAgain(db, who, w);
+      const shown = shownAgain(who, w);
       if (shown.code !== null) cards.push({ id: w.id, code: shown.code, wonAt: iso(w.won_at) });
     }
   return {
@@ -556,7 +575,7 @@ const ORDER: Record<RoundState, number> = { open: 0, waiting: 1, drawn: 2, cance
  * GET /api/cards/raffle (ق-11.121, ق-11.139, ق-11.140): the rounds whose registration is open or
  * about to open (within SOON_S) or waits for its draw, for everybody. A drawn round for everybody,
  * with its winners' names, while the owner shows them (cards.raffle.winners_hours) and no newer
- * round of its raffle was drawn; after that for its winner alone (on his device or his address),
+ * round of its raffle was drawn; after that for its winner alone (on the device that entered, ق-11.155),
  * for SHOWN_AFTER_S, without names; for one who entered and lost, while it is shown to everybody or
  * for LOSER_TOLD_S, as long as no newer round was drawn. A cancelled one for those who entered, for a
  * day, while no newer round of its raffle ended. And a daily raffle between two rounds, with the
@@ -620,8 +639,10 @@ export type EnterAnswer = { ok: true; created: boolean; raffle: SubRaffle } | { 
 const enterBody = z.object({ roundId: z.number().int().positive(), name: nameSchema }).strict();
 
 /**
- * POST /api/cards/raffle/enter: { roundId, name }. One entry a person a round (ق-11.138), while
- * its registration is open by the server's clock. Sent again, it changes the name only. Nobody is
+ * POST /api/cards/raffle/enter: { roundId, name }. One entry a device a round (ق-11.155), while
+ * its registration is open by the server's clock. Sent again by that device, it changes its name
+ * only. Another device on the same address makes its own entry (and the address still has one
+ * chance at the draw, ق-11.156), up to ADDRESS_ENTRIES_MAX an address. Nobody is
  * refused for having won lately (ق-11.149): that is judged at the draw, silently.
  */
 export function enter(db: Db, who: Person, raw: unknown, nowS: number): EnterAnswer {
@@ -637,11 +658,11 @@ export function enter(db: Db, who: Person, raw: unknown, nowS: number): EnterAns
     if (state !== 'open') return { ok: false, reason: state === 'soon' ? 'not_open' : 'closed', raffle: view() };
     const e = mine(db, r.id, who);
     if (e) {
-      // the same person; a browser that kept no id before gets this one
-      const takeId = e.device_id === null && who.deviceId !== null && !db.prepare('SELECT 1 FROM raffle_entries WHERE round_id = ? AND device_id = ?').get(r.id, who.deviceId) ? who.deviceId : null;
-      db.prepare('UPDATE raffle_entries SET name = ?, device_id = COALESCE(device_id, ?), device = ? WHERE id = ?').run(b.name, takeId, who.device, e.id);
+      db.prepare('UPDATE raffle_entries SET name = ?, device = ? WHERE id = ?').run(b.name, who.device, e.id);
       return { ok: true, created: false, raffle: view() };
     }
+    if (n(db, 'SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ? AND ip = ?', r.id, who.ip) >= ADDRESS_ENTRIES_MAX)
+      throw new AppError('RATE_LIMITED', { message: 'تسجيلات كثيرة من هذه الشبكة في هذه القرعة.' });
     db.prepare('INSERT INTO raffle_entries (round_id, ip, device_id, device, name, entered_at) VALUES (?, ?, ?, ?, ?, ?)').run(r.id, who.ip, who.deviceId, who.device, b.name, nowS);
     return { ok: true, created: true, raffle: view() };
   });
@@ -756,7 +777,7 @@ function roundAdmin(db: Db, r: RoundRow, f: RaffleRow, nowS: number): RaffleRoun
       leftover: r.status === 'open' ? 0 : left,
     },
     entrants: r.entrants ?? n(db, 'SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ?', r.id),
-    eligible: now ? now.eligible.length : r.eligible,
+    eligible: now ? now.chances.length : r.eligible,
     excluded: now ? now.excluded.size : r.status === 'drawn' ? n(db, 'SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ? AND excluded = 1', r.id) : null,
     closedAt: r.closed_at === null ? null : iso(r.closed_at),
     closedBy: r.closed_by,
@@ -1218,9 +1239,11 @@ export interface EntryAdmin {
   won: boolean;
   /** Left out of the draw for a raffle won within the raffle's repeat days (ق-11.151): as the round stands before the draw, as it was at the draw after it. The owner's alone. */
   excluded: boolean;
+  /** Another entry of the round came from the same address (ق-11.156): they have one chance between them. The owner's alone. */
+  shared: boolean;
 }
 
-const entryAdmin = (e: EntryRow, excluded = e.excluded === 1): EntryAdmin => ({
+const entryAdmin = (db: Db, e: EntryRow, excluded = e.excluded === 1): EntryAdmin => ({
   entryId: e.id,
   name: e.name,
   shownName: e.shown_name,
@@ -1231,6 +1254,7 @@ const entryAdmin = (e: EntryRow, excluded = e.excluded === 1): EntryAdmin => ({
   enteredAt: iso(e.entered_at),
   won: e.win_id !== null,
   excluded,
+  shared: db.prepare('SELECT 1 FROM raffle_entries WHERE round_id = ? AND ip = ? AND id <> ? LIMIT 1').get(e.round_id, e.ip, e.id) !== undefined,
 });
 
 /** GET /api/admin/cards/raffle-rounds/{id}/entries: who entered, the earliest first, with their names. The owner alone sees how many. */
@@ -1239,7 +1263,7 @@ export function raffleEntries(db: Db, id: number): { items: EntryAdmin[]; total:
   const rows = db.prepare('SELECT * FROM raffle_entries WHERE round_id = ? ORDER BY entered_at, id LIMIT ?').all(id, ENTRIES_LISTED) as unknown as EntryRow[];
   // before the draw nothing is written yet: who would be left out now
   const now = r.status === 'open' ? excludedOf(db, r) : null;
-  return { total: n(db, 'SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ?', id), items: rows.map((e) => (now ? entryAdmin(e, now.has(e.id)) : entryAdmin(e))) };
+  return { total: n(db, 'SELECT COUNT(*) AS n FROM raffle_entries WHERE round_id = ?', id), items: rows.map((e) => (now ? entryAdmin(db, e, now.has(e.id)) : entryAdmin(db, e))) };
 }
 
 const nameBody = z
@@ -1261,7 +1285,7 @@ export function changeEntryName(db: Db, id: number, raw: unknown): EntryAdmin {
     if (b.hidden !== undefined) db.prepare('UPDATE raffle_entries SET name_hidden = ? WHERE id = ?').run(b.hidden ? 1 : 0, id);
     const after = db.prepare('SELECT * FROM raffle_entries WHERE id = ?').get(id) as unknown as EntryRow;
     const r = getRound(db, after.round_id);
-    return r.status === 'open' ? entryAdmin(after, excludedOf(db, r).has(after.id)) : entryAdmin(after);
+    return r.status === 'open' ? entryAdmin(db, after, excludedOf(db, r).has(after.id)) : entryAdmin(db, after);
   });
 }
 

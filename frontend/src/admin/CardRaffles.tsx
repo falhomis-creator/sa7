@@ -115,6 +115,8 @@ export interface EntryAdmin {
   won: boolean;
   /** Left out of the draw for a raffle won lately (ق-11.151). The owner's alone: nothing of it reaches the phone. */
   excluded: boolean;
+  /** Another entry of the round came from the same address (T141.8, ق-11.156): they have one chance between them. */
+  shared: boolean;
 }
 export interface CreateLook {
   need: number;
@@ -857,6 +859,11 @@ function Entries({ round: r, now }: { round: RaffleRound; now: number }) {
                         مستثنى بالتكرار
                       </span>
                     )}
+                    {e.shared && (
+                      <span title="من هذا العنوان أكثر من تسجيل في هذه القرعة (نافذة خفية، متصفح آخر، أو أكثر من مشترك على العنوان نفسه): للعنوان فرصة واحدة في السحب" className="rounded bg-surface-2 px-1.5 py-0.5 text-xs text-muted">
+                        عنوان مشترك
+                      </span>
+                    )}
                   </td>
                   <td className="py-1.5">{whenText(e.enteredAt, now)}</td>
                   <td className="py-1.5">
@@ -1010,7 +1017,7 @@ function RoundCard({ round: r, raffle: f, pools, now, problem }: { round: Raffle
   const cancel = useMutation({ mutationFn: () => adminApi.post(`/api/admin/cards/raffle-rounds/${r.id}/cancel`), onSuccess: () => refresh(qc) });
   const live = r.state === 'soon' || r.state === 'open' || r.state === 'waiting';
   const manual = f?.draw === 'manual';
-  // who the draw takes in and who it leaves out (ق-11.151); the rest of the entries are second ones of an address, or were kept out by the rule before T141.7
+  // who the draw takes in and who it leaves out (ق-11.151). One chance an address (ق-11.156): the rest of the entries are more entries of an address that has one, or were kept out by the rule before T141.7
   // (an answer of the backend before T141.7, met while it is being replaced, has no such numbers: the entrants alone are said)
   const judged = typeof r.eligible === 'number' && typeof r.excluded === 'number' ? { eligible: r.eligible, excluded: r.excluded, other: r.entrants - r.eligible - r.excluded } : null;
   const among = judged ? `${counted(judged.eligible, ELIGIBLE)}${judged.excluded > 0 ? ` · المستثنون بالتكرار: ${count(judged.excluded)}` : ''}` : counted(r.entrants, ENTRANTS);
@@ -1044,7 +1051,7 @@ function RoundCard({ round: r, raffle: f, pools, now, problem }: { round: Raffle
             <dt className="text-muted">{r.state === 'drawn' ? 'دخلوا السحب' : 'المؤهلون للسحب'}</dt>
             <dd>
               {count(judged.eligible)}
-              {judged.other > 0 && <span className="text-muted"> · {count(judged.other)} لم يُحسب (تسجيل ثانٍ من العنوان نفسه، أو قاعدة منع التكرار السابقة)</span>}
+              {judged.other > 0 && <span className="text-muted"> · {count(judged.other)} لم يُحسب (للعنوان الواحد فرصة واحدة مهما تعددت تسجيلاته، أو قاعدة منع التكرار السابقة)</span>}
             </dd>
             <dt className="text-muted">مستثنون بالتكرار</dt>
             <dd>

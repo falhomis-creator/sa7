@@ -333,7 +333,7 @@ function subTier(db: Db, r: RoundRow, p: PredictionRow | undefined, wonOther: bo
   const cards: SubTier['cards'] = [];
   if (p?.win_id)
     for (const w of winsOf(db, p.win_id)) {
-      const shown = shownAgain(db, who, w);
+      const shown = shownAgain(who, w);
       if (shown.code !== null) cards.push({ id: w.id, code: shown.code, wonAt: iso(w.won_at) });
     }
   const settled = r.status === 'settled';

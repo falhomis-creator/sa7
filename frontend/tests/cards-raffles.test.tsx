@@ -72,7 +72,7 @@ const raffle = (id: number, more: Partial<RaffleAdmin> = {}): RaffleAdmin => ({
 });
 const daily = (id: number, more: Partial<RaffleAdmin> = {}): RaffleAdmin => raffle(id, { title: 'قرعة اليوم', repeat: 'daily', openTime: '08:00', closeTime: '21:00', daysOfStock: 4, next: { openAt: at(17, '08:00'), closeAt: at(17, '21:00') }, ...more });
 const winner = (entryId: number, name: string, codes: string[], more: Partial<RaffleRound['winnersList'][number]> = {}) => ({ entryId, name, shownName: null, hidden: false, codes, ip: `10.9.${entryId}.3`, device: 'android', enteredAt: at(16, '10:00'), ...more });
-const entry = (entryId: number, name: string, more: Partial<EntryAdmin> = {}): EntryAdmin => ({ entryId, name, shownName: null, hidden: false, ip: `10.9.${entryId}.3`, device: 'android', deviceTag: 'device', enteredAt: at(16, '10:00'), won: false, excluded: false, ...more });
+const entry = (entryId: number, name: string, more: Partial<EntryAdmin> = {}): EntryAdmin => ({ entryId, name, shownName: null, hidden: false, ip: `10.9.${entryId}.3`, device: 'android', deviceTag: 'device', enteredAt: at(16, '10:00'), won: false, excluded: false, shared: false, ...more });
 
 interface Call {
   method: string;
@@ -773,7 +773,7 @@ describe('the rounds', () => {
     const card = within(await article('قرعة الخميس، 16 ديسمبر'));
     expect(card.getByText(/سُحبت اليوم 11:00 ص تلقائياً · صُرف 4 كروت\./)).toBeTruthy();
     expect(card.getByText('9 مسجّلين')).toBeTruthy();
-    expect(numbers(card)).toEqual({ 'المسجّلون': '9 مسجّلين', 'دخلوا السحب': '7 · 2 لم يُحسب (تسجيل ثانٍ من العنوان نفسه، أو قاعدة منع التكرار السابقة)', 'مستثنون بالتكرار': '0' });
+    expect(numbers(card)).toEqual({ 'المسجّلون': '9 مسجّلين', 'دخلوا السحب': '7 · 2 لم يُحسب (للعنوان الواحد فرصة واحدة مهما تعددت تسجيلاته، أو قاعدة منع التكرار السابقة)', 'مستثنون بالتكرار': '0' });
     expect(card.getByText('مخفي من الرئيسية')).toBeTruthy();
     expect(card.queryByRole('form', { name: 'تعديل قرعة الخميس' })).toBeNull();
     const rows = within(card.getByRole('table', { name: 'الفائزون في قرعة الخميس' })).getAllByRole('row');
@@ -849,7 +849,7 @@ describe('the rounds', () => {
     expect(card.getByRole('button', { name: 'تأكيد: ينتهي التسجيل الآن ويُسحب بين لا أحد مؤهل · المستثنون بالتكرار: 2' })).toBeTruthy();
     // a second entry of an address is neither: said apart
     card = within(await article('قرعة قديمة، 16 ديسمبر'));
-    expect(numbers(card)).toEqual({ 'المسجّلون': '5 مسجّلين', 'المؤهلون للسحب': '3 · 1 لم يُحسب (تسجيل ثانٍ من العنوان نفسه، أو قاعدة منع التكرار السابقة)', 'مستثنون بالتكرار': '1 · فازوا في قرعة خلال مدة الاستثناء، ولا يظهر لهم شيء' });
+    expect(numbers(card)).toEqual({ 'المسجّلون': '5 مسجّلين', 'المؤهلون للسحب': '3 · 1 لم يُحسب (للعنوان الواحد فرصة واحدة مهما تعددت تسجيلاته، أو قاعدة منع التكرار السابقة)', 'مستثنون بالتكرار': '1 · فازوا في قرعة خلال مدة الاستثناء، ولا يظهر لهم شيء' });
   });
 
   it('T141.7: after the draw the numbers are as they were at it; a cancelled round has none; the days switched off are said so in the tab', async () => {
@@ -884,7 +884,7 @@ describe('the rounds', () => {
   it('T141.7: in the list of who entered, the one left out carries «مستثنى بالتكرار», and nobody else does', async () => {
     const open1 = round(1, { entrants: 3, excluded: 1 });
     data = { ...empty(), raffles: [raffle(1, { current: open1 })], rounds: [open1] };
-    entriesOf = { 1: [entry(1, 'أبو خالد', { excluded: true }), entry(2, 'سالم'), entry(3, 'منى', { won: true })] };
+    entriesOf = { 1: [entry(1, 'أبو خالد', { excluded: true }), entry(2, 'سالم', { shared: true }), entry(3, 'منى', { won: true, shared: true })] };
     await open();
     const card = within(await article('قرعة الخميس، 16 ديسمبر'));
     const details = card.getByText('المسجّلون وأسماؤهم (3)').closest('details') as HTMLDetailsElement;
@@ -896,6 +896,11 @@ describe('the rounds', () => {
     expect(within(rows[2] as HTMLElement).queryByText('مستثنى بالتكرار')).toBeNull();
     expect(within(rows[3] as HTMLElement).queryByText('مستثنى بالتكرار')).toBeNull();
     expect(rows[3]?.textContent).toContain('فاز');
+    // T141.8: the entries that share an address are marked, each of them, and no other
+    expect(within(rows[1] as HTMLElement).queryByText('عنوان مشترك')).toBeNull();
+    const sharedTag = within(rows[2] as HTMLElement).getByText('عنوان مشترك');
+    expect(sharedTag.getAttribute('title')).toBe('من هذا العنوان أكثر من تسجيل في هذه القرعة (نافذة خفية، متصفح آخر، أو أكثر من مشترك على العنوان نفسه): للعنوان فرصة واحدة في السحب');
+    expect(within(rows[3] as HTMLElement).getByText('عنوان مشترك')).toBeTruthy();
   });
 
   it('who entered: asked only when opened, the owner\'s alone; a name hidden from there', async () => {

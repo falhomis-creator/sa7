@@ -432,11 +432,10 @@ describe('approving the result and giving the cards', () => {
     expect(v(1)).toMatchObject({ verdict: 'wrong', card: null });
     expect(v(7)).toMatchObject({ verdict: 'wrong', card: null });
     expect(v(9)).toMatchObject({ verdict: null, mine: null, card: null });
-    // another browser on a winner's address: the card, unless it has cards of its own (ق-11.12)
-    expect(look(who(20, { ip: '10.9.2.3' }), KICK + 7300)[0]).toMatchObject({ verdict: 'won', card: { code: 'K-1' } });
-    db.raw.exec("INSERT INTO card_wins (card_id, method, ip, device_id, device, day, won_at) VALUES ((SELECT id FROM cards WHERE code = 'K-6'), 'lucky', '10.9.20.3', 'device0000000000000020', 'ios', '2026-12-07', 1)");
-    db.raw.exec("UPDATE cards SET status = 'won' WHERE code = 'K-6'");
+    // another browser on a winner's address is never shown the card's number (T141.8, ق-11.154): the winning phone alone is
     expect(look(who(20, { ip: '10.9.2.3' }), KICK + 7300)[0]).toMatchObject({ verdict: 'won', card: null });
+    expect(JSON.stringify(look({ ...who(2), deviceId: null }, KICK + 7300))).not.toContain('K-1');
+    expect(look(who(2, { ip: '10.9.88.3' }), KICK + 7300)[0]).toMatchObject({ verdict: 'won', card: { code: 'K-1' } });
     // once
     expect(fails(() => settleOne(1, { home: 2, away: 1 }, KICK + 7400, 'fares')).publicMessage).toBe('وُزّعت كروت هذه المباراة من قبل.');
     expect(fails(() => cancelRound(db, 1, KICK + 7400, 'fares')).publicMessage).toBe('وُزّعت كروت هذه المباراة: لا تُلغى.');
@@ -1044,8 +1043,8 @@ describe('the cards each winner takes (ق-11.100 to ق-11.105)', () => {
     ]);
     expect(t(3)).toMatchObject({ verdict: 'right', cards: [] });
     expect(t(4)).toMatchObject({ verdict: 'wrong', cards: [] });
-    // another browser on the winner's address sees them; one with cards of its own does not (ق-11.12)
-    expect(matches(who(20, { ip: '10.9.1.3' }), KICK + 120)[0]?.tiers[0]?.cards.map((c) => c.code)).toEqual(['K-1', 'K-2', 'K-3']);
+    // another browser on the winner's address sees none of them (T141.8, ق-11.154)
+    expect(matches(who(20, { ip: '10.9.1.3' }), KICK + 120)[0]?.tiers[0]?.cards).toEqual([]);
     // «كروتي»: every card, each its own line with the match and the prize; seen together
     const mine = myCards(db, who(1), KICK + 120);
     expect(mine.items.map((c) => [c.id, c.code, c.match, c.tier, c.prize, c.seen])).toEqual([

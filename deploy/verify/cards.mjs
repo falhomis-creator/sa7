@@ -356,9 +356,10 @@ function raffleBooks() {
       `${heldWrong} open round(s) holding other than winners × cards each, ${twoOpen} raffle(s) with two open rounds, ${shortWinners} winner(s) with another count of cards, ${tooMany} round(s) with more winners than set, ${noEntry} card(s) given to nobody who entered, ${wonEarly} winner(s) of a round not drawn: send me logs\\verify\\cards.json`,
     );
   else pass('The raffle\'s books (T141)', 'every open round holds its prize, one open round a raffle, and every winner took all his cards after the draw');
-  // ق-11.138: one entry a device and one an address. Entries of one address made before that stay listed, with one chance at the draw
+  // T141.8 (ق-11.155, ق-11.156): one entry a device, one chance an address. Several entries of one address are expected (a private
+  // window, another browser, phones behind one router, the next subscriber on the address): they share one chance at the draw
   const twice = n("SELECT count(*) AS n FROM (SELECT e.round_id, e.ip FROM raffle_entries e JOIN raffle_rounds r ON r.id = e.round_id WHERE r.status = 'open' GROUP BY e.round_id, e.ip HAVING count(*) > 1)");
-  if (twice) info('Addresses with more than one entry in an open raffle', `${twice}: entered before the fix of 2026-12-17 (ق-11.138); each address has one chance at the draw, its earliest entry's`);
+  if (twice) info('Addresses with more than one entry in an open raffle', `${twice}: each address has one chance at the draw, whichever of its entries the lottery picks (T141.8); they are marked in the owner's list`);
   const left = n("SELECT count(*) AS n FROM cards c JOIN raffle_rounds r ON r.id = c.raffle_round_id WHERE c.pool_id IS NULL AND c.status = 'available' AND r.status <> 'open'");
   if (left) info('A raffle\'s own cards left', `${left}: «القرعة» in the cards page, move them to a pool or delete them`);
 }

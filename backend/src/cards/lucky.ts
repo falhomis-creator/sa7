@@ -134,12 +134,12 @@ function mineOf(db: Db, who: Person, w: LuckyWindow, nowS: number): { mine: Mine
   if (s.repeatBlock) {
     const e = earlierDraw(db, who, nowS - s.repeatDays * DAY_S + 1, s.repeatBy, null);
     if (!e) return { mine: null, againAt: null };
-    const shown = shownAgain(db, who, e);
+    const shown = shownAgain(who, e);
     return { mine: { code: shown.code, method: shown.method, wonAt: iso(shown.wonAt) }, againAt: iso(e.won_at + s.repeatDays * DAY_S) };
   }
   const e = earlierDraw(db, who, w.lastStartAt, s.repeatBy, 'lucky');
   if (!e) return { mine: null, againAt: null };
-  const shown = shownAgain(db, who, e);
+  const shown = shownAgain(who, e);
   return { mine: { code: shown.code, method: shown.method, wonAt: iso(shown.wonAt) }, againAt: null };
 }
 

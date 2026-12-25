@@ -200,15 +200,23 @@ describe('one card per person (cards.repeat_block, cards.repeat_days)', () => {
     expect(why(draw(person(2)))).toBe('no_pool');
   });
 
-  it("'either' (the default): the same device on another address, and the same address after the browser's data was cleared", () => {
+  it("'either' (the default): the same device on another address is shown its card again; anybody else on the winner's address is refused without the card's number (T141.8, ق-11.154)", () => {
     stock(1, 6);
     draw(person(1));
     // the phone moved to another address
     expect(draw({ ip: '10.9.77.3', deviceId: dev(1), device: 'android' }, { nowS: T + 60 })).toMatchObject({ reason: 'repeat', earlier: { code: 'C1-001' } });
-    // the same address with a new id (cleared data): refused, and it is shown the card again
-    expect(draw({ ip: '10.9.1.3', deviceId: dev(50), device: 'android' }, { nowS: T + 60 })).toMatchObject({ reason: 'repeat', earlier: { code: 'C1-001' }, againAt: T + 7 * DAY });
-    // the same address with no id at all
-    expect(draw({ ip: '10.9.1.3', deviceId: null, device: 'other' }, { nowS: T + 60 })).toMatchObject({ reason: 'repeat', earlier: { code: 'C1-001' } });
+    // the same address with another id (the next subscriber the hotspot gave it to, a phone behind the same router, or the
+    // winner after clearing his data: they cannot be told apart): refused, told a card went to this address, never its number
+    expect(draw({ ip: '10.9.1.3', deviceId: dev(50), device: 'android' }, { nowS: T + 60 })).toEqual({ ok: false, reason: 'repeat', earlier: { method: 'lucky', wonAt: T, code: null }, againAt: T + 7 * DAY });
+    // the same address with no id at all: the same
+    expect(draw({ ip: '10.9.1.3', deviceId: null, device: 'other' }, { nowS: T + 60 })).toEqual({ ok: false, reason: 'repeat', earlier: { method: 'lucky', wonAt: T, code: null }, againAt: T + 7 * DAY });
+    // a card won by a browser that keeps no id is its address's: a browser without an id there reads it again, a phone with an id does not
+    const anon = { ip: '10.9.6.3', deviceId: null, device: 'other' as const };
+    expect(code(draw(anon, { nowS: T + 70 }))).toBe('C1-002');
+    expect(draw(anon, { nowS: T + 80 })).toMatchObject({ reason: 'repeat', earlier: { code: 'C1-002' } });
+    expect(draw({ ip: '10.9.6.3', deviceId: dev(70), device: 'android' }, { nowS: T + 80 })).toMatchObject({ reason: 'repeat', earlier: { wonAt: T + 70, code: null } });
+    // three of them in a row, as in the owner's report of 2026-12-25: none reads the number
+    for (const i of [60, 61, 62]) expect(JSON.stringify(draw({ ip: '10.9.1.3', deviceId: dev(i), device: 'ios' }, { nowS: T + 90 }))).not.toContain('C1-001');
     // neither the device nor the address: a card
     expect(draw({ ip: '10.9.78.3', deviceId: dev(51), device: 'ios' }).ok).toBe(true);
   });
@@ -240,8 +248,8 @@ describe('one card per person (cards.repeat_block, cards.repeat_days)', () => {
     expect(code(draw({ ip: '10.9.1.3', deviceId: dev(2), device: 'ios' }, { nowS: T + 60 }))).toBe('C1-002');
     // the winner's phone on another address: still refused
     expect(draw({ ip: '10.9.99.3', deviceId: dev(1), device: 'android' }, { nowS: T + 60 })).toMatchObject({ reason: 'repeat', earlier: { code: 'C1-001' } });
-    // no id: known by the address, where two cards went already; it sees the newest
-    expect(draw({ ip: '10.9.1.3', deviceId: null, device: 'other' }, { nowS: T + 120 })).toMatchObject({ reason: 'repeat', earlier: { code: 'C1-002' } });
+    // no id: known by the address, where two cards went already; it is refused for the newest, and reads neither number
+    expect(draw({ ip: '10.9.1.3', deviceId: null, device: 'other' }, { nowS: T + 120 })).toMatchObject({ reason: 'repeat', earlier: { wonAt: T + 60, code: null } });
     // no id on a new address: a card, and then it is that address
     const anon = { ip: '10.9.5.3', deviceId: null, device: 'other' as const };
     expect(code(draw(anon, { nowS: T + 120 }))).toBe('C1-003');
